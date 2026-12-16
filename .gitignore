@@ -15,3 +15,9 @@ tools/_mock/
 
 # input files sent from a browser
 uploads/
+
+# 运行环境的机器配置（含内网地址与重启命令），不进版本库
+config/nodes.json
+
+# 历史任务记录
+history/
