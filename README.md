@@ -1,5 +1,24 @@
 # ComfyFleet
 
+> **本仓库是 ComfyFleet 的二次开发分支**，在上游基础上补齐了运维侧需要的能力。
+> 上游只解决「把任务分发到多台机器并收集产物」，缺的是「盯住这些机器」。
+>
+> 已新增（均有中文注释与测试覆盖）：
+>
+> | 能力 | 入口 | 说明 |
+> |---|---|---|
+> | 远程重启 ComfyUI | `POST /api/restart` | 执行配置里的重启命令并轮询到恢复；支持 `docker:<容器名>` 走 socket、任意 shell 命令（.bat / systemctl）。上游只有 `/free`（卸载模型），没有重启。 |
+> | 历史任务 | `GET /api/history` | JSONL 落盘，最多 500 条，重启后仍可查。上游批次只在内存里、保留 12 条。 |
+> | 僵尸任务清理 | `GET/POST /api/zombie` | 把 ComfyUI 队列与本地追踪的 inflight 求差集，清掉没人管的残留 prompt。 |
+> | 指标趋势 | `GET /api/metrics` | 每 5 分钟采一次显存/队列，内存保留 7 天；给显存最低值、队列峰值、断线次数。 |
+> | 节点级进度 | SSE `fleet.machines[].progress` | 接入 ComfyUI 的 `executing` 与 `progress` 事件。上游完全没处理这两条消息。 |
+> | 批次完成通知 | SSE `done` | 上游 `finishBatch()` 只写磁盘、从不广播，前端却在监听 —— 界面因此永远等不到完成提示。 |
+>
+> 配置新增 `machine.restart` 字段。`config/nodes.json` 已移出版本库（含内网地址与重启命令），
+> 部署时复制 `config/nodes.example.json` 再改。
+>
+> 测试：`npm test`（或 `node tests/run-tests.js`），当前 **66 passed, 0 failed**。
+
 **[Quickstart and API documentation](https://rmanmetaverse.github.io/ComfyUI-Orchestrator-LAN/)**
 
 The separate [BlinkID TypeScript reader example](examples/microblink-web/README.md) walks through Microblink's browser SDK setup.
