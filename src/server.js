@@ -20,6 +20,7 @@ import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
 import { restartMachine } from './restart.js';
 import { HistoryStore } from './history.js';
+import { clearZombies, findZombies } from './zombie.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
 
@@ -511,6 +512,36 @@ async function handleApi(req, res, url) {
       return found ? sendJson(res, 200, { batch: found }) : sendJson(res, 404, { error: `没有这个批次：${batchId}` });
     }
     return sendJson(res, 200, { batches: history.recent(limit), total: history.records.length });
+  }
+
+  if (route === '/api/zombie') {
+    // 僵尸任务：GET 只查看，POST 顺手清掉。
+    // 「僵尸」= ComfyUI 队列里存在、但 ComfyFleet 没在追踪的 prompt。
+    const config = loadFleet();
+    const body = req.method === 'POST' ? await readBody(req).catch(() => ({})) : {};
+    const wanted = body.machines && body.machines.length
+      ? config.machines.filter((m) => body.machines.includes(m.name))
+      : config.machines.filter((m) => m.enabled);
+
+    const reports = [];
+    for (const machine of wanted) {
+      const client = clientFor(machine, { timeout: fleet.settings.requestTimeout });
+      const worker = fleet.workers.get(machine.name);
+      const tracked = new Set((worker?.inflight || []).map((i) => i.promptId));
+      try {
+        const found = await findZombies(client, tracked);
+        if (req.method === 'POST' && found.zombies.length) {
+          const result = await clearZombies(client, found.zombies, (line) => pushLog(line));
+          reports.push({ machine: machine.name, ...found, cleared: result, cleaned: true });
+        } else {
+          reports.push({ machine: machine.name, ...found, cleaned: false });
+        }
+      } catch (err) {
+        reports.push({ machine: machine.name, error: err.message, zombies: [] });
+      }
+    }
+    const total = reports.reduce((sum, r) => sum + (r.zombies?.length || 0), 0);
+    return sendJson(res, 200, { ok: true, total, reports });
   }
 
   if (route === '/api/restart' && req.method === 'POST') {
