@@ -313,6 +313,13 @@ select.field { appearance: none; background-image: none; }
   .stat-value { font-size: 24px; }
   .stat-label { font-size: 12px; }
 }
+/* 手机上总览四宫格压成一行四列，比两行两列省一半竖向空间 */
+@media (max-width: 639px) {
+  #overview { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 6px !important; }
+  #overview .stat { padding: 8px 6px; align-items: center; text-align: center; }
+  #overview .stat-value { font-size: 17px; }
+  #overview .stat-label { font-size: 10px; white-space: nowrap; }
+}
 
 /* 实时任务行：手机上纵向排，进度条占满一行 */
 .task-row {
@@ -360,7 +367,3 @@ select.field { appearance: none; background-image: none; }
   .task-row .task-bar { flex: 1; min-width: 80px; }
 }
 
-/* 底部运行栏在手机上不能盖住内容 */
-@media (max-width: 639px) {
-  body { padding-bottom: 0; }
-}

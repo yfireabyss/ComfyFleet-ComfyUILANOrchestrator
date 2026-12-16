@@ -182,27 +182,32 @@ function machineCard(machine, index) {
 
   return `
     <div class="card">
-      <div class="flex flex-wrap items-center gap-3 p-4">
-        <input type="checkbox" class="ios-switch small" data-toggle="${index}" ${machine.enabled ? 'checked' : ''}
-               title="Include this machine when starting everything" />
+      <!-- 手机优先：先纵向堆叠信息，宽屏才排成一行 -->
+      <div class="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:p-4">
+        <div class="flex items-center gap-2.5">
+          <input type="checkbox" class="ios-switch small shrink-0" data-toggle="${index}" ${machine.enabled ? 'checked' : ''}
+                 title="启动全部时是否包含这台机器" />
+          <span class="min-w-0 truncate text-[14px] font-semibold">${esc(machine.name)}</span>
+          ${pill}${tally}
+        </div>
+
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[14px] font-semibold">${esc(machine.name)}</span>
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span class="font-mono text-[12px] text-ios-gray">${esc(machine.host)}:${machine.port}</span>
-            ${pill}${tally}
           </div>
-          <p class="mt-0.5 truncate text-[12px] text-ios-gray">${live?.note ? esc(live.note) : detail}${metricsLine}</p>
+          <p class="mt-0.5 text-[12px] leading-snug text-ios-gray">${live?.note ? esc(live.note) : detail}${metricsLine}</p>
           ${progressBar(live)}
         </div>
-        <div class="flex items-center gap-1.5">
+
+        <div class="flex flex-wrap items-center gap-1.5">
           ${assignPicker(machine)}
-          <input type="number" min="1" class="field !py-1.5 !text-[12px] w-20" data-count-for="${esc(machine.name)}"
-                 value="${esc(count)}" placeholder="${state.defaultCount}" title="Generations for this machine" />
+          <input type="number" min="1" class="field !py-1.5 !text-[12px] w-16 shrink-0" data-count-for="${esc(machine.name)}"
+                 value="${esc(count)}" placeholder="${state.defaultCount}" title="这台机器跑几次" />
           <button class="btn-tiny" data-edit="${index}">编辑</button>
           <button class="btn-tiny danger" data-remove="${index}">移除</button>
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5 border-t border-black/6 dark:border-white/8 px-4 py-2">
+      <div class="flex flex-wrap items-center gap-1.5 border-t border-black/6 dark:border-white/8 px-3.5 py-2 sm:px-4">
         ${controls}
         ${live && live.status !== 'idle' ? `<span class="ml-auto text-[11px] text-ios-gray">${esc(live.status)}</span>` : ''}
       </div>
@@ -220,10 +225,10 @@ function progressBar(live) {
   const hasPercent = typeof p.percent === 'number';
   const width = hasPercent ? Math.max(1, Math.min(100, p.percent)) : 100;
   const label = hasPercent
-    ? `${p.step}/${p.steps} steps · ${p.percent}%`
+    ? `${p.step}/${p.steps} 步 · ${p.percent}%`
     : p.node
-      ? `node ${p.node}`
-      : 'starting';
+      ? `节点 ${p.node}`
+      : '准备中';
   const elapsed = p.runningSeconds ? `${p.runningSeconds}s` : '';
   return `<div class="mt-1.5 flex items-center gap-2">
     <div class="h-1 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/12">
@@ -239,13 +244,13 @@ function assignPicker(machine) {
   if (!state.workflows.length) return '';
   const current = state.assignments[machine.name] || '';
   const options = [
-    `<option value=""${current ? '' : ' selected'}>— no workflow —</option>`,
+    `<option value=""${current ? '' : ' selected'}>— 未分配 —</option>`,
     ...state.workflows.map(
       (w) => `<option value="${esc(w.id)}"${w.id === current ? ' selected' : ''}>${esc(w.name)}</option>`,
     ),
   ].join('');
   return `<select class="field !py-1.5 !text-[12px] max-w-[12rem]" data-assign="${esc(machine.name)}"
-                  title="Workflow this machine runs">${options}</select>`;
+                  title="这台机器跑哪个工作流">${options}</select>`;
 }
 
 /**

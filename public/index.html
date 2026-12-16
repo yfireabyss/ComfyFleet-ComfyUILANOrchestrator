@@ -78,12 +78,38 @@
 </header>
 
 <!-- ───────────────────────────────── 主体 ───────────────────────────────── -->
-<main class="mx-auto max-w-7xl px-4 pb-[300px] pt-4 sm:px-8 sm:pt-6">
+<main class="mx-auto max-w-7xl px-4 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-6">
 
   <!-- ============================ 1. 机器 ============================ -->
   <section data-panel="machines" class="space-y-3 sm:space-y-4">
     <!-- 总览卡片：一眼看清整个集群在干什么 -->
     <div id="overview" class="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3"></div>
+
+    <!-- 运行操作：原来在底部固定栏，手机上挡住内容，改为页面内嵌 -->
+    <div class="card">
+      <div class="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:p-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="btn-primary" data-action="run">
+            <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z"/></svg>
+            全部开跑
+          </button>
+          <button class="btn-secondary" data-action="check">检查机器</button>
+          <button class="btn-danger hidden" data-action="stop">全部停止</button>
+        </div>
+        <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+          <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
+          <span id="progress-text" class="shrink-0 whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
+        </div>
+        <button class="btn-ghost shrink-0" data-action="toggle-log">
+          <span id="log-toggle-text">显示日志</span>
+          <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
+        </button>
+      </div>
+      <div id="machine-chips" class="flex flex-wrap gap-1.5 px-3.5 pb-2.5 sm:px-4"></div>
+      <div id="log-wrap" class="hidden px-3.5 pb-3.5 sm:px-4">
+        <div id="log" class="log"></div>
+      </div>
+    </div>
 
     <div class="flex flex-wrap items-center gap-2">
       <button class="btn-primary" data-action="add-machine">
@@ -307,38 +333,6 @@
     <div id="last-run" class="hidden"></div>
   </section>
 </main>
-
-<!-- ─────────────────────────────── 底部运行栏 ─────────────────────────────── -->
-<div class="fixed inset-x-0 bottom-0 z-30 border-t border-black/8 dark:border-white/10
-            bg-white/78 dark:bg-[#1c1c1e]/80 backdrop-blur-xl backdrop-saturate-150"
-     style="padding-bottom:env(safe-area-inset-bottom)">
-  <div class="mx-auto max-w-7xl px-4 py-2.5 sm:px-8 sm:py-3">
-    <div class="flex flex-wrap items-center gap-2">
-      <button class="btn-secondary" data-action="check">检查机器</button>
-      <button class="btn-primary" data-action="run">
-        <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z"/></svg>
-        全部开跑
-      </button>
-      <button class="btn-danger hidden" data-action="stop">全部停止</button>
-
-      <div class="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto sm:min-w-[200px] sm:flex-1 sm:gap-3">
-        <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
-        <span id="progress-text" class="whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
-      </div>
-
-      <button class="btn-ghost" data-action="toggle-log">
-        <span id="log-toggle-text">显示日志</span>
-        <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
-      </button>
-    </div>
-
-    <div id="machine-chips" class="mt-2 flex flex-wrap gap-1.5"></div>
-
-    <div id="log-wrap" class="hidden mt-3">
-      <div id="log" class="log"></div>
-    </div>
-  </div>
-</div>
 
 <!-- ─────────────────────────────── 浮层 ─────────────────────────────── -->
 <div id="modal-root"></div>
