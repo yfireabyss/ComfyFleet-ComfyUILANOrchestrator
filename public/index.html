@@ -87,6 +87,12 @@
       </button>
       <button class="btn-secondary" data-action="discover">Find on network</button>
       <button class="btn-secondary" data-action="refresh-status">Refresh status</button>
+      <button class="btn-secondary" data-action="restart-fleet" title="执行配置里的 restart 命令并等待 ComfyUI 恢复">
+        Restart ComfyUI
+      </button>
+      <button class="btn-secondary" data-action="clear-zombies" title="清掉 ComfyUI 队列里没人管的残留任务">
+        Clear zombies
+      </button>
       <button class="btn-secondary ml-auto" data-action="save-fleet">Save</button>
     </div>
 
@@ -266,6 +272,20 @@
     </div>
 
     <div id="last-run" class="hidden"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">History</h2>
+        <p class="card-sub">Finished batches, kept on disk so they survive a restart.</p>
+      </div>
+      <div class="p-4 pt-0">
+        <div class="mb-2 flex items-center gap-2">
+          <button class="btn-secondary" data-action="load-history">Refresh history</button>
+          <span id="history-count" class="text-[12px] text-ios-gray"></span>
+        </div>
+        <div id="history-list" class="space-y-2"></div>
+      </div>
+    </div>
   </section>
 </main>
 

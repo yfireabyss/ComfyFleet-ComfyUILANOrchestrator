@@ -336,6 +336,38 @@ async function refreshStatus() {
   }
 }
 
+/* ──────────────────────────────── history ────────────────────────────────── */
+
+async function loadHistory() {
+  const list = $('#history-list');
+  const counter = $('#history-count');
+  if (!list) return;
+  try {
+    const data = await api('api/history?limit=50');
+    const batches = data.batches || [];
+    counter.textContent = batches.length ? `${data.total} recorded` : '';
+    if (!batches.length) {
+      list.innerHTML = '<p class="text-[12px] text-ios-gray">No finished batches yet.</p>';
+      return;
+    }
+    list.innerHTML = batches.map((b) => {
+      const when = b.finishedAt ? new Date(b.finishedAt).toLocaleString() : '—';
+      const seconds = b.startedAt && b.finishedAt ? Math.round((b.finishedAt - b.startedAt) / 1000) : null;
+      const bad = (b.failed || 0) + (b.cancelled || 0);
+      const tone = bad ? 'text-ios-red' : 'text-ios-green';
+      return `<div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-black/8 px-3 py-2 text-[12px] dark:border-white/10">
+        <span class="font-medium">${esc(b.workflow || 'workflow')}</span>
+        <span class="${tone}">${b.done || 0}/${b.total || 0} ok${bad ? ` · ${bad} bad` : ''}</span>
+        <span class="text-ios-gray">${b.files || 0} file(s)</span>
+        ${seconds !== null ? `<span class="text-ios-gray">${seconds}s</span>` : ''}
+        <span class="ml-auto text-ios-gray">${esc(when)}</span>
+      </div>`;
+    }).join('');
+  } catch (err) {
+    list.innerHTML = `<p class="text-[12px] text-ios-red">${esc(err.message)}</p>`;
+  }
+}
+
 /* ─────────────────────────────── workflow ────────────────────────────────── */
 
 function renderWorkflows() {
@@ -1176,6 +1208,43 @@ document.addEventListener('click', (event) => {
     discover: discoverDialog,
     'refresh-status': refreshStatus,
     'save-fleet': () => saveFleet(),
+
+    'restart-fleet': async () => {
+      if (!confirm('Restart ComfyUI on every enabled machine?\n\nRunning jobs will be lost.')) return;
+      setBusy(true, 'restart');
+      try {
+        const result = await api('api/restart', { method: 'POST', body: {} });
+        const ok = result.results.filter((r) => r.ok);
+        const bad = result.results.filter((r) => !r.ok);
+        if (bad.length) {
+          toast(`Restarted ${ok.length}, failed ${bad.length} — see the log`, 'error');
+        } else {
+          toast(`Restarted ${ok.length} machine${ok.length === 1 ? '' : 's'}`, 'good');
+        }
+        await refreshStatus();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        setBusy(false);
+      }
+    },
+
+    'clear-zombies': async () => {
+      try {
+        const found = await api('api/zombie');
+        if (!found.total) {
+          toast('No zombie tasks — the queues are clean', 'good');
+          return;
+        }
+        if (!confirm(`Found ${found.total} task(s) in ComfyUI's queue that this app is not tracking.\n\nClear them?`)) return;
+        const result = await api('api/zombie', { method: 'POST', body: {} });
+        toast(`Cleared ${result.total} zombie task(s)`, 'good');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+
+    'load-history': () => loadHistory(),
     'browse-workflow': async () => {
       // multi-select: several workflows can be added in one go
       const chosen = await choosePaths({
@@ -1374,6 +1443,17 @@ function connectEvents() {
         );
       }
       refreshStatus();
+    } else if (data.type === 'restart') {
+      // 重启过程分四个阶段，都进日志区，用户能看到「停 → 起 → 等 → 就绪」
+      const label = {
+        stopping: 'stopping', starting: 'starting', waiting: 'waiting',
+        ready: 'ready', failed: 'failed', timeout: 'timed out',
+      }[data.phase] || data.phase;
+      appendLog(`[restart] ${data.machine}: ${label}${data.elapsedSeconds ? ` (${data.elapsedSeconds}s)` : ''}`);
+      if (data.phase === 'ready') toast(`${data.machine} is back (${data.seconds}s)`, 'good');
+      if (data.phase === 'failed' || data.phase === 'timeout') {
+        toast(`${data.machine}: ${data.message || 'restart failed'}`, 'error');
+      }
     } else if (data.type === 'check') {
       const bad = data.reports.filter((r) => !r.ok).length;
       toast(bad ? `${bad} machine(s) not ready — see the log` : 'All machines ready', bad ? 'error' : 'good');
