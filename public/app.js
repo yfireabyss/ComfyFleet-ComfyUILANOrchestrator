@@ -6,6 +6,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const state = {
   config: { fleet: {}, collect: {}, machines: [] },
   status: new Map(), // machine name -> ping result
+  metrics: new Map(), // machine name -> 指标摘要（显存最低值、断线次数等）
   // every workflow in the job: { id, name, path, info, assets[], overrides[] }
   workflows: [],
   selected: null, // id of the workflow whose files/overrides/nodes are shown
@@ -154,6 +155,14 @@ function machineCard(machine, index) {
         ? esc(machine.note)
         : 'Press “Refresh status” to see this machine’s GPU';
 
+  // 指标摘要：只在采到过数据时显示，避免新装环境里出现一堆 0
+  const m = state.metrics?.get(machine.name);
+  const metricsLine = m && m.points
+    ? ` · 7d: 显存低至 ${m.vramFreeMinGb ?? '—'} GB` +
+      `${m.offlineSamples ? ` · 断线 ${m.offlineSamples} 次采样` : ''}` +
+      `${m.queuePeak ? ` · 队列峰 ${m.queuePeak}` : ''}`
+    : '';
+
   const busy = live && (live.queued || live.running);
   const tally = live && (live.done || live.failed || live.cancelled || live.queued || live.running)
     ? `<span class="pill">${live.done} done${live.failed ? ` · ${live.failed} failed` : ''}` +
@@ -179,7 +188,7 @@ function machineCard(machine, index) {
             <span class="font-mono text-[12px] text-ios-gray">${esc(machine.host)}:${machine.port}</span>
             ${pill}${tally}
           </div>
-          <p class="mt-0.5 truncate text-[12px] text-ios-gray">${live?.note ? esc(live.note) : detail}</p>
+          <p class="mt-0.5 truncate text-[12px] text-ios-gray">${live?.note ? esc(live.note) : detail}${metricsLine}</p>
           ${progressBar(live)}
         </div>
         <div class="flex items-center gap-1.5">
@@ -354,6 +363,14 @@ async function refreshStatus() {
     const { machines } = await api('api/status', { method: 'POST', body: {} });
     state.status = new Map(machines.map((m) => [m.name, m]));
     renderMachines();
+    // 顺手拉一次指标摘要，卡片上能显示「7 天内断线几次、显存最低到过多少」
+    try {
+      const { summary } = await api('api/metrics');
+      state.metrics = new Map((summary || []).map((s) => [s.name, s]));
+      renderMachines();
+    } catch {
+      /* 指标是锦上添花，拉不到不影响主流程 */
+    }
   } catch (err) {
     toast(err.message, 'error');
   } finally {
