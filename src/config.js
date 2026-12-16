@@ -18,6 +18,7 @@ const MACHINE_DEFAULTS = {
   enabled: true,
   slots: 2,
   note: '',
+  restart: '', // 重启命令（可选）。留空表示该机器不支持远程重启。
 };
 
 export const FLEET_DEFAULTS = {
@@ -53,6 +54,7 @@ function normalizeMachine(raw, index) {
     enabled: raw.enabled !== false,
     slots: Math.max(1, Number(raw.slots ?? MACHINE_DEFAULTS.slots) || 1),
     note: raw.note ? String(raw.note) : '',
+    restart: raw.restart ? String(raw.restart) : '',
   };
 }
 

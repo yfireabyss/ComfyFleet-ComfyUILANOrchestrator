@@ -11,13 +11,15 @@ import { exec } from 'node:child_process';
 
 import { clientFor, ComfyClient } from './client.js';
 import {
-  COLLECT_DEFAULTS, ConfigError, emptyFleet, loadFleet, normalizeJob, resolveAssignments, saveFleet,
+  COLLECT_DEFAULTS, ConfigError, baseUrl, emptyFleet, loadFleet, normalizeJob, resolveAssignments, saveFleet,
 } from './config.js';
 import { DEFAULT_PORTS, scan } from './discover.js';
 import { FleetSupervisor } from './fleet.js';
 import { APP_ROOT, FLEET_PATH, JOBS_DIR, PUBLIC_DIR, UI_STATE_PATH, UPLOAD_DIR, WORKFLOW_DIR } from './paths.js';
 import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
+import { restartMachine } from './restart.js';
+import { HistoryStore } from './history.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
 
@@ -64,11 +66,37 @@ const listeners = new Set();
  * One supervisor for the whole server. It owns the machines and their queues, so work
  * carries on between requests and several machines can be busy with different things.
  */
+/** 历史任务存储：JSONL 追加，最多保留 500 条。 */
+const history = new HistoryStore(path.join(APP_ROOT, 'history', 'batches.jsonl'));
+
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
   onChange: (snapshot) => broadcast({ type: 'fleet', ...snapshot }),
-  // 批次结束时把 manifest 推给前端，界面才会弹出完成提示并刷新状态。
-  onBatchDone: ({ manifest }) => broadcast({ type: 'done', manifest }),
+  // 批次结束时做两件事：把 manifest 推给前端（界面弹完成提示），
+  // 以及写进历史文件（重启后还能查到，这是上游缺的）。
+  onBatchDone: ({ batchId, manifest }) => {
+    broadcast({ type: 'done', manifest });
+    try {
+      const batch = fleet.batches.get(batchId);
+      if (batch) {
+        history.append({
+          batchId: batch.id,
+          workflow: batch.workflowName,
+          machines: batch.machines,
+          startedAt: batch.startedAt,
+          finishedAt: batch.finishedAt,
+          total: batch.total,
+          done: batch.done,
+          failed: batch.failed,
+          cancelled: batch.cancelled,
+          files: batch.files,
+          results: batch.results,
+        });
+      }
+    } catch {
+      /* 历史落盘失败不影响调度 */
+    }
+  },
 });
 try {
   fleet.configure(loadFleet());
@@ -472,6 +500,42 @@ async function handleApi(req, res, url) {
     );
     results.forEach(pushLog);
     return sendJson(res, 200, { ok: true });
+  }
+
+  if (route === '/api/history' && req.method === 'GET') {
+    // 历史任务：默认最近 50 条，最新的在前。?limit=N 可调，?batch=<id> 查单条。
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+    const batchId = url.searchParams.get('batch');
+    if (batchId) {
+      const found = history.find(batchId);
+      return found ? sendJson(res, 200, { batch: found }) : sendJson(res, 404, { error: `没有这个批次：${batchId}` });
+    }
+    return sendJson(res, 200, { batches: history.recent(limit), total: history.records.length });
+  }
+
+  if (route === '/api/restart' && req.method === 'POST') {
+    // 重启一台或多台机器的 ComfyUI。命令来自 config 的 restart 字段；
+    // 过程通过 SSE 的 restart 事件推送，前端据此显示启动进度。
+    const config = loadFleet();
+    const body = await readBody(req).catch(() => ({}));
+    const wanted = body.machines && body.machines.length
+      ? config.machines.filter((m) => body.machines.includes(m.name))
+      : config.machines.filter((m) => m.enabled);
+    if (!wanted.length) throw new ConfigError('没有匹配到要重启的机器');
+
+    const results = [];
+    for (const machine of wanted) {
+      const url = baseUrl(machine);
+      const outcome = await restartMachine({
+        name: machine.name,
+        url,
+        command: machine.restart,
+        log: (line) => pushLog(line),
+        onState: (state) => broadcast({ type: 'restart', ...state }),
+      });
+      results.push({ machine: machine.name, ...outcome });
+    }
+    return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
   }
 
   if (route === '/api/upload' && req.method === 'POST') {
