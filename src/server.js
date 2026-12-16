@@ -21,6 +21,7 @@ import { checkMachine, describeMissing, summarize } from './preflight.js';
 import { restartMachine } from './restart.js';
 import { HistoryStore } from './history.js';
 import { clearZombies, findZombies } from './zombie.js';
+import { MetricsStore } from './metrics.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
 
@@ -104,6 +105,16 @@ try {
 } catch {
   /* a broken config is reported through /api/state instead */
 }
+
+/**
+ * 指标采集：每 5 分钟抓一次各机器的显存与队列，只在内存里留 7 天。
+ * 依赖 fleet.workers（配置加载后才存在），所以放在 configure 之后创建。
+ */
+const metrics = new MetricsStore({
+  machines: () => [...fleet.workers.values()].map((w) => ({ name: w.name, client: w.client })),
+  log: (line) => pushLog(line),
+});
+metrics.start();
 
 function broadcast(event) {
   const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -512,6 +523,16 @@ async function handleApi(req, res, url) {
       return found ? sendJson(res, 200, { batch: found }) : sendJson(res, 404, { error: `没有这个批次：${batchId}` });
     }
     return sendJson(res, 200, { batches: history.recent(limit), total: history.records.length });
+  }
+
+  if (route === '/api/metrics' && req.method === 'GET') {
+    // 指标趋势：?machine=<名> 取单台曲线（?minutes=N 限定窗口），不带则返回各机摘要。
+    const machine = url.searchParams.get('machine');
+    const minutes = Number(url.searchParams.get('minutes')) || 0;
+    if (machine) {
+      return sendJson(res, 200, { machine, points: metrics.get(machine, minutes) });
+    }
+    return sendJson(res, 200, { summary: metrics.summary(), intervalMs: metrics.intervalMs });
   }
 
   if (route === '/api/zombie') {
