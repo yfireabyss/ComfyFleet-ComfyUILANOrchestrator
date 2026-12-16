@@ -425,6 +425,30 @@ export class FleetSupervisor {
         item.lastSeen = Date.now();
         this.queueDownload(worker, item, files);
       },
+      // 节点级进度：上游没接这两条事件，界面因此只有「在跑/没在跑」两态。
+      onNode: (promptId, nodeId) => {
+        const item = worker.inflight.find((i) => i.promptId === promptId);
+        if (!item) return;
+        item.lastSeen = Date.now();
+        item.currentNode = nodeId;
+        if (nodeId === null) {
+          // 节点序列走完，采样进度归零，避免界面停在 100% 却还在等
+          item.progress = null;
+        }
+        this.changed();
+      },
+      onProgress: (promptId, info) => {
+        const item = worker.inflight.find((i) => i.promptId === promptId);
+        if (!item) return;
+        item.lastSeen = Date.now();
+        item.progress = info;
+        // 采样每步都来一次，太密会把 SSE 打满；只在百分比变化时通知界面。
+        const percent = Math.round(info.percent);
+        if (item.lastPercent !== percent) {
+          item.lastPercent = percent;
+          this.changed();
+        }
+      },
     });
   }
 
@@ -549,6 +573,20 @@ export class FleetSupervisor {
         cancelled: w.cancelled,
         files: w.files,
         workflow: this.workflows.get(w.queue[0]?.workflowId || w.inflight[0]?.task.workflowId)?.name || null,
+        // 正在跑的那个任务的实时进度：当前节点与采样步数。
+        // 一台机器可能并发多个 slot，这里只暴露第一个，够界面显示「在干什么」。
+        progress: (() => {
+          const item = w.inflight.find((i) => i.progress) || w.inflight[0];
+          if (!item) return null;
+          return {
+            promptId: item.promptId,
+            node: item.currentNode ?? null,
+            percent: item.progress?.percent ?? null,
+            step: item.progress?.value ?? null,
+            steps: item.progress?.max ?? null,
+            runningSeconds: item.runningSince ? Math.round((Date.now() - item.runningSince) / 1000) : 0,
+          };
+        })(),
       })),
       batches: [...this.batches.values()]
         .slice(-12)

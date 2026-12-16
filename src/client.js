@@ -168,7 +168,7 @@ export class ComfyClient {
    * Returns a close function. Never throws: if the socket cannot be opened the caller
    * carries on with plain polling.
    */
-  connectEvents({ onExecuted, onStart, onError } = {}) {
+  connectEvents({ onExecuted, onStart, onError, onProgress, onNode } = {}) {
     let socket = null;
     let closed = false;
     let retries = 0;
@@ -211,6 +211,22 @@ export class ComfyClient {
           onStart?.(String(data.prompt_id));
         } else if (message.type === 'execution_error' && data.prompt_id) {
           onError?.(String(data.prompt_id), data);
+        } else if (message.type === 'executing' && data.prompt_id) {
+          // 每进入一个节点就发一次；node 为 null 表示这个 prompt 执行结束。
+          // 上游完全没处理这条消息，所以界面上看不到「正在跑哪个节点」。
+          onNode?.(String(data.prompt_id), data.node == null ? null : String(data.node));
+        } else if (message.type === 'progress' && data.prompt_id) {
+          // 采样步进：value/max 是当前采样器进度，node 是所属节点。
+          const value = Number(data.value);
+          const max = Number(data.max);
+          if (Number.isFinite(value) && Number.isFinite(max) && max > 0) {
+            onProgress?.(String(data.prompt_id), {
+              node: data.node == null ? null : String(data.node),
+              value,
+              max,
+              percent: Math.round((value / max) * 1000) / 10,
+            });
+          }
         }
       });
       socket.addEventListener('close', () => {
