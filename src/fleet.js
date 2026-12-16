@@ -21,9 +21,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let taskCounter = 0;
 
 export class FleetSupervisor {
-  constructor({ log = () => {}, onChange = () => {} } = {}) {
+  constructor({ log = () => {}, onChange = () => {}, onBatchDone = () => {} } = {}) {
     this.log = log;
     this.onChange = onChange;
+    // 批次完成回调：上游只把 manifest 写进磁盘、从不通知前端，
+    // 导致界面永远等不到「完成」提示。这里补上广播出口。
+    this.onBatchDone = onBatchDone;
 
     this.settings = { requestTimeout: 20000, pollInterval: 2000, stallTimeout: 1800000 };
     this.collectCfg = { enabled: true, destination: '', layout: '{run_id}/{machine}/{filename}', overwrite: false };
@@ -381,9 +384,10 @@ export class FleetSupervisor {
         `${batch.failed ? `, ${batch.failed} failed` : ''}${batch.cancelled ? `, ${batch.cancelled} cancelled` : ''}` +
         `, ${batch.files} file(s)  [${batch.id}]`,
     );
+    let manifest = null;
     if (this.collectCfg.enabled && !batch.manifestWritten) {
       batch.manifestWritten = true;
-      const manifest = {
+      manifest = {
         runId: batch.id,
         workflow: batch.workflowName,
         machines: batch.machines,
@@ -397,6 +401,12 @@ export class FleetSupervisor {
         results: batch.results,
       };
       writeManifest(manifest, this.collectCfg.destination, batch.id);
+    }
+    // 无论采集是否开启都要通知前端批次已结束，否则界面停在「运行中」。
+    try {
+      this.onBatchDone({ batchId: batch.id, manifest });
+    } catch {
+      /* 回调失败不能影响调度主流程 */
     }
     this.changed();
   }

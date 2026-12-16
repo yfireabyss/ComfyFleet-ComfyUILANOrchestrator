@@ -67,6 +67,8 @@ const listeners = new Set();
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
   onChange: (snapshot) => broadcast({ type: 'fleet', ...snapshot }),
+  // 批次结束时把 manifest 推给前端，界面才会弹出完成提示并刷新状态。
+  onBatchDone: ({ manifest }) => broadcast({ type: 'done', manifest }),
 });
 try {
   fleet.configure(loadFleet());
