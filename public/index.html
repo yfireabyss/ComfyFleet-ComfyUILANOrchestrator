@@ -1,14 +1,13 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="zh-CN" class="h-full">
 <head>
 <meta charset="utf-8" />
+<!-- viewport-fit=cover 配合下面的 safe-area padding，iPhone 刘海/底部横条不会挡住按钮 -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<!-- Declare both schemes so the browser stops applying its own auto-dark rewrite and
-     native controls (scrollbars, number spinners) follow the theme we pick below. -->
 <meta name="color-scheme" content="light dark" />
-<!-- Everything below is referenced relatively so ComfyFleet also works when it is
-     proxied under a sub-path, e.g. https://server/comfyfleet/ -->
-<title>ComfyFleet</title>
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+<title>ComfyFleet 控制台</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%230A84FF'/><path d='M28 62l14-28 14 20 8-12 8 20z' fill='white'/></svg>" />
 <script src="vendor/tailwind.js"></script>
 <style type="text/tailwindcss">
@@ -20,8 +19,8 @@
     --color-ios-red: #ff3b30;
     --color-ios-orange: #ff9500;
     --color-ios-gray: #8e8e93;
-    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
-      "Segoe UI", system-ui, "Helvetica Neue", sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "Consolas", monospace;
   }
 </style>
@@ -30,44 +29,47 @@
 
 <body class="h-full bg-[#f2f2f7] text-[#1c1c1e] dark:bg-black dark:text-[#f2f2f7] font-sans antialiased">
 
-<!-- ───────────────────────────────── header ───────────────────────────────── -->
+<!-- ───────────────────────────────── 顶栏 ───────────────────────────────── -->
 <header class="sticky top-0 z-30 border-b border-black/8 dark:border-white/10
                bg-white/72 dark:bg-[#1c1c1e]/72 backdrop-blur-xl backdrop-saturate-150">
-  <div class="mx-auto max-w-7xl px-5 sm:px-8">
-    <div class="flex items-center gap-3 py-3">
-      <div class="grid size-9 place-items-center rounded-[10px] bg-gradient-to-b from-[#0a84ff] to-[#0060df] shadow-sm">
-        <svg viewBox="0 0 100 100" class="size-5 fill-white"><path d="M20 68l18-36 18 26 10-15 14 25z"/></svg>
+  <div class="mx-auto max-w-7xl px-4 sm:px-8">
+    <div class="flex items-center gap-2.5 py-2.5 sm:gap-3 sm:py-3">
+      <div class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-gradient-to-b from-[#0a84ff] to-[#0060df] shadow-sm sm:size-9">
+        <svg viewBox="0 0 100 100" class="size-4 fill-white sm:size-5"><path d="M20 68l18-36 18 26 10-15 14 25z"/></svg>
       </div>
       <div class="min-w-0">
-        <h1 class="text-[17px] font-semibold leading-tight tracking-[-0.01em]">ComfyFleet
+        <h1 class="text-[15px] font-semibold leading-tight tracking-[-0.01em] sm:text-[17px]">ComfyFleet
           <span id="version" class="ml-1 align-middle text-[10px] font-medium text-ios-gray"></span></h1>
-        <p class="truncate text-[12px] leading-tight text-ios-gray">Your workflows, every GPU on the network</p>
+        <p class="truncate text-[11px] leading-tight text-ios-gray sm:text-[12px]">局域网 ComfyUI 调度控制台</p>
       </div>
 
-      <div class="ml-auto flex items-center gap-2">
-        <span id="fleet-summary" class="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-black/5 dark:bg-white/10
-                     px-3 py-1.5 text-[12px] font-medium text-ios-gray">
-          <span class="size-1.5 rounded-full bg-ios-gray"></span><span data-count>no machines</span>
+      <div class="ml-auto flex shrink-0 items-center gap-2">
+        <span id="fleet-summary" class="hidden items-center gap-1.5 rounded-full bg-black/5 dark:bg-white/10
+                     px-3 py-1.5 text-[12px] font-medium text-ios-gray sm:inline-flex">
+          <span class="size-1.5 rounded-full bg-ios-gray"></span><span data-count>暂无机器</span>
         </span>
-        <button id="theme-toggle" title="Appearance"
-                class="grid size-9 place-items-center rounded-full bg-black/5 hover:bg-black/10
-                       dark:bg-white/10 dark:hover:bg-white/15 transition active:scale-95">
-          <svg class="size-[18px] fill-current opacity-70" viewBox="0 0 24 24"><path d="M12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12Zm0-2a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-1-13h2v3h-2V3Zm0 15h2v3h-2v-3ZM3 11h3v2H3v-2Zm15 0h3v2h-3v-2ZM5.6 4.2 7 5.6 5.6 7 4.2 5.6l1.4-1.4Zm11.4 11.4 1.4 1.4-1.4 1.4-1.4-1.4 1.4-1.4Zm1.4-11.4L19.8 5.6 18.4 7 17 5.6l1.4-1.4ZM7 17l1.4 1.4L7 19.8l-1.4-1.4L7 17Z"/></svg>
+        <button id="theme-toggle" title="切换深浅色"
+                class="grid size-8 place-items-center rounded-full bg-black/5 hover:bg-black/10
+                       dark:bg-white/10 dark:hover:bg-white/15 transition active:scale-95 sm:size-9">
+          <svg class="size-4 fill-current opacity-70 sm:size-[18px]" viewBox="0 0 24 24"><path d="M12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12Zm0-2a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-1-13h2v3h-2V3Zm0 15h2v3h-2v-3ZM3 11h3v2H3v-2Zm15 0h3v2h-3v-2ZM5.6 4.2 7 5.6 5.6 7 4.2 5.6l1.4-1.4Zm11.4 11.4 1.4 1.4-1.4 1.4-1.4-1.4 1.4-1.4Zm1.4-11.4L19.8 5.6 18.4 7 17 5.6l1.4-1.4ZM7 17l1.4 1.4L7 19.8l-1.4-1.4L7 17Z"/></svg>
         </button>
       </div>
     </div>
 
-    <!-- segmented control -->
-    <nav class="pb-3">
+    <!-- 分段控件：手机上三等分，手指好点 -->
+    <nav class="pb-2.5 sm:pb-3">
       <div id="tabs" class="segmented" role="tablist">
         <button class="seg-item" data-tab="machines" aria-selected="true">
-          <span class="seg-num">1</span>Machines
+          <span class="seg-num">1</span>机器
+        </button>
+        <button class="seg-item" data-tab="tasks" aria-selected="false">
+          <span class="seg-num">2</span>任务
         </button>
         <button class="seg-item" data-tab="workflow" aria-selected="false">
-          <span class="seg-num">2</span>Workflow
+          <span class="seg-num">3</span>工作流
         </button>
         <button class="seg-item" data-tab="output" aria-selected="false">
-          <span class="seg-num">3</span>Output
+          <span class="seg-num">4</span>输出
         </button>
         <div class="seg-thumb" aria-hidden="true"></div>
       </div>
@@ -75,134 +77,164 @@
   </div>
 </header>
 
-<!-- ───────────────────────────────── panels ───────────────────────────────── -->
-<main class="mx-auto max-w-7xl px-5 sm:px-8 pb-[280px] pt-6">
+<!-- ───────────────────────────────── 主体 ───────────────────────────────── -->
+<main class="mx-auto max-w-7xl px-4 pb-[300px] pt-4 sm:px-8 sm:pt-6">
 
-  <!-- ============================ 1. MACHINES ============================ -->
-  <section data-panel="machines" class="space-y-4">
+  <!-- ============================ 1. 机器 ============================ -->
+  <section data-panel="machines" class="space-y-3 sm:space-y-4">
+    <!-- 总览卡片：一眼看清整个集群在干什么 -->
+    <div id="overview" class="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3"></div>
+
     <div class="flex flex-wrap items-center gap-2">
       <button class="btn-primary" data-action="add-machine">
         <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z"/></svg>
-        Add machine
+        添加机器
       </button>
-      <button class="btn-secondary" data-action="discover">Find on network</button>
-      <button class="btn-secondary" data-action="refresh-status">Refresh status</button>
-      <button class="btn-secondary" data-action="restart-fleet" title="执行配置里的 restart 命令并等待 ComfyUI 恢复">
-        Restart ComfyUI
+      <button class="btn-secondary" data-action="discover">扫描局域网</button>
+      <button class="btn-secondary" data-action="refresh-status">刷新状态</button>
+      <button class="btn-secondary" data-action="restart-fleet" title="执行配置里的重启命令，并等待 ComfyUI 恢复">
+        重启 ComfyUI
       </button>
       <button class="btn-secondary" data-action="clear-zombies" title="清掉 ComfyUI 队列里没人管的残留任务">
-        Clear zombies
+        清理僵尸任务
       </button>
-      <button class="btn-secondary ml-auto" data-action="save-fleet">Save</button>
+      <button class="btn-secondary sm:ml-auto" data-action="save-fleet">保存</button>
     </div>
 
     <div id="machine-list" class="space-y-3"></div>
 
     <p class="px-1 text-[12px] leading-relaxed text-ios-gray">
-      Each machine needs ComfyUI running with <span class="font-mono">Listen</span> set to
-      <span class="font-mono">0.0.0.0</span> and its port allowed through the firewall.
-      ComfyUI Desktop uses port 8000, the portable build uses 8188.
+      每台机器需要把 ComfyUI 的 <span class="font-mono">--listen</span> 设为
+      <span class="font-mono">0.0.0.0</span>，并在防火墙放行端口。
+      ComfyUI 桌面版默认 8000，便携版默认 8188。
     </p>
   </section>
 
-  <!-- ============================ 2. WORKFLOW ============================ -->
-  <section data-panel="workflow" class="hidden space-y-4">
-    <div class="grid gap-4 lg:grid-cols-5">
-      <div class="space-y-4 lg:col-span-3">
+  <!-- ============================ 2. 任务 ============================ -->
+  <section data-panel="tasks" class="hidden space-y-3 sm:space-y-4">
+    <div class="card">
+      <div class="card-head flex items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">正在执行</h2>
+          <p class="card-sub">每个节点切换、每一步采样都会实时刷新。卡住不动的任务会标红。</p>
+        </div>
+        <button class="btn-secondary shrink-0" data-action="refresh-tasks">刷新</button>
+      </div>
+      <div id="live-tasks" class="space-y-2 p-4 pt-0"></div>
+    </div>
 
-        <!-- workflows -->
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">队列</h2>
+        <p class="card-sub">ComfyUI 里排队等待的 prompt。僵尸任务是那些本系统没有追踪、却占着队列位的残留。</p>
+      </div>
+      <div id="queue-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">历史任务</h2>
+        <p class="card-sub">已结束的批次，落盘保存，服务重启后仍可查。</p>
+      </div>
+      <div class="p-4 pt-0">
+        <div class="mb-2 flex flex-wrap items-center gap-2">
+          <button class="btn-secondary" data-action="load-history">刷新历史</button>
+          <span id="history-count" class="text-[12px] text-ios-gray"></span>
+        </div>
+        <div id="history-list" class="space-y-2"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ 3. 工作流 ============================ -->
+  <section data-panel="workflow" class="hidden space-y-3 sm:space-y-4">
+    <div class="grid gap-3 sm:gap-4 lg:grid-cols-5">
+      <div class="space-y-3 sm:space-y-4 lg:col-span-3">
+
         <div class="card">
-          <div class="card-head flex items-start gap-3">
+          <div class="card-head flex flex-wrap items-start gap-3">
             <div class="min-w-0 flex-1">
-              <h2 class="card-title">Workflows</h2>
-              <p class="card-sub">Add as many as you like, each with its own input files and
-                overrides. Assign them to machines on the Machines tab.</p>
+              <h2 class="card-title">工作流</h2>
+              <p class="card-sub">可以添加任意多个，每个都有自己的输入文件与参数覆盖。在「机器」页把它们分派给机器。</p>
             </div>
-            <button class="btn-secondary" data-action="browse-workflow">Add workflow…</button>
+            <button class="btn-secondary shrink-0" data-action="browse-workflow">添加工作流…</button>
           </div>
           <div class="p-4 pt-0">
             <div id="drop-zone" class="drop-zone">
               <svg class="size-7 fill-current opacity-40" viewBox="0 0 24 24"><path d="M19 13v5H5v-5H3v7h18v-7h-2ZM12 3 7 8.5h3.5v6h3v-6H17L12 3Z"/></svg>
-              <p class="text-[13px] font-medium">Drop API workflows here</p>
-              <p class="text-[12px] text-ios-gray">exported with Workflow → Export (API)</p>
+              <p class="text-[13px] font-medium">把 API 工作流拖到这里</p>
+              <p class="text-[12px] text-ios-gray">在 ComfyUI 里用「工作流 → 导出（API）」导出</p>
             </div>
             <div id="workflow-list" class="mt-3 space-y-2"></div>
           </div>
         </div>
 
-        <!-- generations -->
         <div class="card">
           <div class="card-head">
-            <h2 class="card-title">Generations</h2>
-            <p class="card-sub">How many times each machine runs its workflow. Every machine can have
-              its own number — set them on the Machines tab; this is the default for machines you
-              have not given one.</p>
+            <h2 class="card-title">生成数量</h2>
+            <p class="card-sub">每台机器跑几次。可以给单台机器单独设数量（在「机器」页），这里是对没单独设置的那些的默认值。</p>
           </div>
           <div class="space-y-3 p-4 pt-0">
             <div class="row">
-              <span class="row-label" id="count-label">Default per machine</span>
+              <span class="row-label" id="count-label">每台默认</span>
               <div class="stepper">
-                <button data-action="count-down" aria-label="fewer">−</button>
+                <button data-action="count-down" aria-label="减少">−</button>
                 <input id="count" type="number" min="1" value="10" />
-                <button data-action="count-up" aria-label="more">+</button>
+                <button data-action="count-up" aria-label="增加">+</button>
               </div>
             </div>
 
             <div class="row">
-              <span class="row-label">Seeds</span>
-              <div class="flex items-center gap-2">
+              <span class="row-label">随机种子</span>
+              <div class="flex flex-wrap items-center gap-2">
                 <div class="segmented segmented-sm" id="seed-mode">
-                  <button class="seg-item" data-seed="random" aria-selected="true">Random</button>
-                  <button class="seg-item" data-seed="fixed" aria-selected="false">Fixed</button>
-                  <button class="seg-item" data-seed="keep" aria-selected="false">Keep</button>
+                  <button class="seg-item" data-seed="random" aria-selected="true">随机</button>
+                  <button class="seg-item" data-seed="fixed" aria-selected="false">固定</button>
+                  <button class="seg-item" data-seed="keep" aria-selected="false">沿用</button>
                   <div class="seg-thumb" aria-hidden="true"></div>
                 </div>
-                <input id="seed-value" type="number" value="0" class="field w-32 hidden" placeholder="start value" />
+                <input id="seed-value" type="number" value="0" class="field w-32 hidden" placeholder="起始值" />
               </div>
             </div>
           </div>
         </div>
 
-        <!-- per-workflow settings: input files + overrides -->
-        <div id="selected-panels" class="hidden space-y-4">
+        <div id="selected-panels" class="hidden space-y-3 sm:space-y-4">
           <div class="card">
             <div class="card-head">
-              <h2 class="card-title">Input files for <span data-selected-name class="text-ios-blue"></span></h2>
-              <p class="card-sub">Videos, images, audio or 3D files this workflow loads. Uploaded to the
-                machines running it, before the run. Models do not go here.</p>
+              <h2 class="card-title">输入文件：<span data-selected-name class="text-ios-blue"></span></h2>
+              <p class="card-sub">这个工作流要加载的视频、图片、音频或 3D 文件。运行前会先上传到执行它的机器。模型不放这里。</p>
             </div>
             <div id="asset-list" class="divide-y divide-black/6 dark:divide-white/8"></div>
             <div class="flex flex-wrap gap-2 p-4 pt-3">
-              <button class="btn-secondary" data-action="add-asset-file">Add files…</button>
-              <button class="btn-secondary" data-action="add-asset-folder">Add folder…</button>
-              <button id="clear-assets" class="btn-ghost ml-auto hidden" data-action="clear-assets">Remove all</button>
+              <button class="btn-secondary" data-action="add-asset-file">添加文件…</button>
+              <button class="btn-secondary" data-action="add-asset-folder">添加文件夹…</button>
+              <button id="clear-assets" class="btn-ghost ml-auto hidden" data-action="clear-assets">全部移除</button>
             </div>
             <p class="px-4 pb-4 -mt-1 text-[12px] text-ios-gray">
-              You can also drag files straight onto this page — they upload to the machine running
-              ComfyFleet, which is what you want when it runs on a server.
+              也可以直接把文件拖到页面上 —— 会先上传到跑 ComfyFleet 的那台机器，服务端部署时这正是你要的效果。
             </p>
             <input id="file-input" type="file" multiple class="hidden" />
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 class="card-title">Overrides for <span data-selected-name class="text-ios-blue"></span></h2>
-              <p class="card-sub">Change a prompt or any other setting for this run without editing the JSON.</p>
+              <h2 class="card-title">参数覆盖：<span data-selected-name class="text-ios-blue"></span></h2>
+              <p class="card-sub">本次运行临时改提示词或任意参数，不用动 JSON 文件。</p>
             </div>
             <div id="override-list" class="divide-y divide-black/6 dark:divide-white/8"></div>
             <div class="p-4 pt-3">
-              <button class="btn-secondary" data-action="add-override">Add override</button>
+              <button class="btn-secondary" data-action="add-override">添加覆盖</button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- node inspector -->
       <div class="lg:col-span-2">
         <div class="card lg:sticky lg:top-[132px]">
           <div class="card-head">
-            <h2 class="card-title">Nodes in this workflow</h2>
-            <p class="card-sub">Tap any setting to override it for this run.</p>
+            <h2 class="card-title">工作流里的节点</h2>
+            <p class="card-sub">点任意参数即可为本次运行覆盖它。</p>
           </div>
           <div id="node-tree" class="max-h-[60vh] overflow-y-auto px-2 pb-3"></div>
         </div>
@@ -210,52 +242,53 @@
     </div>
   </section>
 
-  <!-- ============================= 3. OUTPUT ============================= -->
-  <section data-panel="output" class="hidden space-y-4">
+  <!-- ============================= 4. 输出 ============================= -->
+  <section data-panel="output" class="hidden space-y-3 sm:space-y-4">
     <div class="card">
       <div class="card-head">
-        <h2 class="card-title">Where the finished files are gathered</h2>
-        <p class="card-sub">A LAN share such as <span class="font-mono">\\FILESERVER\ComfyOutputs</span>,
-          or any folder on this computer. Every image, video and audio file is downloaded here as soon
-          as the machine that made it finishes.</p>
+        <h2 class="card-title">成品文件收集到哪里</h2>
+        <p class="card-sub">可以是局域网共享目录（如 <span class="font-mono">\\FILESERVER\ComfyOutputs</span>），
+          也可以是本机任意文件夹。每张图、每个视频、每段音频在产出的机器完成后立刻下载到这里。</p>
       </div>
       <div class="space-y-3 p-4 pt-0">
-        <div class="flex gap-2">
+        <div class="flex flex-col gap-2 sm:flex-row">
           <input id="destination" class="field flex-1" placeholder="\\FILESERVER\ComfyOutputs" spellcheck="false" />
-          <button class="btn-secondary" data-action="browse-destination">Browse…</button>
-          <button class="btn-secondary" data-action="open-destination">Open</button>
+          <div class="flex gap-2">
+            <button class="btn-secondary flex-1 sm:flex-none" data-action="browse-destination">浏览…</button>
+            <button class="btn-secondary flex-1 sm:flex-none" data-action="open-destination">打开</button>
+          </div>
         </div>
 
         <div class="row">
-          <span class="row-label">Sub-folders</span>
-          <select id="layout" class="field w-[24rem] max-w-full">
-            <option value="{run_id}/{machine}/{filename}">Run → machine → file</option>
-            <option value="{run_id}/{workflow}/{machine}/{filename}">Run → workflow → machine → file</option>
-            <option value="{run_id}/{workflow}/{filename}">Run → workflow → file</option>
-            <option value="{run_id}/{filename}">Run → file</option>
-            <option value="{date}/{job}/{machine}/{filename}">Date → job → machine → file</option>
-            <option value="{run_id}/{machine}/{task}_{seed}_{filename}">Run → machine → task + seed in the name</option>
+          <span class="row-label">子目录</span>
+          <select id="layout" class="field w-full sm:w-[24rem]">
+            <option value="{run_id}/{machine}/{filename}">运行 → 机器 → 文件</option>
+            <option value="{run_id}/{workflow}/{machine}/{filename}">运行 → 工作流 → 机器 → 文件</option>
+            <option value="{run_id}/{workflow}/{filename}">运行 → 工作流 → 文件</option>
+            <option value="{run_id}/{filename}">运行 → 文件</option>
+            <option value="{date}/{job}/{machine}/{filename}">日期 → 任务 → 机器 → 文件</option>
+            <option value="{run_id}/{machine}/{task}_{seed}_{filename}">运行 → 机器 → 文件名带任务号与种子</option>
           </select>
         </div>
-        <p class="pl-[6.5rem] text-[12px] text-ios-gray">
-          Tokens: {run_id} {machine} {workflow} {filename} {stem} {ext} {task} {seed} {node} {kind} {job} {date}.
-          With several workflows in one run, a workflow layout keeps their outputs apart.
+        <p class="text-[12px] text-ios-gray sm:pl-[6.5rem]">
+          可用占位符：{run_id} {machine} {workflow} {filename} {stem} {ext} {task} {seed} {node} {kind} {job} {date}。
+          一次跑多个工作流时，用带 {workflow} 的布局可以把它们的产物分开。
         </p>
 
         <div class="rounded-xl bg-black/4 dark:bg-white/6 divide-y divide-black/6 dark:divide-white/8">
           <label class="switch-row">
-            <span><span class="switch-title">Gather outputs</span>
-              <span class="switch-sub">Turn off to leave files on the machines that made them</span></span>
+            <span><span class="switch-title">收集产物</span>
+              <span class="switch-sub">关掉后文件留在产出的机器上，不下载回来</span></span>
             <input type="checkbox" id="collect-enabled" class="ios-switch" checked />
           </label>
           <label class="switch-row">
-            <span><span class="switch-title">Overwrite files with the same name</span>
-              <span class="switch-sub">Otherwise a suffix is added</span></span>
+            <span><span class="switch-title">同名文件直接覆盖</span>
+              <span class="switch-sub">关掉时会自动加后缀，不会互相覆盖</span></span>
             <input type="checkbox" id="overwrite" class="ios-switch" />
           </label>
           <label class="switch-row">
-            <span><span class="switch-title">Check machines before running</span>
-              <span class="switch-sub">Verifies every node, model and input file is present first</span></span>
+            <span><span class="switch-title">运行前检查机器</span>
+              <span class="switch-sub">先确认每个节点、模型、输入文件都在，再开跑</span></span>
             <input type="checkbox" id="preflight" class="ios-switch" checked />
           </label>
         </div>
@@ -264,50 +297,37 @@
 
     <div class="card">
       <div class="card-head">
-        <h2 class="card-title">Reuse this setup</h2>
-        <p class="card-sub">Save the workflow, overrides and output settings as a job file so a script
-          or a scheduled task can run it with <span class="font-mono">cf run &lt;file&gt;</span>.</p>
+        <h2 class="card-title">复用这套配置</h2>
+        <p class="card-sub">把工作流、参数覆盖和输出设置存成任务文件，之后用
+          <span class="font-mono">cf run &lt;文件&gt;</span> 让脚本或计划任务直接跑。</p>
       </div>
-      <div class="p-4 pt-0"><button class="btn-secondary" data-action="save-job">Save as job file…</button></div>
+      <div class="p-4 pt-0"><button class="btn-secondary" data-action="save-job">存为任务文件…</button></div>
     </div>
 
     <div id="last-run" class="hidden"></div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">History</h2>
-        <p class="card-sub">Finished batches, kept on disk so they survive a restart.</p>
-      </div>
-      <div class="p-4 pt-0">
-        <div class="mb-2 flex items-center gap-2">
-          <button class="btn-secondary" data-action="load-history">Refresh history</button>
-          <span id="history-count" class="text-[12px] text-ios-gray"></span>
-        </div>
-        <div id="history-list" class="space-y-2"></div>
-      </div>
-    </div>
   </section>
 </main>
 
-<!-- ─────────────────────────────── run dock ─────────────────────────────── -->
+<!-- ─────────────────────────────── 底部运行栏 ─────────────────────────────── -->
 <div class="fixed inset-x-0 bottom-0 z-30 border-t border-black/8 dark:border-white/10
-            bg-white/78 dark:bg-[#1c1c1e]/80 backdrop-blur-xl backdrop-saturate-150">
-  <div class="mx-auto max-w-7xl px-5 sm:px-8 py-3">
+            bg-white/78 dark:bg-[#1c1c1e]/80 backdrop-blur-xl backdrop-saturate-150"
+     style="padding-bottom:env(safe-area-inset-bottom)">
+  <div class="mx-auto max-w-7xl px-4 py-2.5 sm:px-8 sm:py-3">
     <div class="flex flex-wrap items-center gap-2">
-      <button class="btn-secondary" data-action="check">Check machines</button>
+      <button class="btn-secondary" data-action="check">检查机器</button>
       <button class="btn-primary" data-action="run">
         <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z"/></svg>
-        Start all machines
+        全部开跑
       </button>
-      <button class="btn-danger hidden" data-action="stop">Stop everything</button>
+      <button class="btn-danger hidden" data-action="stop">全部停止</button>
 
-      <div class="flex min-w-[200px] flex-1 items-center gap-3">
-        <div class="progress"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
-        <span id="progress-text" class="whitespace-nowrap text-[12px] font-medium text-ios-gray">Idle</span>
+      <div class="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto sm:min-w-[200px] sm:flex-1 sm:gap-3">
+        <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
+        <span id="progress-text" class="whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
       </div>
 
       <button class="btn-ghost" data-action="toggle-log">
-        <span id="log-toggle-text">Show log</span>
+        <span id="log-toggle-text">显示日志</span>
         <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
       </button>
     </div>
@@ -320,7 +340,7 @@
   </div>
 </div>
 
-<!-- ─────────────────────────────── overlays ─────────────────────────────── -->
+<!-- ─────────────────────────────── 浮层 ─────────────────────────────── -->
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 

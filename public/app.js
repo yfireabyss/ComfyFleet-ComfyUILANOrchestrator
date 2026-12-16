@@ -7,6 +7,7 @@ const state = {
   config: { fleet: {}, collect: {}, machines: [] },
   status: new Map(), // machine name -> ping result
   metrics: new Map(), // machine name -> 指标摘要（显存最低值、断线次数等）
+  zombies: null, // 最近一次队列快照（含僵尸标记），任务页用
   // every workflow in the job: { id, name, path, info, assets[], overrides[] }
   workflows: [],
   selected: null, // id of the workflow whose files/overrides/nodes are shown
@@ -85,7 +86,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 $('#theme-toggle').addEventListener('click', () => {
   const next = THEMES[(THEMES.indexOf(localStorage.getItem('cf-theme') || 'auto') + 1) % THEMES.length];
   applyTheme(next);
-  toast(`Appearance: ${next}`);
+  toast(`外观：${next === 'dark' ? '深色' : '浅色'}`);
 });
 
 /* ────────────────────────── segmented controls / tabs ────────────────────── */
@@ -120,6 +121,8 @@ bindSegmented($('#seed-mode'), (mode) => {
 }, 'seed');
 
 function selectTab(tab) {
+  // 任务页依赖队列快照，切过去时自动拉一次，省得用户再点刷新
+  if (tab === 'tasks') setTimeout(() => refreshTasks(), 0);
   const item = $(`#tabs .seg-item[data-tab="${tab}"]`);
   if (item) item.click();
 }
@@ -134,26 +137,26 @@ function machineCard(machine, index) {
   const count = state.counts[machine.name] ?? '';
 
   // Live worker state wins over the last ping, because it is what the machine is doing now.
-  let pill = '<span class="pill">not checked</span>';
+  let pill = '<span class="pill">未检查</span>';
   if (live && live.status === 'running') {
-    pill = `<span class="pill pill-blue"><span class="dot bg-ios-blue dot-pulse"></span>rendering ${live.running}</span>`;
+    pill = `<span class="pill pill-blue"><span class="dot bg-ios-blue dot-pulse"></span>执行中 ${live.running}</span>`;
   } else if (live && live.status === 'paused') {
-    pill = '<span class="pill pill-orange">paused</span>';
+    pill = '<span class="pill pill-orange">已暂停</span>';
   } else if (live && live.status === 'offline') {
-    pill = '<span class="pill pill-red"><span class="dot bg-ios-red"></span>not answering</span>';
+    pill = '<span class="pill pill-red"><span class="dot bg-ios-red"></span>无响应</span>';
   } else if (info) {
     pill = info.online
-      ? '<span class="pill pill-green"><span class="dot bg-ios-green"></span>online</span>'
-      : '<span class="pill pill-red"><span class="dot bg-ios-red"></span>offline</span>';
+      ? '<span class="pill pill-green"><span class="dot bg-ios-green"></span>在线</span>'
+      : '<span class="pill pill-red"><span class="dot bg-ios-red"></span>离线</span>';
   }
 
   const detail = info?.online
-    ? `${esc(info.gpu)} · ${info.vramFreeGb} GB free · ComfyUI ${esc(info.comfyuiVersion)}`
+    ? `${esc(info.gpu)} · 空闲显存 ${info.vramFreeGb} GB · ComfyUI ${esc(info.comfyuiVersion)}`
     : info?.error
       ? esc(info.error)
       : machine.note
         ? esc(machine.note)
-        : 'Press “Refresh status” to see this machine’s GPU';
+        : '点「刷新状态」查看这台机器的显卡';
 
   // 指标摘要：只在采到过数据时显示，避免新装环境里出现一堆 0
   const m = state.metrics?.get(machine.name);
@@ -165,17 +168,17 @@ function machineCard(machine, index) {
 
   const busy = live && (live.queued || live.running);
   const tally = live && (live.done || live.failed || live.cancelled || live.queued || live.running)
-    ? `<span class="pill">${live.done} done${live.failed ? ` · ${live.failed} failed` : ''}` +
-      `${live.cancelled ? ` · ${live.cancelled} cancelled` : ''}` +
-      `${live.queued ? ` · ${live.queued} queued` : ''}${live.files ? ` · ${live.files} files` : ''}</span>`
+    ? `<span class="pill">完成 ${live.done}${live.failed ? ` · 失败 ${live.failed}` : ''}` +
+      `${live.cancelled ? ` · 取消 ${live.cancelled}` : ''}` +
+      `${live.queued ? ` · 排队 ${live.queued}` : ''}${live.files ? ` · 文件 ${live.files}` : ''}</span>`
     : '';
 
   const controls = `
-    <button class="btn-tiny" data-start="${esc(machine.name)}" title="Start this machine only">Start</button>
+    <button class="btn-tiny" data-start="${esc(machine.name)}" title="只启动这一台">启动</button>
     ${live?.status === 'paused'
-      ? `<button class="btn-tiny" data-resume="${esc(machine.name)}">Resume</button>`
-      : `<button class="btn-tiny" data-pause="${esc(machine.name)}" ${busy ? '' : 'disabled'}>Pause</button>`}
-    <button class="btn-tiny danger" data-stop="${esc(machine.name)}" ${busy ? '' : 'disabled'}>Stop</button>`;
+      ? `<button class="btn-tiny" data-resume="${esc(machine.name)}">继续</button>`
+      : `<button class="btn-tiny" data-pause="${esc(machine.name)}" ${busy ? '' : 'disabled'}>暂停</button>`}
+    <button class="btn-tiny danger" data-stop="${esc(machine.name)}" ${busy ? '' : 'disabled'}>停止</button>`;
 
   return `
     <div class="card">
@@ -195,8 +198,8 @@ function machineCard(machine, index) {
           ${assignPicker(machine)}
           <input type="number" min="1" class="field !py-1.5 !text-[12px] w-20" data-count-for="${esc(machine.name)}"
                  value="${esc(count)}" placeholder="${state.defaultCount}" title="Generations for this machine" />
-          <button class="btn-tiny" data-edit="${index}">Edit</button>
-          <button class="btn-tiny danger" data-remove="${index}">Remove</button>
+          <button class="btn-tiny" data-edit="${index}">编辑</button>
+          <button class="btn-tiny danger" data-remove="${index}">移除</button>
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 border-t border-black/6 dark:border-white/8 px-4 py-2">
@@ -245,6 +248,124 @@ function assignPicker(machine) {
                   title="Workflow this machine runs">${options}</select>`;
 }
 
+/**
+ * 集群总览：四个数字回答「现在整体什么状况」。
+ * 之前界面上只有每台机器的小卡片，用户要自己心算有多少在跑、多少排队、失败几个。
+ */
+function renderOverview() {
+  const box = $('#overview');
+  if (!box) return;
+  const machines = state.fleet?.machines || [];
+  const total = state.config.machines.length;
+  const online = [...state.status.values()].filter((s) => s.online).length;
+  const running = machines.reduce((n, m) => n + (m.running || 0), 0);
+  const queued = machines.reduce((n, m) => n + (m.queued || 0), 0);
+  const done = machines.reduce((n, m) => n + (m.done || 0), 0);
+  const failed = machines.reduce((n, m) => n + (m.failed || 0), 0);
+
+  const offline = total - online;
+  const onlineTone = !total ? '' : online === total ? 'good' : online === 0 ? 'bad' : 'warn';
+  const failTone = failed ? 'bad' : '';
+
+  const cards = [
+    { label: '在线机器', value: total ? `${online}/${total}` : '—', tone: onlineTone },
+    { label: '正在执行', value: running, tone: running ? 'good' : '' },
+    { label: '排队等待', value: queued, tone: queued ? 'warn' : '' },
+    { label: '失败任务', value: failed, tone: failTone },
+  ];
+  if (!total) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = cards.map((c) =>
+    `<div class="stat ${c.tone}"><span class="stat-value">${esc(c.value)}</span>` +
+    `<span class="stat-label">${esc(c.label)}</span></div>`,
+  ).join('');
+  // 用累计完成数补一行小字，不占额外格子
+  if (done) box.dataset.done = String(done);
+}
+
+/**
+ * 任务页：正在执行的任务 + ComfyUI 队列。
+ * 这是用户最需要盯的一页 —— 能看出跑到哪、卡没卡、队列里有没有异物。
+ */
+function renderTasks() {
+  const live = $('#live-tasks');
+  const queue = $('#queue-list');
+  if (!live) return;
+
+  const machines = state.fleet?.machines || [];
+  const rows = machines.filter((m) => m.progress || m.running || m.queued);
+
+  if (!rows.length) {
+    live.innerHTML = '<p class="text-[12px] text-ios-gray">当前没有正在执行或排队的任务。</p>';
+  } else {
+    live.innerHTML = rows.map((m) => {
+      const p = m.progress || {};
+      const pct = typeof p.percent === 'number' ? p.percent : null;
+      const width = pct === null ? 100 : Math.max(1, Math.min(100, pct));
+      const elapsed = p.runningSeconds || 0;
+      // 超过 30 分钟还没结束，标红提示可能卡住
+      const stalled = elapsed > 1800;
+      const detail = pct !== null
+        ? `第 ${p.step ?? '?'}/${p.steps ?? '?'} 步 · ${pct}%`
+        : p.node ? `节点 ${p.node}` : '准备中';
+      return `<div class="task-row${stalled ? ' stalled' : ''}">
+        <div class="task-top">
+          <span class="task-name">${esc(m.name)}</span>
+          <span class="task-meta">${esc(m.workflow || '—')}</span>
+          <span class="task-meta">${esc(detail)}</span>
+          <span class="task-meta">${elapsed ? `${elapsed}s` : ''}</span>
+          ${m.queued ? `<span class="task-meta">排队 ${m.queued}</span>` : ''}
+        </div>
+        <div class="task-bar"><div style="width:${width}%"></div></div>
+      </div>`;
+    }).join('');
+  }
+
+  const z = state.zombies;
+  if (!z) {
+    queue.innerHTML = '<p class="text-[12px] text-ios-gray">点「刷新」查看 ComfyUI 队列。</p>';
+    return;
+  }
+  const parts = [];
+  for (const r of z.reports || []) {
+    if (r.error) {
+      parts.push(`<div class="queue-row"><span>${esc(r.machine)}</span><span class="text-ios-red">${esc(r.error)}</span></div>`);
+      continue;
+    }
+    const all = [...(r.running || []), ...(r.pending || [])];
+    if (!all.length) {
+      parts.push(`<div class="queue-row"><span>${esc(r.machine)}</span><span class="text-ios-gray">队列为空</span></div>`);
+      continue;
+    }
+    for (const item of all) {
+      const zombie = (r.zombies || []).some((x) => x.promptId === item.promptId);
+      parts.push(`<div class="queue-row${zombie ? ' zombie' : ''}">
+        <span class="task-meta">${esc(item.promptId.slice(0, 12))}</span>
+        <span>${esc(r.machine)}</span>
+        <span class="text-ios-gray">${item.owner === 'external' ? '外部提交' : '本系统'}</span>
+        ${zombie ? '<span class="pill pill-orange">僵尸</span>' : ''}
+      </div>`);
+    }
+  }
+  queue.innerHTML = parts.join('') || '<p class="text-[12px] text-ios-gray">队列为空。</p>';
+}
+
+async function refreshTasks() {
+  const button = $('[data-action="refresh-tasks"]');
+  if (button) button.disabled = true;
+  try {
+    const [z] = await Promise.all([api('api/zombie')]);
+    state.zombies = z;
+    renderTasks();
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function renderMachines() {
   const list = $('#machine-list');
   if (!state.config.machines.length) {
@@ -255,12 +376,12 @@ function renderMachines() {
             <svg class="size-6 fill-current opacity-40" viewBox="0 0 24 24"><path d="M4 5h16v10H4V5Zm0 12h16v2H4v-2Zm2-9v6h12V8H6Z"/></svg>
           </div>
           <div>
-            <p class="text-[14px] font-semibold">No machines yet</p>
-            <p class="mt-1 text-[12px] text-ios-gray">Add a ComfyUI machine by address, or scan the network to find them.</p>
+            <p class="text-[14px] font-semibold">还没有机器</p>
+            <p class="mt-1 text-[12px] text-ios-gray">按地址添加一台 ComfyUI，或者扫描局域网自动发现。</p>
           </div>
-          <div class="flex gap-2">
-            <button class="btn-primary" data-action="add-machine">Add machine</button>
-            <button class="btn-secondary" data-action="discover">Find on network</button>
+          <div class="flex flex-wrap justify-center gap-2">
+            <button class="btn-primary" data-action="add-machine">添加机器</button>
+            <button class="btn-secondary" data-action="discover">扫描局域网</button>
           </div>
         </div>
       </div>`;
@@ -268,12 +389,14 @@ function renderMachines() {
     list.innerHTML = state.config.machines.map(machineCard).join('');
   }
 
+  renderOverview();
+
   const enabled = state.config.machines.filter((m) => m.enabled).length;
   const online = [...state.status.values()].filter((s) => s.online).length;
   const summary = $('#fleet-summary');
   $('[data-count]', summary).textContent = state.status.size
-    ? `${online}/${state.config.machines.length} online`
-    : `${enabled} machine${enabled === 1 ? '' : 's'}`;
+    ? `${online}/${state.config.machines.length} 在线`
+    : `${enabled} 台启用`;
   $('span.size-1\\.5', summary)?.classList.toggle('bg-ios-green', online > 0);
 }
 
@@ -348,7 +471,7 @@ async function saveFleet(quiet = false) {
   try {
     const { config } = await api('api/fleet', { method: 'PUT', body: state.config });
     state.config = config;
-    if (!quiet) toast('Machine list saved', 'good');
+    if (!quiet) toast('机器列表已保存', 'good');
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -358,7 +481,7 @@ async function refreshStatus() {
   if (!state.config.machines.length) return;
   const button = $('[data-action="refresh-status"]');
   button.disabled = true;
-  button.textContent = 'Checking…';
+  button.textContent = '检查中…';
   try {
     const { machines } = await api('api/status', { method: 'POST', body: {} });
     state.status = new Map(machines.map((m) => [m.name, m]));
@@ -375,7 +498,7 @@ async function refreshStatus() {
     toast(err.message, 'error');
   } finally {
     button.disabled = false;
-    button.textContent = 'Refresh status';
+    button.textContent = '刷新状态';
   }
 }
 
@@ -456,7 +579,7 @@ function renderWorkflows() {
               <p class="truncate text-[11px] text-ios-gray">${esc(chips)}</p>
             </div>
             <button class="btn-tiny" data-assign-all="${esc(wf.id)}" title="Run this on every machine">All machines</button>
-            <button class="btn-tiny danger" data-remove-workflow="${esc(wf.id)}">Remove</button>
+            <button class="btn-tiny danger" data-remove-workflow="${esc(wf.id)}">移除</button>
           </div>
           ${machines.length
             ? `<p class="mt-2 flex flex-wrap gap-1.5">${machines.map((m) => `<span class="pill pill-blue">${esc(m)}</span>`).join('')}</p>`
@@ -485,7 +608,7 @@ $('#workflow-list').addEventListener('click', (event) => {
     if (state.selected === id) state.selected = state.workflows[0]?.id || null;
     renderWorkflows();
     saveUi();
-    toast(`Removed ${wf?.name || 'workflow'}`);
+    toast(`已移除 ${wf?.name || '工作流'}`);
     return;
   }
   const assignAll = event.target.closest('[data-assign-all]');
@@ -634,7 +757,7 @@ async function uploadInputFiles(files) {
   const wf = selectedWorkflow();
   if (!wf) {
     selectTab('workflow');
-    return toast('Add a workflow first, then its input files', 'error');
+    return toast('先添加工作流，再添加它的输入文件', 'error');
   }
   let added = 0;
   for (const file of files) {
@@ -676,7 +799,7 @@ function renderAssets() {
             <p class="truncate text-[13px] font-medium">${esc(fileName(asset))}</p>
             <p class="truncate font-mono text-[11px] text-ios-gray">${esc(asset)}</p>
           </div>
-          <button class="btn-tiny danger" data-remove-asset="${index}">Remove</button>
+          <button class="btn-tiny danger" data-remove-asset="${index}">移除</button>
         </div>`,
       )
       .join('');
@@ -731,8 +854,8 @@ function renderOverrides() {
             </p>
             <p class="mt-0.5 truncate font-mono text-[11px] text-ios-gray">${esc(String(o.value))}</p>
           </div>
-          <button class="btn-tiny" data-edit-override="${index}">Edit</button>
-          <button class="btn-tiny danger" data-remove-override="${index}">Remove</button>
+          <button class="btn-tiny" data-edit-override="${index}">编辑</button>
+          <button class="btn-tiny danger" data-remove-override="${index}">移除</button>
         </div>`;
     })
     .join('');
@@ -778,7 +901,7 @@ function openSheet({ title, subtitle = '', body, footer, onMount, width = '32rem
 function confirmDialog(title, subtitle, onConfirm) {
   openSheet({
     title, subtitle, body: '', width: '24rem',
-    footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-danger" data-ok>Remove</button>',
+    footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-danger" data-ok>移除</button>',
     onMount: (root, close) => {
       $('[data-close]', root).onclick = close;
       $('[data-ok]', root).onclick = () => { close(); onConfirm(); };
@@ -792,7 +915,7 @@ function machineDialog(index = null) {
     : { ...state.config.machines[index] };
 
   openSheet({
-    title: index === null ? 'Add machine' : 'Edit machine',
+    title: index === null ? '添加机器' : '编辑机器',
     subtitle: 'ComfyUI Desktop listens on port 8000, the portable build on 8188.',
     body: `
       <div class="space-y-3 pb-2">
@@ -815,7 +938,7 @@ function machineDialog(index = null) {
       $('[data-ok]', root).onclick = () => {
         const get = (f) => $(`[data-f="${f}"]`, root).value.trim();
         const host = get('host');
-        if (!host) return toast('An IP address or host name is required', 'error');
+        if (!host) return toast('需要填 IP 地址或主机名', 'error');
         const updated = {
           ...machine,
           name: get('name') || host,
@@ -852,7 +975,7 @@ function overrideDialog(index = null, prefill = null) {
   const value = existing ? existing.value : prefill?.value ?? '';
 
   openSheet({
-    title: index === null ? 'Add override' : 'Edit override',
+    title: index === null ? '添加覆盖' : '编辑覆盖',
     subtitle: 'Numbers are sent as numbers, true/false as booleans, everything else as text.',
     body: `
       <div class="space-y-3 pb-2">
@@ -880,7 +1003,7 @@ function overrideDialog(index = null, prefill = null) {
       $('[data-ok]', root).onclick = () => {
         const targetValue = $('[data-f="target"]', root).value.trim();
         const fieldValue = $('[data-f="field"]', root).value.trim();
-        if (!targetValue || !fieldValue) return toast('Target and setting are both required', 'error');
+        if (!targetValue || !fieldValue) return toast('目标和参数都要填', 'error');
         const raw = $('[data-f="value"]', root).value;
         const override = {
           node: chosen === 'node' ? targetValue : null,
@@ -913,7 +1036,7 @@ function coerce(raw) {
  * If that is not possible (headless box, or the UI opened from another computer)
  * it falls back to typing a path.
  */
-async function choosePaths({ kind = 'file', filter = 'any', initial = '', title = 'Select' }) {
+async function choosePaths({ kind = 'file', filter = 'any', initial = '', title = '选择' }) {
   let result;
   const button = document.activeElement;
   if (button?.tagName === 'BUTTON') button.disabled = true;
@@ -982,7 +1105,7 @@ function discoverDialog() {
       $('[data-scan]', root).onclick = async () => {
         const button = $('[data-scan]', root);
         button.disabled = true;
-        button.textContent = 'Scanning…';
+        button.textContent = '扫描中…';
         results.innerHTML = '<p class="p-6 text-center text-[12px] text-ios-gray">Scanning the network…</p>';
         try {
           const body = {
@@ -1085,7 +1208,7 @@ function seedValue() {
 function guard(only = null) {
   if (!state.workflows.length) {
     selectTab('workflow');
-    toast('Add a workflow first', 'error');
+    toast('先添加一个工作流', 'error');
     return false;
   }
   const candidates = only && only.length
@@ -1093,12 +1216,12 @@ function guard(only = null) {
     : state.config.machines.filter((m) => m.enabled);
   if (!candidates.length) {
     selectTab('machines');
-    toast('Switch on at least one machine', 'error');
+    toast('至少要启用一台机器', 'error');
     return false;
   }
   if (!candidates.some((m) => workflowById(state.assignments[m.name]))) {
     selectTab('machines');
-    toast(only ? `Give ${only[0]} a workflow first` : 'Assign a workflow to at least one machine', 'error');
+    toast(only ? `先给 ${only[0]} 分配一个工作流` : '至少要给一台机器分配工作流', 'error');
     return false;
   }
   return true;
@@ -1162,11 +1285,15 @@ function applyFleet(snapshot) {
   bar.classList.toggle('fail', totals.failed > 0 && totals.done === 0);
   bar.classList.toggle('done', total > 0 && !outstanding && !totals.failed);
   $('#progress-text').textContent = total
-    ? `${totals.done}/${total} done${totals.failed ? ` · ${totals.failed} failed` : ''}` +
-      `${totals.cancelled ? ` · ${totals.cancelled} cancelled` : ''} · ${totals.files} files`
-    : 'Idle';
+    ? `${totals.done}/${total} 完成${totals.failed ? ` · 失败 ${totals.failed}` : ''}` +
+      `${totals.cancelled ? ` · 取消 ${totals.cancelled}` : ''} · 文件 ${totals.files}`
+    : '空闲';
 
   $('[data-action="stop"]').classList.toggle('hidden', !outstanding);
+
+  // 总览与任务页都跟着实时状态走，切到哪一页看到的都是最新值
+  renderOverview();
+  if (!$('[data-panel="tasks"]')?.classList.contains('hidden')) renderTasks();
 
   $('#machine-chips').innerHTML = machines
     .filter((m) => m.status !== 'idle' || m.queued || m.running)
@@ -1208,7 +1335,7 @@ function appendLog(line) {
 
 function showLog(show) {
   $('#log-wrap').classList.toggle('hidden', !show);
-  $('#log-toggle-text').textContent = show ? 'Hide log' : 'Show log';
+  $('#log-toggle-text').textContent = show ? '隐藏日志' : '显示日志';
   $('#log-chevron').style.transform = show ? 'rotate(180deg)' : '';
   if (show) $('#log').scrollTop = $('#log').scrollHeight;
 }
@@ -1224,7 +1351,7 @@ function renderLastRun(manifest) {
     <div class="card">
       <div class="card-head">
         <div class="flex items-center gap-2">
-          <span class="pill ${ok ? 'pill-green' : 'pill-orange'}">${ok ? 'Finished' : 'Finished with problems'}</span>
+          <span class="pill ${ok ? 'pill-green' : 'pill-orange'}">${ok ? 'Finished' : '完成但有失败'}</span>
           <h2 class="card-title">${esc(manifest.runId)}</h2>
         </div>
         <p class="card-sub">${manifest.tasksSucceeded}/${manifest.tasksTotal} tasks ok ·
@@ -1288,6 +1415,7 @@ document.addEventListener('click', (event) => {
     },
 
     'load-history': () => loadHistory(),
+    'refresh-tasks': () => refreshTasks(),
     'browse-workflow': async () => {
       // multi-select: several workflows can be added in one go
       const chosen = await choosePaths({
@@ -1300,7 +1428,7 @@ document.addEventListener('click', (event) => {
     'upload-asset-file': () => $('#file-input').click(),
     'add-asset-file': async () => {
       if (!state.nativeDialogs) return $('#file-input').click(); // headless server: upload instead
-      const paths = await choosePaths({ kind: 'files', filter: 'media', title: 'Add input files' });
+      const paths = await choosePaths({ kind: 'files', filter: 'media', title: '添加输入文件' });
       const wf = selectedWorkflow();
       if (!wf) return;
       const added = paths.filter((p) => !wf.assets.includes(p));
@@ -1310,7 +1438,7 @@ document.addEventListener('click', (event) => {
       if (added.length) toast(`Added ${added.length} file${added.length === 1 ? '' : 's'}`, 'good');
     },
     'add-asset-folder': async () => {
-      const [chosen] = await choosePaths({ kind: 'folder', title: 'Add a folder of input files' });
+      const [chosen] = await choosePaths({ kind: 'folder', title: '添加输入文件夹' });
       const wf = selectedWorkflow();
       if (wf && chosen && !wf.assets.includes(chosen)) {
         wf.assets.push(chosen);
@@ -1499,7 +1627,7 @@ function connectEvents() {
       }
     } else if (data.type === 'check') {
       const bad = data.reports.filter((r) => !r.ok).length;
-      toast(bad ? `${bad} machine(s) not ready — see the log` : 'All machines ready', bad ? 'error' : 'good');
+      toast(bad ? `${bad} machine(s) not ready — see the log` : '所有机器就绪', bad ? 'error' : 'good');
       state.status = new Map(
         data.reports.map((r) => [r.machine, {
           online: r.reachable, gpu: r.gpu, comfyuiVersion: r.comfyuiVersion,

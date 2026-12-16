@@ -292,3 +292,75 @@ select.field { appearance: none; background-image: none; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ═══════════════════════════ 手机端适配 ═══════════════════════════
+   目标：iPhone SE（375px）起就能正常用，手指点得到，不横向滚动。 */
+
+/* 总览卡片：四宫格展示集群整体状态 */
+.stat {
+  display: flex; flex-direction: column; gap: 2px;
+  border-radius: 14px; padding: 10px 12px;
+  background: #fff; border: 1px solid rgba(0, 0, 0, 0.06);
+}
+.dark .stat { background: #1c1c1e; border-color: rgba(255, 255, 255, 0.08); }
+.stat-value { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.15; }
+.stat-label { font-size: 11px; color: var(--label2); }
+.stat.good .stat-value { color: #34c759; }
+.stat.warn .stat-value { color: #ff9500; }
+.stat.bad .stat-value { color: #ff3b30; }
+@media (min-width: 640px) {
+  .stat { padding: 12px 14px; }
+  .stat-value { font-size: 24px; }
+  .stat-label { font-size: 12px; }
+}
+
+/* 实时任务行：手机上纵向排，进度条占满一行 */
+.task-row {
+  border-radius: 12px; border: 1px solid rgba(0, 0, 0, 0.07);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
+}
+.dark .task-row { border-color: rgba(255, 255, 255, 0.09); }
+.task-row.stalled { border-color: rgba(255, 59, 48, 0.5); background: rgba(255, 59, 48, 0.06); }
+.task-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 12px; }
+.task-name { font-weight: 600; font-size: 13px; }
+.task-meta { color: var(--label2); font-family: var(--font-mono, monospace); font-size: 11px; }
+.task-bar { height: 4px; border-radius: 999px; background: rgba(120, 120, 128, 0.2); overflow: hidden; }
+.task-bar > div { height: 100%; border-radius: 999px; background: var(--blue); transition: width 0.3s; }
+
+/* 队列项 */
+.queue-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  border-radius: 10px; padding: 8px 10px; font-size: 12px;
+  background: var(--fill);
+}
+.queue-row.zombie { background: rgba(255, 149, 0, 0.12); }
+
+/* 手机上按钮整行铺开，指头好点 */
+@media (max-width: 639px) {
+  .btn-primary, .btn-secondary, .btn-danger {
+    min-height: 40px; padding-left: 14px; padding-right: 14px;
+  }
+  /* 顶部操作区在手机上两列排布，避免挤成一条 */
+  section[data-panel='machines'] > .flex.flex-wrap.items-center.gap-2 > button {
+    flex: 1 1 calc(50% - 0.25rem); justify-content: center;
+  }
+  /* 卡片内边距收紧，给小屏多留内容空间 */
+  .card-head { padding: 13px 13px 10px; }
+  .card-title { font-size: 14px; }
+  /* 行式设置项在窄屏改为上下两行 */
+  .row { flex-wrap: wrap; }
+  .row-label { flex: 1 0 100%; }
+  /* 底部运行栏留出安全区，iPhone 横条不挡按钮 */
+  .progress { min-width: 60px; }
+}
+
+/* 平板及以上保持一行 */
+@media (min-width: 640px) {
+  .task-row { flex-direction: row; align-items: center; gap: 12px; }
+  .task-row .task-bar { flex: 1; min-width: 80px; }
+}
+
+/* 底部运行栏在手机上不能盖住内容 */
+@media (max-width: 639px) {
+  body { padding-bottom: 0; }
+}
