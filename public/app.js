@@ -180,6 +180,7 @@ function machineCard(machine, index) {
             ${pill}${tally}
           </div>
           <p class="mt-0.5 truncate text-[12px] text-ios-gray">${live?.note ? esc(live.note) : detail}</p>
+          ${progressBar(live)}
         </div>
         <div class="flex items-center gap-1.5">
           ${assignPicker(machine)}
@@ -194,6 +195,31 @@ function machineCard(machine, index) {
         ${live && live.status !== 'idle' ? `<span class="ml-auto text-[11px] text-ios-gray">${esc(live.status)}</span>` : ''}
       </div>
     </div>`;
+}
+
+/**
+ * 正在运行任务的进度条。
+ * 有采样进度时显示百分比与步数；只知道在跑某个节点时显示节点号，
+ * 两者都没有就返回空串，卡片保持干净。
+ */
+function progressBar(live) {
+  const p = live?.progress;
+  if (!p) return '';
+  const hasPercent = typeof p.percent === 'number';
+  const width = hasPercent ? Math.max(1, Math.min(100, p.percent)) : 100;
+  const label = hasPercent
+    ? `${p.step}/${p.steps} steps · ${p.percent}%`
+    : p.node
+      ? `node ${p.node}`
+      : 'starting';
+  const elapsed = p.runningSeconds ? `${p.runningSeconds}s` : '';
+  return `<div class="mt-1.5 flex items-center gap-2">
+    <div class="h-1 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/12">
+      <div class="h-full rounded-full bg-ios-blue transition-[width] duration-300${hasPercent ? '' : ' animate-pulse'}"
+           style="width:${width}%"></div>
+    </div>
+    <span class="shrink-0 font-mono text-[11px] text-ios-gray">${esc(label)}${elapsed ? ` · ${elapsed}` : ''}</span>
+  </div>`;
 }
 
 /** Which workflow this machine runs. Hidden until there is something to choose. */
