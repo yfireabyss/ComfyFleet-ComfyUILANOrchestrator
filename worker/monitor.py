@@ -43,6 +43,174 @@ except ImportError:  # pragma: no cover
     raise
 
 
+# ── 存储策略 ────────────────────────────────────────────────────────────
+#   任务档案：永久保存，永不删除。按天分文件，JSONL 一行一个任务。
+#   主机状态日志：每小时一个文件，保留 7 天（168 个文件），到点删旧的。
+#   运行时日志：7 天循环。
+#
+# 主机状态日志按小时切文件，是为了不让单个文件无限膨胀：
+# 一小时一个文件，采到多少写多少，7 天后整个删掉。
+DATA_DIR = os.environ.get("CF_WORKER_DATA", r"E:\06-Python\worker\data")
+TASK_DIR = os.path.join(DATA_DIR, "tasks")
+HOST_DIR = os.path.join(DATA_DIR, "host")
+LOG_DIR = os.path.join(DATA_DIR, "logs")
+LOG_RETENTION_DAYS = 7
+
+# 当前正在写的那个小时文件
+_HOST_FILE = {"path": None, "fh": None, "hour": None}
+
+
+def _ensure_dirs():
+    for path in (TASK_DIR, HOST_DIR, LOG_DIR):
+        try:
+            os.makedirs(path, exist_ok=True)
+        except Exception:
+            pass
+
+
+def _day_stamp(at=None):
+    return time.strftime("%Y-%m-%d", time.localtime((at or time.time() * 1000) / 1000))
+
+
+def _hour_stamp(at=None):
+    return time.strftime("%Y-%m-%d-%H", time.localtime((at or time.time() * 1000) / 1000))
+
+
+def write_host_sample(sample):
+    """主机状态写进当前小时的日志文件。
+
+    跨小时就换文件。文件句柄一直开着，追加写，不反复开关。
+    """
+    try:
+        _ensure_dirs()
+        hour = _hour_stamp()
+        if _HOST_FILE["hour"] != hour:
+            close_host_file()
+            path = os.path.join(HOST_DIR, f"host-{hour}.jsonl")
+            _HOST_FILE["fh"] = open(path, "a", encoding="utf-8")
+            _HOST_FILE["path"] = path
+            _HOST_FILE["hour"] = hour
+        _HOST_FILE["fh"].write(json.dumps(sample, ensure_ascii=False) + "\n")
+        _HOST_FILE["fh"].flush()
+        return _HOST_FILE["path"]
+    except Exception as exc:
+        print(f"[worker] 主机日志写入失败: {exc}", flush=True)
+        return None
+
+
+def close_host_file():
+    try:
+        if _HOST_FILE["fh"]:
+            _HOST_FILE["fh"].close()
+    except Exception:
+        pass
+    _HOST_FILE["fh"] = None
+    _HOST_FILE["path"] = None
+    _HOST_FILE["hour"] = None
+
+
+def read_host_samples(hours=24):
+    """读最近若干小时的主机状态日志。"""
+    try:
+        _ensure_dirs()
+        names = sorted((f for f in os.listdir(HOST_DIR) if f.endswith(".jsonl")), reverse=True)
+        out = []
+        for name in names[:max(1, hours)]:
+            path = os.path.join(HOST_DIR, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            out.append(json.loads(line))
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def save_task_record(record):
+    """任务档案落盘 —— 永久保存，不删。
+
+    按天分文件：tasks-YYYY-MM-DD.jsonl，一行一个任务的完整档案。
+    """
+    try:
+        _ensure_dirs()
+        path = os.path.join(TASK_DIR, f"tasks-{_day_stamp(record.get('finished_at'))}.jsonl")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return path
+    except Exception as exc:
+        print(f"[worker] 任务档案落盘失败: {exc}", flush=True)
+        return None
+
+
+def cleanup_old_logs():
+    """主机状态日志与运行时日志保留 7 天，旧的删掉。任务档案不受影响。"""
+    try:
+        _ensure_dirs()
+        cutoff = time.time() - LOG_RETENTION_DAYS * 86400
+        removed = 0
+        for directory, suffix in ((HOST_DIR, ".jsonl"), (LOG_DIR, ".log")):
+            try:
+                names = os.listdir(directory)
+            except Exception:
+                continue
+            for name in names:
+                if not name.endswith(suffix):
+                    continue
+                path = os.path.join(directory, name)
+                try:
+                    if os.path.getmtime(path) < cutoff:
+                        os.remove(path)
+                        removed += 1
+                except Exception:
+                    pass
+        if removed:
+            print(f"[worker] 清理了 {removed} 个过期日志文件", flush=True)
+    except Exception:
+        pass
+
+
+def read_task_records(limit=100, instance=None):
+    """读任务档案（最近的在前）。永久保存的文件按天分片，倒序读。"""
+    try:
+        _ensure_dirs()
+        files = sorted(
+            (f for f in os.listdir(TASK_DIR) if f.endswith(".jsonl")),
+            reverse=True,
+        )
+        out = []
+        for name in files:
+            path = os.path.join(TASK_DIR, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    lines = fh.readlines()
+            except Exception:
+                continue
+            for line in reversed(lines):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if instance and rec.get("instance") != instance:
+                    continue
+                out.append(rec)
+                if len(out) >= limit:
+                    return out
+        return out
+    except Exception:
+        return []
+
+
 STATE = {
     "name": "",
     "started_at": int(time.time() * 1000),
@@ -109,14 +277,31 @@ def _refresh_loop():
             GPU_CACHE["at"] = time.time()
         except Exception as exc:
             print(f"[worker] GPU 采集失败: {exc}", flush=True)
+
+        # 主机状态写进当前小时的日志文件（每小时一个文件，7 天循环）
+        try:
+            write_host_sample({
+                "at": HOST_CACHE["at"],
+                "host": HOST_CACHE["value"],
+                "gpus": GPU_CACHE["value"],
+            })
+        except Exception:
+            pass
+
         for tracker in TRACKERS:
             try:
                 tracker._refresh_object_info()
                 tracker._refresh_stats()
                 tracker._refresh_queue()
                 tracker._refresh_history()
-            except Exception:
-                pass
+                # 任务执行期间，把主机指标喂给 tracker，任务结束时一起存档
+                tracker.sample_host(HOST_CACHE["value"], GPU_CACHE["value"], HOST_CACHE["at"])
+                # WS 收不到事件时（任务不是我们提交的），用轮询兜底推进
+                tracker.poll_advance(HOST_CACHE["at"])
+            except Exception as exc:
+                import traceback
+                print(f"[worker] tracker {tracker.name} 刷新失败: {exc}\n"
+                      f"{traceback.format_exc()[:500]}", flush=True)
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))
@@ -164,6 +349,49 @@ def metrics_comfy():
     return {"at": int(time.time() * 1000), "comfy": [t.snapshot() for t in TRACKERS]}
 
 
+@app.get("/tasks")
+def tasks():
+    """任务档案列表（永久保存的那些）。"""
+    limit = min(1000, max(1, int(os.environ.get("CF_TASK_LIMIT", "200"))))
+    instance = os.environ.get("CF_TASK_INSTANCE") or None
+    records = read_task_records(limit=limit, instance=instance)
+    return {"count": len(records), "records": records}
+
+
+@app.get("/tasks/phases")
+def task_phases():
+    """各阶段的耗时统计 —— ETA 的历史依据。"""
+    limit = min(1000, max(1, int(os.environ.get("CF_TASK_LIMIT", "200"))))
+    records = read_task_records(limit=limit)
+    agg = {}
+    for rec in records:
+        for phase, entry in (rec.get("phases") or {}).items():
+            item = agg.setdefault(phase, {"tasks": 0, "total_s": 0.0, "count": 0,
+                                         "step_total": 0.0, "step_tasks": 0})
+            item["tasks"] += 1
+            item["total_s"] += entry.get("avg_s", 0) or 0
+            item["count"] += entry.get("count", 0) or 0
+            if entry.get("avg_step_s"):
+                item["step_total"] += entry["avg_step_s"]
+                item["step_tasks"] += 1
+    out = {}
+    for phase, item in agg.items():
+        row = {"tasks": item["tasks"], "nodes": item["count"]}
+        if item["tasks"]:
+            row["avg_s"] = round(item["total_s"] / item["tasks"], 2)
+        if item["step_tasks"]:
+            row["avg_step_s"] = round(item["step_total"] / item["step_tasks"], 3)
+        out[phase] = row
+    return {"phases": out, "task_count": len(records)}
+
+
+@app.get("/hostlog")
+def hostlog():
+    """主机状态日志（每小时一个文件，保留 7 天）。"""
+    hours = min(168, max(1, int(os.environ.get("CF_HOSTLOG_HOURS", "24"))))
+    return {"hours": hours, "samples": read_host_samples(hours=hours)}
+
+
 def main():
     global SPEECH_URL
 
@@ -181,15 +409,26 @@ def main():
     STATE["collect_interval"] = max(0.5, args.interval)
     SPEECH_URL = args.speech
 
+    def on_task_done(record):
+        """任务完成：档案永久落盘。"""
+        path = save_task_record(record)
+        if path:
+            phases = "、".join(f"{k} {v.get('avg_s', 0):.1f}s"
+                              for k, v in (record.get("phases") or {}).items())
+            print(f"[worker] 任务档案已存 {record.get('prompt_id', '')[:8]} "
+                  f"总耗时 {record.get('duration_s', 0):.1f}s | {phases}", flush=True)
+
     for spec in args.comfy:
         name, _, url = spec.partition("=")
         if not url:
             name, url = spec, spec
-        tracker = ComfyTracker(name, url)
+        tracker = ComfyTracker(name, url, on_task_done=on_task_done)
         tracker.start()
         TRACKERS.append(tracker)
         print(f"[worker] ComfyUI {name} -> {url}", flush=True)
 
+    _ensure_dirs()
+    cleanup_old_logs()
     threading.Thread(target=_refresh_loop, daemon=True).start()
 
     print(f"[worker] {args.name} 启动，监听 {args.host}:{args.port}", flush=True)
