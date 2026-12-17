@@ -14,6 +14,7 @@ import os
 import platform
 import shutil
 import socket
+import subprocess
 import threading
 import time
 
@@ -43,6 +44,10 @@ def _log(message):
 
 
 # 温度读数有内置缓存：WMI 查询不便宜，每秒查一次足够
+# worker 的数据目录（与 monitor.py 保持一致）
+_DATA_DIR = os.environ.get("CF_WORKER_DATA", r"E:\06-Python\worker\data")
+
+
 def _valid_max(values):
     """取一组温度里的最大值，忽略无效读数。
 
@@ -60,20 +65,30 @@ def _valid_max(values):
     return round(max(good), 1) if good else None
 
 
-def _read_lhm_cpu_temps():
-    """从 LibreHardwareMonitor 的 WMI 命名空间读 CPU 温度。
+def _read_lhm_sensors():
+    """从 LibreHardwareMonitor 的 WMI 命名空间读硬件传感器。
 
     为什么需要它：
     Windows 自带的 `MSAcpi_ThermalZoneTemperature` 只给 ACPI 热区温度
     （TZ00 之类），那是 BIOS 报的笼统环境读数 ——
     满载时也就 28~30°C（就是室温），**根本不是 CPU 温度**。
-    真正的 CPU 核心温度与封装温度只有 LibreHardwareMonitor 能拿到。
+    真正的 CPU 核心温度、封装温度、频率、功耗、风扇转速、
+    硬盘温度只有 LibreHardwareMonitor 能拿到。
 
     前置条件（都实测过）：
     - LHM 的 exe 必须常驻（它是 root/LibreHardwareMonitor 命名空间的提供者）
     - 同目录要有 WinRing0x64.sys 驱动
     - 依赖文件齐全：Aga.Controls.dll、OxyPlot.dll、OxyPlot.WindowsForms.dll
     - 缺任何一个，LHM 启动时会弹 MessageBox —— 无头环境下会卡死
+
+    **一次查询取全部** —— WMI 查询很贵，不能为每项单独查一遍。
+
+    返回结构：
+    {
+      "cpu": {"temps": {...}, "clock_mhz": ..., "power_w": ...},
+      "fans": {"Fan #1": 1209.7, ...},
+      "disks": {"/nvme/1": {"name": ..., "temp_c": ...}},
+    }
 
     读不到就返回空字典，采集器会退回 ACPI 温度。
     """
@@ -94,42 +109,76 @@ def _read_lhm_cpu_temps():
                 except Exception:
                     pass
                 cq = wmi.WMI(namespace="root/LibreHardwareMonitor")
-                # ⚠ 必须按**硬件类型**过滤，不能按传感器名字 ——
-                # 名字里混着主板（Temperature #1）、显卡（GPU Core）、
-                # 硬盘（Temperature 2）等等，光看名字分不出来。
-                # 硬件类型 Cpu 的那个才是处理器（"Intel Core i5-10600KF"）。
+                # 硬件路径 → 型号名（如 '/nvme/1' → 'Samsung SSD 970 EVO 1TB'）。
+                # Hardware.Identifier 就是 Sensor.Parent 的那个路径，
+                # 有了它才能把硬盘温度精确对到盘符上。
+                hw_names = {}
+                for hw in cq.Hardware():
+                    try:
+                        hw_names[str(hw.Identifier)] = str(hw.Name)
+                    except Exception:
+                        continue
                 # ⚠ 不能用 `hardware.Sensors` —— pywin32 的动态 COM 包装
                 # 在 Hardware 上取不到 Sensors 属性（实测报 AttributeError）。
                 # 只能全量遍历 Sensor()，再靠 sensor.Parent 判断它属于哪个硬件。
+                # ⚠ sensor.Parent 返回的是**路径字符串**（如 '/intelcpu/0'），
+                # 不是硬件对象 —— 拿它当对象用会抛异常。
+                # 处理器是 '/intelcpu/...'，主板是 '/lpc/...'，
+                # 硬盘是 '/nvme/...'、'/hdd/...'，显卡是 '/gpu-nvidia/...'。
                 for sensor in cq.Sensor():
-                    if str(sensor.SensorType) != "Temperature":
-                        continue
-                    # ⚠ sensor.Parent 返回的是**路径字符串**（如 '/intelcpu/0'），
-                    # 不是硬件对象 —— 拿它当对象用会抛异常。
-                    # 处理器是 '/intelcpu/...'，其余是 '/lpc/...'（主板）、
-                    # '/nvme/...'（硬盘）、'/gpu/...'（显卡）等等。
+                    sensor_type = str(sensor.SensorType)
                     parent = str(sensor.Parent or "")
-                    if not parent.startswith("/intelcpu/"):
-                        continue
-                    cpu_name = "CPU"
                     name = str(sensor.Name)
-                    # 「Distance to TjMax」是「离最高温还有多远」，不是温度
-                    if "Distance" in name or "TjMax" in name:
-                        continue
                     value = sensor.Value
                     if value is None:
                         continue
-                    # 无效读数（驱动没接上时会返回 255 或 -127）
-                    value = float(value)
-                    if value <= 0 or value >= 200:
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
                         continue
-                    # 统一前缀，界面上能一眼看出是 CPU 的
-                    label = name.replace("CPU ", "").replace("Core ", "核心")
-                    result[f"{cpu_name} {label}"] = round(value, 1)
+
+                    if parent.startswith("/intelcpu/"):
+                        _pick_cpu(result, sensor_type, name, value)
+                    elif parent.startswith("/lpc/") and sensor_type == "Fan":
+                        # 主板风扇转速（RPM）
+                        if value > 0:
+                            result.setdefault("fans", {})[name] = round(value, 1)
+                    elif sensor_type == "Temperature" and (
+                        parent.startswith("/nvme/") or parent.startswith("/hdd/")
+                    ):
+                        # 硬盘温度 —— 按**型号名**归档，
+                        # 这样才能和 Windows 的盘符对应上（型号名两边完全一致）
+                        if 0 < value < 200:
+                            model = hw_names.get(parent, parent)
+                            result.setdefault("disk_temps", {})[model] = round(value, 1)
+                    elif sensor_type == "Clock" and parent.startswith("/intelcpu/"):
+                        # CPU 频率 —— 多个核心，取最高的那个（睿频峰值）
+                        cpu = result.setdefault("cpu", {})
+                        best = cpu.get("clock_mhz") or 0
+                        if value > best:
+                            cpu["clock_mhz"] = round(value, 1)
+                    elif sensor_type == "Power" and parent.startswith("/intelcpu/"):
+                        # CPU 功耗 —— 取封装功率（CPU Package）
+                        if name.strip().lower() == "cpu package":
+                            result.setdefault("cpu", {})["power_w"] = round(value, 1)
+
+                # CPU 型号（Intel Core i5-10600KF 之类）与主板型号。
+                # ⚠ 主板的传感器挂在 '/lpc/...' 下（SuperIO 芯片），
+                # 所以不能靠传感器的 Parent 找主板 —— 得按硬件类型找。
+                for hw in cq.Hardware():
+                    try:
+                        hw_type = str(hw.HardwareType)
+                        hw_name = str(hw.Name)
+                    except Exception:
+                        continue
+                    if hw_type == "Cpu" and not result.get("cpu_model"):
+                        result["cpu_model"] = hw_name
+                    elif hw_type == "Motherboard" and not result.get("board_model"):
+                        result["board_model"] = hw_name
             except Exception as exc:
                 # ⚠ 不要静默吞掉 —— 之前这里吞过一次，
                 # 导致「CPU 温度读不到」却查不出原因。
-                _log(f"读取 LibreHardwareMonitor 温度失败: {exc}")
+                _log(f"读取 LibreHardwareMonitor 传感器失败: {exc}")
 
         thread = threading.Thread(target=_query)
         thread.daemon = True
@@ -138,6 +187,35 @@ def _read_lhm_cpu_temps():
         return result
     except Exception:
         return {}
+
+
+def _pick_cpu(result, sensor_type, name, value):
+    """把一个 CPU 传感器归到 result["cpu"] 里。"""
+    cpu = result.setdefault("cpu", {})
+
+    if sensor_type == "Temperature":
+        # 「Distance to TjMax」是「离最高温还有多远」，不是温度
+        if "Distance" in name or "TjMax" in name:
+            return
+        # 无效读数（驱动没接上时会返回 255 或 -127）
+        if value <= 0 or value >= 200:
+            return
+        temps = cpu.setdefault("temps", {})
+        # 统一前缀，界面上能一眼看出是 CPU 的
+        label = name.replace("CPU ", "").replace("Core ", "核心")
+        temps[f"CPU {label}"] = round(value, 1)
+    elif sensor_type == "Clock":
+        best = cpu.get("clock_mhz") or 0
+        if value > best:
+            cpu["clock_mhz"] = round(value, 1)
+    elif sensor_type == "Power":
+        if name.strip().lower() == "cpu package":
+            cpu["power_w"] = round(value, 1)
+
+
+def _read_lhm_cpu_temps():
+    """兼容旧调用：只取 CPU 温度。"""
+    return _read_lhm_sensors().get("cpu", {}).get("temps", {})
 
 
 class _TempCache:
@@ -315,25 +393,103 @@ def _gpus():
     return out
 
 
+_DISK_MAP = {"at": 0, "value": {}}
+
+
+def _drive_models():
+    """盘符 → 物理盘型号名。
+
+    用来把硬盘温度精确对到分区上。
+    例：{'C:': 'Samsung SSD 970 EVO 1TB', 'E:': 'Teclast 1TB SSD'}
+
+    ⚠ 为什么不在 Python 里直接查 WMI：
+    pywin32 的动态 COM 包装取不到关联类 —— `logical.associations(...)`
+    直接报「<unknown>.associations」。但 PowerShell 的
+    Get-CimAssociatedInstance 完全正常，所以这一步交给 PowerShell 做一次，
+    结果落成 JSON 缓存给 Python 读（硬件不变，映射也基本不变）。
+
+    缓存 6 小时；文件不在或读失败时现场调一次 PowerShell 重新生成。
+    """
+    global _DISK_MAP
+    now = time.time()
+    if now - _DISK_MAP["at"] < 6 * 3600 and _DISK_MAP["value"]:
+        return _DISK_MAP["value"]
+
+    path = os.path.join(_DATA_DIR, "disk-map.json")
+    value = {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            value = {str(k): str(v) for k, v in raw.items()}
+    except Exception:
+        value = {}
+
+    if not value:
+        # 缓存不在或坏了 —— 现场调一次 PowerShell 生成
+        try:
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "..", "scripts", "gen-disk-map.ps1")
+            script = os.path.normpath(script)
+            if os.path.exists(script):
+                subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", script, path],
+                    capture_output=True, timeout=30,
+                )
+                with open(path, "r", encoding="utf-8-sig") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    value = {str(k): str(v) for k, v in raw.items()}
+        except Exception as exc:
+            _log(f"生成盘符映射失败: {exc}")
+
+    _DISK_MAP = {"at": now, "value": value}
+    return value
+
+
 def collect_host():
     """采一帧主机指标。"""
     temps = _TEMPS.get()
     board = {k: v for k, v in temps.items() if not k.startswith("cpu_")}
-    cpu_temp = {k[len("cpu_"):]: v for k, v in temps.items() if k.startswith("cpu_")}
 
-    # CPU 温度优先用 LibreHardwareMonitor（真温度），
+    # CPU 温度、频率、功耗、风扇转速、硬盘温度都从 LibreHardwareMonitor 取。
     # 没有才退回 ACPI 热区（那是环境温度，不是 CPU 温度）
-    lhm = _read_lhm_cpu_temps()
-    if lhm:
-        cpu_temp.update(lhm)
+    lhm = _read_lhm_sensors()
+    lhm_cpu = lhm.get("cpu", {})
+    cpu_temp = dict(lhm_cpu.get("temps", {}))
+    fans = lhm.get("fans", {})
+    disk_temps = lhm.get("disk_temps", {})
+
+    disks = _disks()
+    # 把硬盘温度挂到对应的分区上。
+    # ⚠ 必须按**型号名**匹配 —— 之前按顺序取第一个有温度的，
+    # 结果三个分区全显示同一个数，那是错的。
+    if disk_temps:
+        drive_models = _drive_models()
+        for disk in disks:
+            path = str(disk.get("path") or "")
+            letter = path[:2] if len(path) >= 2 else ""
+            model = drive_models.get(letter)
+            disk["temp_c"] = disk_temps.get(model) if model else None
+            disk["model"] = model
+
     return {
         "hostname": socket.gethostname(),
         "os": f"{platform.system()} {platform.release()}",
         "uptime_s": int(time.time() - _BOOT),
         "cpu": _cpu_percent(),
         "memory": _memory(),
-        "disks": _disks(),
+        "disks": disks,
         "network": _network(),
+        # CPU 型号与主板型号（装了 LHM 才有）
+        "cpu_model": lhm.get("cpu_model"),
+        "board_model": lhm.get("board_model"),
+        # CPU 频率（MHz）与功耗（W）—— 有 LHM 才有
+        "cpu_clock_mhz": lhm_cpu.get("clock_mhz"),
+        "cpu_power_w": lhm_cpu.get("power_w"),
+        # 主板风扇转速（RPM）
+        "fans": fans,
         "temps": {
             "board": board,
             "cpu": cpu_temp,

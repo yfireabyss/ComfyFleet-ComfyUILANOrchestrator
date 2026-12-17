@@ -385,30 +385,20 @@ function hostCard(machine) {
   const cpuTemps = Object.entries(temps.cpu || {});
   const boardTemps = Object.entries(temps.board || {});
 
-  // 温度显示：CPU 核心温度优先（装了 LibreHardwareMonitor 才有）。
+  // 温度显示：只要**一个数** —— CPU 最高核心温度。
   //
   // ⚠ 没有 CPU 温度时会退回显示 ACPI 热区温度（TZ00 这类）。
   // 那个**不是 CPU 温度** —— 它是 BIOS 报的一个笼统的环境/热区读数，
   // 满载时也就 27~30°C（就是室温），看着像「CPU 温度很低」，其实是误导。
   // 所以必须标清楚它是什么。
   //
-  // 有 CPU 温度时只显示**封装温度 + 最高核心温度 + 平均** ——
-  // 六个核心全列出来会占三行，看着很挤，实际看不出重点。
+  // 之前把六个核心全列出来，又铺了三行 —— 看的人根本抓不到重点。
   const tempEntries = cpuTemps.length
     ? (() => {
         const pick = (re) => cpuTemps.find(([k]) => re.test(k));
-        const pkg = pick(/Package/i);
-        const max = pick(/Max/i);
-        const avg = pick(/Average/i);
-        const parts = [];
-        if (pkg) parts.push(`封装 ${pkg[1]}°C`);
-        if (max) parts.push(`最高核心 ${max[1]}°C`);
-        if (avg) parts.push(`平均 ${avg[1]}°C`);
-        // 认不出关键项就退而求其次，取前三个
-        if (!parts.length) {
-          parts.push(...cpuTemps.slice(0, 3).map(([k, v]) => `${esc(k)} ${v}°C`));
-        }
-        return parts.join(' · ');
+        // 优先「最高核心」，其次「封装温度」
+        const hot = pick(/Max/i) || pick(/Package/i) || cpuTemps[0];
+        return hot ? `${hot[1]}°C（CPU 最高）` : '—';
       })()
     : boardTemps.length
       ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C（ACPI 热区，非 CPU 温度）`).join(' · ')
@@ -424,6 +414,7 @@ function hostCard(machine) {
           <span class="truncate">${esc(machine.workerLabel || machine.name)}</span>
         </h2>
         <p class="card-sub">${esc(host.hostname || machine.name)} · ${esc(host.os || '')}${machine.latencyMs !== undefined ? ` · 延迟 ${machine.latencyMs}ms` : ''}</p>
+        ${(host.cpu_model || host.board_model) ? `<p class="card-sub mt-0.5">${[host.cpu_model, host.board_model].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
       </div>
     </div>
 
@@ -438,7 +429,11 @@ function hostCard(machine) {
           ${metricRow('内存', `${mem.used_gb ?? '—'} / ${mem.total_gb ?? '—'} GB (${mem.percent ?? 0}%)`, bar(mem.percent, 'bg-ios-purple'))}
           ${metricRow('温度', tempEntries)}
 
-          ${host.disks?.length ? metricRow('磁盘', host.disks.map((d) => `${esc(d.path)} ${Math.round(d.percent)}%`).join(' · ')) : ''}
+          ${host.disks?.length ? metricRow('磁盘', host.disks.map((d) => {
+            const parts = [`${esc(d.path)} ${Math.round(d.percent)}%`];
+            if (d.temp_c !== undefined && d.temp_c !== null) parts.push(`${d.temp_c}°C`);
+            return parts.join(' ');
+          }).join(' · ')) : ''}
           ${metricRow('进程数', String(host.processes ?? '—'))}
         </div>
       </div>
