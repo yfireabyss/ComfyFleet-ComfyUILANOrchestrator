@@ -73,11 +73,13 @@ await send('Emulation.setDeviceMetricsOverride', {
 });
 await send('Page.navigate', { url: BASE });
 await sleep(2500);
-await evaluate(`document.querySelector('#tabs .seg-item[data-tab="tasks"]')?.click(); true`);
+await evaluate(`document.querySelector('#tabs .seg-item[data-tab="outputs"]')?.click(); true`);
 await sleep(3500);
 
 const links = await evaluate(`document.querySelectorAll('.recent-link').length`);
 check('最近完成里有可点击的产物', links > 0, `${links} 个`);
+const dlBtns = await evaluate(`document.querySelectorAll('.recent-download').length`);
+check('每个产物横栏都有下载按钮', dlBtns === links && links > 0, `${dlBtns}/${links}`);
 
 // 翻页：下一页 / 上一页
 const pager1 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
@@ -147,26 +149,20 @@ if (links > 0) {
     await evaluate(`document.querySelectorAll('.recent-link')[${videoIdx}].click(); true`);
     await sleep(1200);
   } else {
-    // 最近完成里不一定有视频（最近跑的可能是图片）——
-    // 切到档案页，那里有全部历史产物，找 mp4 的按钮点开
-    console.log('  最近完成里没有 mp4，去档案页找视频产物');
-    await evaluate(`document.querySelector('#tabs .seg-item[data-tab="archive"]')?.click(); true`);
-    await sleep(4500);
-    const archiveState = await evaluate(`(() => ({
-      chips: document.querySelectorAll('.output-chip').length,
-      cards: document.querySelectorAll('#archive-list > div').length,
-      text: document.querySelector('#archive-list')?.textContent?.slice(0, 80) || '',
-    }))()`);
-    console.log('  档案页状态:', JSON.stringify(archiveState));
+    // 这一页不一定有视频（最近跑的可能是图片）——
+    // 翻下一页找 mp4 的产物按钮
+    console.log('  这一页没有 mp4，翻页找视频产物');
+    await evaluate(`document.querySelector('[data-action="outputs-next"]')?.click(); true`);
+    await sleep(1400);
     const chipIdx = await evaluate(`(() => {
-      const chips = Array.from(document.querySelectorAll('.output-chip'));
-      return chips.findIndex((el) => /\\.(mp4|webm|mov)$/i.test(el.getAttribute('title') || ''));
+      const links = Array.from(document.querySelectorAll('.recent-link'));
+      return links.findIndex((el) => /\\.(mp4|webm|mov)$/i.test(el.getAttribute('title') || ''));
     })()`);
     if (chipIdx >= 0) {
-      await evaluate(`document.querySelectorAll('.output-chip')[${chipIdx}].click(); true`);
+      await evaluate(`document.querySelectorAll('.recent-link')[${chipIdx}].click(); true`);
       await sleep(1200);
     } else {
-      console.log('  档案页也没找到 mp4，跳过视频验证');
+      console.log('  其他页也没找到 mp4，跳过视频验证');
     }
   }
 

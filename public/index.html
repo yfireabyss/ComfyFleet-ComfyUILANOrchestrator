@@ -69,11 +69,8 @@
         <button class="seg-item" data-tab="charts" aria-selected="false">
           <span class="seg-num">3</span>曲线
         </button>
-        <button class="seg-item" data-tab="archive" aria-selected="false">
-          <span class="seg-num">4</span>档案
-        </button>
-        <button class="seg-item" data-tab="workflow" aria-selected="false">
-          <span class="seg-num">5</span>调度
+        <button class="seg-item" data-tab="outputs" aria-selected="false">
+          <span class="seg-num">4</span>成品
         </button>
         <div class="seg-thumb" aria-hidden="true"></div>
       </div>
@@ -124,18 +121,6 @@
       <div id="queue-list" class="space-y-2 p-4 pt-0"></div>
     </div>
 
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">最近完成</h2>
-        <p class="card-sub">各机器刚跑完的任务与完成时刻。</p>
-      </div>
-      <div id="recent-list" class="space-y-2 p-4 pt-0"></div>
-      <div class="px-4 pb-3 flex items-center justify-between gap-2">
-        <button class="btn-tiny" data-action="outputs-prev">上一页</button>
-        <span id="recent-page" class="text-[11px] text-ios-gray">—</span>
-        <button class="btn-tiny" data-action="outputs-next">下一页</button>
-      </div>
-    </div>
   </section>
 
   <!-- ============================ 3. 曲线 ============================ -->
@@ -164,91 +149,25 @@
   </section>
 
   <!-- ============================ 4. 任务档案 ============================ -->
-  <section data-panel="archive" class="hidden space-y-3 sm:space-y-4">
+  <section data-panel="outputs" class="hidden space-y-3 sm:space-y-4">
     <div class="card">
       <div class="card-head flex flex-wrap items-start gap-3">
         <div class="min-w-0 flex-1">
-          <h2 class="card-title">阶段耗时统计</h2>
-          <p class="card-sub">从历史任务档案里汇总。这是 ETA 预测的历史依据，任务越多越准。</p>
+          <h2 class="card-title">成品</h2>
+          <p class="card-sub">全部历史产物。点文件名预览，点右边的「下载」直接保存。</p>
         </div>
-        <button class="btn-secondary shrink-0" data-action="load-archive">刷新</button>
+        <button class="btn-secondary shrink-0" data-action="outputs-refresh">刷新</button>
       </div>
-      <div id="phase-stats" class="space-y-2 p-4 pt-0"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-head flex flex-wrap items-start gap-3">
-        <div class="min-w-0 flex-1">
-          <h2 class="card-title">任务档案</h2>
-          <p class="card-sub">每个任务的完整记录：节点耗时、采样步时间、任务期间的主机状态。<span class="font-medium">永久保存。</span></p>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <select id="archive-instance" class="field !py-1.5 !text-[12px] w-auto">
-            <option value="">全部实例</option>
-          </select>
-          <button class="btn-secondary" data-action="load-archive">刷新</button>
-        </div>
-      </div>
-      <div id="archive-list" class="space-y-2 p-4 pt-0"></div>
-    </div>
-  </section>
-
-  <!-- ============================ 5. 调度（第二阶段） ============================ -->
-  <section data-panel="workflow" class="hidden space-y-3 sm:space-y-4">
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">调度功能</h2>
-        <p class="card-sub">这一部分属于第二阶段（派活调度），目前只保留入口，功能待接入。</p>
-      </div>
-      <div class="p-4 pt-0">
-        <div class="flex flex-wrap gap-2">
-          <button class="btn-secondary" data-action="browse-workflow">添加工作流…</button>
-          <button class="btn-secondary" data-action="save-job">存为任务文件…</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="workflow-list" class="space-y-2"></div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">产物收集</h2>
-        <p class="card-sub">成品文件收集到哪里。第二阶段启用。</p>
-      </div>
-      <div class="space-y-3 p-4 pt-0">
-        <div class="flex flex-col gap-2 sm:flex-row">
-          <input id="destination" class="field flex-1" placeholder="\\FILESERVER\ComfyOutputs" spellcheck="false" />
-          <div class="flex gap-2">
-            <button class="btn-secondary flex-1 sm:flex-none" data-action="browse-destination">浏览…</button>
-            <button class="btn-secondary flex-1 sm:flex-none" data-action="open-destination">打开</button>
-          </div>
-        </div>
-        <div class="row">
-          <span class="row-label">子目录</span>
-          <select id="layout" class="field w-full sm:w-[24rem]">
-            <option value="{run_id}/{machine}/{filename}">运行 → 机器 → 文件</option>
-            <option value="{run_id}/{workflow}/{machine}/{filename}">运行 → 工作流 → 机器 → 文件</option>
-            <option value="{run_id}/{workflow}/{filename}">运行 → 工作流 → 文件</option>
-            <option value="{run_id}/{filename}">运行 → 文件</option>
-            <option value="{date}/{job}/{machine}/{filename}">日期 → 任务 → 机器 → 文件</option>
-          </select>
-        </div>
-        <div class="rounded-xl bg-black/4 dark:bg-white/6 divide-y divide-black/6 dark:divide-white/8">
-          <label class="switch-row">
-            <span><span class="switch-title">收集产物</span>
-              <span class="switch-sub">关掉后文件留在产出的机器上</span></span>
-            <input type="checkbox" id="collect-enabled" class="ios-switch" checked />
-          </label>
-          <label class="switch-row">
-            <span><span class="switch-title">同名文件直接覆盖</span>
-              <span class="switch-sub">关掉时会自动加后缀</span></span>
-            <input type="checkbox" id="overwrite" class="ios-switch" />
-          </label>
-        </div>
+      <div id="recent-list" class="space-y-2 p-4 pt-0"></div>
+      <div class="px-4 pb-3 flex items-center justify-between gap-2">
+        <button class="btn-tiny" data-action="outputs-prev">上一页</button>
+        <span id="recent-page" class="text-[11px] text-ios-gray">—</span>
+        <button class="btn-tiny" data-action="outputs-next">下一页</button>
       </div>
     </div>
   </section>
-</main>
+
+  </main>
 
 <!-- ─────────────────────────────── 页脚 ─────────────────────────────── -->
 <footer class="mx-auto max-w-7xl px-4 pb-8 pt-2 sm:px-8">
@@ -271,6 +190,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261217-2355"></script>
+<script type="module" src="app.js?v=20261218-0640"></script>
 </body>
 </html>

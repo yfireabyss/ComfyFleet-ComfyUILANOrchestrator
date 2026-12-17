@@ -351,6 +351,15 @@ select.field { appearance: none; background-image: none; }
 }
 .recent-link:hover { text-decoration: underline; }
 
+/* 每个产物横栏右边的下载按钮 —— 不用点开弹窗，直接存 */
+.recent-download {
+  margin-left: auto; flex: 0 0 auto;
+  border-radius: 8px; padding: 3px 9px; font-size: 11px;
+  background: rgba(120, 120, 128, 0.16); color: var(--blue, #007aff);
+  text-decoration: none;
+}
+.recent-download:hover { background: rgba(0, 122, 255, 0.14); }
+
 /* 产物预览弹窗 */
 .preview-sheet { max-width: 48rem; }
 .preview-body {

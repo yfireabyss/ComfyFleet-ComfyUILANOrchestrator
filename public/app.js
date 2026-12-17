@@ -338,7 +338,6 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'charts') loadSeries();
-  if (tab === 'archive') loadArchive();
 }
 
 // ─────────────────────────────────────────────── 总览
@@ -756,10 +755,13 @@ function renderTasks() {
     // serv 的产物代理只认真实名，用显示名会 404。
     state.previewItems.push({ machine: it.machine, instance: it.instance, file: it });
     const idx = state.previewItems.length - 1;
+    const url = outputUrl(it.machine, it.instance, it);
     return `<div class="recent-row">
       <button class="recent-file recent-link" data-preview="${idx}"
         title="${esc(it.filename)}">${esc(it.filename)}</button>
       <span class="recent-tail text-ios-gray">${esc(it.instance)} · ${shortTime(it.completed)}</span>
+      <a class="recent-download" href="${esc(url)}" download="${esc(it.filename)}"
+        title="下载 ${esc(it.filename)}">下载</a>
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
   renderOutputsPager();
@@ -1194,7 +1196,6 @@ async function poll() {
     }));
     renderAll();
     if (state.tab === 'charts') loadSeries();
-    if (state.tab === 'archive') loadArchive();
   } catch (err) {
     // 静默重试，不打断用户
   }
@@ -1215,7 +1216,7 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  const VALID_TABS = ['monitor', 'tasks', 'charts', 'archive', 'workflow'];
+  const VALID_TABS = ['monitor', 'tasks', 'charts', 'outputs'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
@@ -1234,7 +1235,6 @@ async function boot() {
   if (state.tab !== 'monitor') {
     $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== state.tab));
     if (state.tab === 'charts') loadSeries();
-    if (state.tab === 'archive') loadArchive();
   }
   const autoBtn = $('#auto-toggle');
   if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
@@ -1250,7 +1250,7 @@ async function boot() {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
-    if (action === 'load-archive') loadArchive();
+    if (action === 'outputs-refresh') loadOutputs();
     // 历史产物翻页
     if (action === 'outputs-prev' && state.outputsPage > 0) {
       state.outputsPage--;
@@ -1275,11 +1275,6 @@ async function boot() {
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
       saveUi();
       if (state.auto) poll();
-    }
-    // 第二阶段的调度功能还没接
-    if (action === 'browse-workflow' || action === 'save-job'
-        || action === 'browse-destination' || action === 'open-destination') {
-      toast('派活调度是第二阶段的功能，还没接入', 'error');
     }
   });
 
