@@ -841,6 +841,115 @@ def test_new_task_resets_progress():
           not (t.current and t.current.get('step') == 160), str(t.current))
 
 
+def test_percent_matches_step():
+    print('\n【二十七】百分比必须和步数口径一致')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.task_graph = dict(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_fingerprint = t.fingerprint
+    # ⚠ 只跑 10 秒 —— 不能跑太久。
+    # 跑太久两种速率都会顶满总步数，百分比都是 99%，测不出差异。
+    # 10 秒时：历史步速 1.0 秒/步 → 10 步 50%；经验步速 0.4 → 顶满 99%。
+    t.task_start = int(time.time() * 1000) - 10000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t._tracked_prompt_id = 'p1'
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    t.current = {
+        'prompt_id': 'p1', 'node': '5', 'class_type': 'KSampler',
+        'phase': '采样', 'step': None, 'steps': None, 'percent': None,
+        'since': t.task_start, 'estimated': True,
+    }
+    # 喂一帧主机样本，让 GPU 忙判断有数据
+    t._host_samples = [
+        {'at': t.task_start, 'gpuMax': 95, 'g0Util': 95},
+        {'at': t.task_start + 1000, 'gpuMax': 95, 'g0Util': 95},
+    ]
+    # ⚠ 关键：让**历史步速**与**经验步速**不同 ——
+    # 两种速率算出的百分比才会不一样，测试才抓得住「口径打架」这个 bug。
+    # 历史里放一个「20 步的任务只用了 20 秒」的记录 → 历史步速 1 秒/步；
+    # 经验步速是 0.40 秒/步。两者差 2.5 倍。
+    # 历史记录的格式：phases 里每个阶段有 avg_s / count / avg_step_s
+    assert t.fingerprint, "fingerprint 必须有值，否则历史查不到"
+    t.history = {
+        t.fingerprint: [{
+            'duration': 20, 'nodes': 7,
+            'phases': {'采样': {'avg_s': 20, 'count': 1, 'avg_step_s': 1.0}},
+            'at': t.task_start,
+        }],
+    }
+    t.poll_advance()
+
+    cur = t.current
+    check('current 有 step', cur.get('step') is not None, str(cur.get('step')))
+    check('current 有 steps', cur.get('steps') is not None, str(cur.get('steps')))
+    check('percent 有值', cur.get('percent') is not None, str(cur.get('percent')))
+    check('单位是步', cur.get('unit') == '步', str(cur.get('unit')))
+
+    # ⚠ 关键断言：百分比必须由 step/steps 直接推出。
+    # 以前步数用 _fixed_step_rate()、百分比用 _default_step_seconds()，
+    # 两套速率 → 界面出现「1/20 步 · 7.5%」这种自相矛盾的数字。
+    # 这里用「历史步速 1.0 秒/步 vs 经验步速 0.4 秒/步」拉开差距，
+    # 旧代码下两者算出的百分比会差好几倍，测试才抓得住。
+    probe = {}
+    t._set_sampling_progress(probe, int(time.time() * 1000))
+    check('进度计算器给出 percent', probe.get('percent') is not None, str(probe))
+    if probe.get('step') is not None and probe.get('steps'):
+        expect = probe['step'] / probe['steps'] * 100
+        check('百分比就是 step/steps 推出的',
+              abs(probe['percent'] - expect) <= 1.0,
+              f"{probe['step']}/{probe['steps']} = {expect:.1f}% 但算出 {probe['percent']}%")
+
+    # ⚠ 最关键的一条：百分比必须用**历史步速**（_fixed_step_rate）算，
+        # 不能用经验步速 —— 步数用的是历史步速，百分比必须同一个。
+    total = 20
+    per_step = t._fixed_step_rate()
+    elapsed_s = (int(time.time() * 1000) - t._poll_sampling_start) / 1000.0
+    expect_with_history = min(99, max(1, round(
+        (min(total, elapsed_s / per_step) / total) * 100, 1)))
+    check('百分比用的是历史步速（与步数同源）',
+          abs(probe['percent'] - expect_with_history) <= 1.0,
+          f"历史步速算出 {expect_with_history}% 但实际 {probe['percent']}%")
+
+
+def test_video_uses_frames():
+    print('\n【二十八】视频任务要用帧当单位')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=2, frames_each=124)
+    t.graph = graph
+    t.task_graph = dict(graph)
+    t.fingerprint = t._fingerprint(graph)
+    t.task_fingerprint = t.fingerprint
+    t.task_start = int(time.time() * 1000) - 60000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t._tracked_prompt_id = 'p1'
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    t.current = {
+        'prompt_id': 'p1', 'node': '100', 'class_type': 'MiniMaxH3HybridRefAndKeyframe',
+        'phase': '采样', 'step': None, 'steps': None, 'percent': None,
+        'since': t.task_start, 'estimated': True,
+    }
+    t.timing.learn('video', 868, 140, 7, 6146.4, video=True)
+    t._host_samples = [
+        {'at': t.task_start, 'gpuMax': 95, 'g0Util': 95},
+        {'at': t.task_start + 1000, 'gpuMax': 95, 'g0Util': 95},
+    ]
+    t.poll_advance()
+
+    cur = t.current
+    # 2 段 × 124 帧 = 248 帧；步数只有 40
+    check('单位是帧', cur.get('unit') == '帧', str(cur.get('unit')))
+    check('总帧数是 248', cur.get('steps') == 248, str(cur.get('steps')))
+    check('不是用步数', cur.get('steps') != 40, str(cur.get('steps')))
+    if cur.get('step') is not None and cur.get('steps'):
+        expect = cur['step'] / cur['steps'] * 100
+        check('帧进度与百分比一致',
+              abs(cur['percent'] - expect) <= max(2, cur['percent'] * 0.2),
+              f"{cur['step']}/{cur['steps']} = {expect:.1f}% 但显示 {cur['percent']}%")
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -878,4 +987,6 @@ if __name__ == '__main__':
     test_recover_rejects_bad_start()
     test_queue_wait_in_eta()
     test_new_task_resets_progress()
+    test_percent_matches_step()
+    test_video_uses_frames()
     report()

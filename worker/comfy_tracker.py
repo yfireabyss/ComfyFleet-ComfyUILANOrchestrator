@@ -699,7 +699,15 @@ class ComfyTracker:
                 self._gpu_names[i] = g["name"]
             sample[f"g{i}Temp"] = g.get("temp_c")
             sample[f"g{i}Util"] = g.get("util_pct")
-            sample[f"g{i}Mem"] = g.get("mem_pct")
+            # 显存曲线要画**占用率**（已用 ÷ 总量），
+            # 不是 NVML 的带宽利用率 —— 后者在跑任务时忽高忽低，
+            # 跟「显存快满了」这种直觉完全对不上。
+            total_mb = g.get("mem_total_mb") or 0
+            used_mb = g.get("mem_used_mb") or 0
+            sample[f"g{i}Mem"] = (round(used_mb / total_mb * 100, 1) if total_mb
+                                 else g.get("mem_pct"))
+            sample[f"g{i}MemUsed"] = used_mb
+            sample[f"g{i}MemTotal"] = total_mb
             sample[f"g{i}Power"] = g.get("power_w")
             max_util = max(max_util, g.get("util_pct") or 0)
         sample["gpuMax"] = max_util
@@ -926,24 +934,25 @@ class ComfyTracker:
             self._poll_phase_start = now
 
         # 采样阶段在推进的话，把百分比算出来
+        #
+        # ⚠ 百分比必须和「步数/总步数」用**同一个**速率算 ——
+        # 以前步数用 _fixed_step_rate()、百分比用 _default_step_seconds()，
+        # 两个不同的速率，于是界面出现「1/20 步 · 7.5%」这种自相矛盾的数字
+        # （1 ÷ 20 = 5%，不是 7.5%）。
+        #
+        # 视频任务还应该用**帧**当单位 ——
+        # H3 一个 141 帧的任务只有 20 步，用「步」看不出真实进度；
+        # 而 8 段生成是 992 帧、160 步，两者的「步」完全不是一回事。
         percent = None
         if sampling:
             started = self._poll_sampling_start or self._poll_phase_start
             self._poll_sampling_start = self._poll_sampling_start or now
-            stats = self._phase_stats(self._history_for())
-            expected = (stats.get("采样") or {}).get("avg_s")
-            if expected:
-                percent = min(99, round(((now - started) / 1000.0 / expected) * 100, 1))
-            else:
-                # 没有历史：用**固定**的经验步速算进度。
-                # 这里不能用「已采样时长 ÷ 总步数」当步速 ——
-                # 那个值会随时间变大，用它算出来的 ETA 会越算越多，
-                # 倒计时反而往上涨。步速必须固定。
-                total_steps = self._total_steps()
-                per_step = self._default_step_seconds()
-                if total_steps and per_step > 0:
-                    done_steps = min(total_steps, ((now - started) / 1000.0) / per_step)
-                    percent = min(99, max(1, round((done_steps / total_steps) * 100, 1)))
+            # 进度与百分比**一起算**，保证口径一致。
+            # （以前这里用一套速率算百分比、另一处用另一套算步数，
+            #  于是出现「1/20 步 · 7.5%」这种自相矛盾的显示）
+            probe = {}
+            self._set_sampling_progress(probe, now)
+            percent = probe.get("percent")
 
         if self.current is None or self.current.get("phase") != shown_phase:
             self.current = {
@@ -957,26 +966,61 @@ class ComfyTracker:
                 "since": self._poll_phase_start,
                 "estimated": True,
             }
-            # 采样阶段给出估算的步数，别让界面显示「null/null 步」
+            # 采样阶段给出估算的进度，别让界面显示「null/null 步」
             if sampling:
-                total_steps = self._total_steps()
-                if total_steps:
-                    self.current["steps"] = total_steps
-                    per_step = self._fixed_step_rate()
-                    if per_step:
-                        done = min(total_steps, ((now - self._poll_sampling_start) / 1000.0) / per_step)
-                        self.current["step"] = int(done)
+                self._set_sampling_progress(self.current, now)
         elif percent is not None:
             self.current["percent"] = percent
             self.current["phase"] = shown_phase
-            # 采样阶段同步更新估算步数
+            # 采样阶段同步更新估算进度
             if sampling:
-                total_steps = self._total_steps()
-                per_step = self._fixed_step_rate()
-                if total_steps and per_step:
-                    self.current["steps"] = total_steps
-                    done = min(total_steps, ((now - self._poll_sampling_start) / 1000.0) / per_step)
-                    self.current["step"] = int(done)
+                self._set_sampling_progress(self.current, now)
+
+    def _set_sampling_progress(self, current, now):
+        """给 current 填上采样进度（step / steps / unit）。
+
+        **视频用帧，图片用步** —— 单位必须和百分比的算法一致，
+        否则会出现「1/20 步 · 7.5%」这种自相矛盾的显示。
+
+        视频任务：一个 141 帧的任务只有 20 步，用「步」看不出真实进度；
+        8 段生成是 992 帧、160 步，两者的「步」完全不是一回事。
+        """
+        graph = self.task_graph or self.graph
+        _count, steps = timing_model.sampler_steps(graph)
+        segments, frames = timing_model.segment_frames(graph)
+        video_work = timing_model.is_video_workflow(graph)
+        started = self._poll_sampling_start or self._poll_phase_start
+        if not started:
+            return
+        elapsed_s = (now - started) / 1000.0
+
+        if video_work and frames:
+            rate = self.timing.seconds_per_frame(
+                self.task_fingerprint or self.fingerprint, video=True)
+            factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, segments - 1)
+            per_frame = rate * factor
+            if per_frame <= 0:
+                return
+            done = min(frames, elapsed_s / per_frame)
+            current["step"] = int(done)
+            current["steps"] = frames
+            current["unit"] = "帧"
+            # ⚠ 百分比必须由**同一个** done/total 算出来，
+            # 不能另外用一套速率 —— 否则界面会出现「1/20 步 · 7.5%」这种矛盾
+            current["percent"] = min(99, max(0, round(done / frames * 100, 1)))
+            return
+
+        total = steps or self._total_steps()
+        if not total:
+            return
+        per_step = self._fixed_step_rate()
+        if per_step <= 0:
+            return
+        done = min(total, elapsed_s / per_step)
+        current["step"] = int(done)
+        current["steps"] = total
+        current["unit"] = "步"
+        current["percent"] = min(99, max(1, round((done / total) * 100, 1)))
 
     def _gpu_index_for_instance(self):
         """这个 ComfyUI 实例用的是第几张卡。

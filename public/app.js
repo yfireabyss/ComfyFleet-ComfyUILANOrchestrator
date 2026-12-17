@@ -275,12 +275,55 @@ function metricRow(label, value, extra = '') {
 // 每张显卡一个固定配色，方便一眼分清是哪张卡
 const GPU_COLORS = ['#007aff', '#ff9500', '#af52de', '#34c759', '#ff2d55', '#30b0c7'];
 
+/** 按显卡型号名取一个稳定的颜色。
+ *
+ * 同一个型号在任何地方都是同一个颜色 ——
+ * 曲线页的标题、任务页的标签都用它，一眼能对上。
+ */
+function gpuColorByName(name) {
+  const key = String(name || '').trim();
+  if (!key) return GPU_COLORS[0];
+  const rules = [
+    [/4070/i, '#007aff'],      // 蓝
+    [/5060/i, '#ff9500'],       // 橙
+    [/4090|4080/i, '#af52de'],  // 紫
+    [/3090|3080/i, '#34c759'],  // 绿
+    [/5090|5080/i, '#ff2d55'],  // 红
+    [/a\d{4}|m[123]\d/i, '#30b0c7'],  // 青
+  ];
+  for (const rule of rules) {
+    if (rule[0].test(key)) return rule[1];
+  }
+  // 认不出来就按名字哈希，保证同一个名字永远同一个颜色
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  return GPU_COLORS[hash % GPU_COLORS.length];
+}
+
+/** 去掉显卡型号名里那些啰嗦的前缀，只留好认的部分。 */
+function shortGpuName(name) {
+  const key = String(name || '').trim();
+  const m = key.match(/RTX\s*([A-Z]*\d{4}\w*)/i);
+  if (m) return `RTX ${m[1].toUpperCase()}`;
+  return key || 'GPU';
+}
+
 function gpuBlock(gpu, index) {
   const temp = gpu.temp_c;
   const tempTone = temp > 85 ? 'text-ios-red' : temp > 75 ? 'text-ios-orange' : '';
   const power = gpu.power_limit_w ? `${gpu.power_w} / ${gpu.power_limit_w} W` : `${gpu.power_w} W`;
   // 每张卡一个颜色，标题和进度条都用它，一眼能认出是哪张卡
-  const color = GPU_COLORS[index % GPU_COLORS.length];
+  const color = gpuColorByName(gpu.name);
+
+  // 显存条的百分比必须**自己算**「已用 ÷ 总量」。
+  //
+  // ⚠ 以前用的是 gpu.mem_pct —— 那是 NVML 的**显存带宽利用率**
+  // （这会儿有多少显存带宽在被读写），**不是显存占用率**。
+  // 于是文字写着「11688 / 12282 MB」（快满了），
+  // 紫色条却只显示 30%，甚至一条几乎空的 —— 数字和条对不上。
+  const memPct = gpu.mem_total_mb
+    ? Math.min(100, Math.max(0, (gpu.mem_used_mb / gpu.mem_total_mb) * 100))
+    : (gpu.mem_pct ?? 0);
   return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
     <div class="flex items-baseline justify-between gap-2">
       <span class="flex min-w-0 items-baseline gap-1.5 text-[12px] font-medium">
@@ -291,7 +334,8 @@ function gpuBlock(gpu, index) {
     </div>
     <div class="mt-1.5 space-y-1.5">
       ${metricRow('利用率', `${gpu.util_pct ?? 0}%`, bar(gpu.util_pct, 'bg-ios-green'))}
-      ${metricRow('显存', `${gpu.mem_used_mb} / ${gpu.mem_total_mb} MB`, bar(gpu.mem_pct, 'bg-ios-purple'))}
+      ${metricRow('显存', `${memPct.toFixed(1)}%（${gpu.mem_used_mb} / ${gpu.mem_total_mb} MB）`,
+                  bar(memPct, 'bg-ios-purple'))}
       ${metricRow('功耗', power, bar(gpu.power_limit_w ? (gpu.power_w / gpu.power_limit_w) * 100 : 0, 'bg-ios-orange'))}
       ${metricRow('核心频率', `${gpu.clock_sm_mhz ?? '—'} MHz`)}
     </div>
@@ -341,12 +385,34 @@ function hostCard(machine) {
   const cpuTemps = Object.entries(temps.cpu || {});
   const boardTemps = Object.entries(temps.board || {});
 
-  // CPU 核心温度优先（装了 LibreHardwareMonitor 才有），没有才显示主板
+  // 温度显示：CPU 核心温度优先（装了 LibreHardwareMonitor 才有）。
+  //
+  // ⚠ 没有 CPU 温度时会退回显示 ACPI 热区温度（TZ00 这类）。
+  // 那个**不是 CPU 温度** —— 它是 BIOS 报的一个笼统的环境/热区读数，
+  // 满载时也就 27~30°C（就是室温），看着像「CPU 温度很低」，其实是误导。
+  // 所以必须标清楚它是什么。
+  //
+  // 有 CPU 温度时只显示**封装温度 + 最高核心温度 + 平均** ——
+  // 六个核心全列出来会占三行，看着很挤，实际看不出重点。
   const tempEntries = cpuTemps.length
-    ? cpuTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')
+    ? (() => {
+        const pick = (re) => cpuTemps.find(([k]) => re.test(k));
+        const pkg = pick(/Package/i);
+        const max = pick(/Max/i);
+        const avg = pick(/Average/i);
+        const parts = [];
+        if (pkg) parts.push(`封装 ${pkg[1]}°C`);
+        if (max) parts.push(`最高核心 ${max[1]}°C`);
+        if (avg) parts.push(`平均 ${avg[1]}°C`);
+        // 认不出关键项就退而求其次，取前三个
+        if (!parts.length) {
+          parts.push(...cpuTemps.slice(0, 3).map(([k, v]) => `${esc(k)} ${v}°C`));
+        }
+        return parts.join(' · ');
+      })()
     : boardTemps.length
-      ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')
-      : '无温度数据';
+      ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C（ACPI 热区，非 CPU 温度）`).join(' · ')
+      : '无温度数据（未装 LibreHardwareMonitor）';
 
   const online = machine.online !== false;
 
@@ -371,7 +437,7 @@ function hostCard(machine) {
           <div class="flex justify-between text-[10px] text-ios-gray"><span>0%</span><span>逐核占用</span><span>100%</span></div>
           ${metricRow('内存', `${mem.used_gb ?? '—'} / ${mem.total_gb ?? '—'} GB (${mem.percent ?? 0}%)`, bar(mem.percent, 'bg-ios-purple'))}
           ${metricRow('温度', tempEntries)}
-          ${cpuTemps.length ? metricRow('CPU 核心温度', cpuTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')) : ''}
+
           ${host.disks?.length ? metricRow('磁盘', host.disks.map((d) => `${esc(d.path)} ${Math.round(d.percent)}%`).join(' · ')) : ''}
           ${metricRow('进程数', String(host.processes ?? '—'))}
         </div>
@@ -525,7 +591,7 @@ function renderTasks() {
     return `<div class="task-row">
       <div class="task-top">
         <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
-        <span class="task-meta">${esc(comfy.name)}</span>
+        <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
         <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
         ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
         <!-- 队列数要在任务卡片上直接看到，否则只能跑去别处查 -->
@@ -534,7 +600,7 @@ function renderTasks() {
       ${pct !== null && pct !== undefined ? `<div class="task-bar"><div style="width:${pct}%"></div></div>
         <div class="text-[11px] text-ios-gray">${
           (cur.step !== null && cur.step !== undefined && cur.steps)
-            ? `${cur.step}/${cur.steps} 步 · ${pct}%`
+            ? `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`
             : `${pct}%`
         }</div>` : ''}
       <div class="flex items-baseline justify-between gap-2 text-[12px]">
@@ -829,20 +895,42 @@ async function loadSeries() {
   const area = $('#chart-area');
   if (!area) return;
   const legend = $('#chart-legend');
-  // 高度：显卡图线条多、幅度大，给它更多空间；
-  // 主机图三条线，紧凑一点就够。
+
+  // 显卡要**每张卡一个图**。
+  // 以前两张卡画在一张图里，六条线挤在一起，
+  // 利用率忽高忽低、温度又是另一个量纲，什么都看不出来。
+  // 分开之后每张卡只有三条线，一眼就能读。
+  const machine = state.monitor.machines.find((x) => x.name === state.chartMachine);
+  const gpus = (machine?.gpus || []).map((g, index) => ({
+    // ⚠ 用 gpus 数组里自带的 index，不要用 map 的下标 ——
+    // 数组顺序不一定等于 NVML 编号
+    index: typeof g.index === 'number' ? g.index : index,
+    name: g.name || `GPU${index}`,
+  }));
+
+  // 图表高度统一 —— 主机和每张显卡一样高
+  const CHART_HEIGHT = 190;
+
   const groups = [
     {
       title: '主机',
-      height: 190,
+      titleExtra: '',
+      titleColor: '#8e8e93',
+      height: CHART_HEIGHT,
       metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)),
     },
-    {
-      title: '显卡',
-      height: 300,
-      metrics: CHART_METRICS.filter((m) => m.key.startsWith('g0') || m.key.startsWith('g1')),
-    },
   ];
+  for (const gpu of gpus) {
+    const prefix = `g${gpu.index}`;
+    const metrics = CHART_METRICS.filter((m) => m.key.startsWith(prefix));
+    if (!metrics.length) continue;
+    groups.push({
+      title: gpu.name,
+      titleExtra: `（GPU${gpu.index}）`,
+      height: CHART_HEIGHT,
+      metrics,
+    });
+  }
 
   try {
     const data = await api(`api/machines/${encodeURIComponent(state.chartMachine)}/history?minutes=${state.chartRange}`);
@@ -850,12 +938,19 @@ async function loadSeries() {
     const range = { from: data.from, to: data.to };
     area.innerHTML = groups.map((g) => `
       <div>
-        <div class="mb-1 text-[12px] font-semibold">${esc(g.title)}</div>
+        <div class="mb-1 flex items-center gap-1.5 text-[12px] font-semibold">
+          <span class="inline-block h-3 w-1 shrink-0 rounded-full" style="background:${g.titleColor}"></span>
+          <span style="color:${g.titleColor}">${esc(g.title)}</span>
+          ${g.titleExtra ? `<span class="text-ios-gray font-normal">${esc(g.titleExtra)}</span>` : ''}
+        </div>
         <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2">${drawChart(points, g.metrics, g.height, range)}</div>
       </div>`).join('');
 
     if (legend) {
-      legend.innerHTML = CHART_METRICS.map((m) =>
+      // 图例只列出**这次真正画了**的指标 ——
+      // 没有的卡就别在图例里占位，看着像有数据其实没有。
+      const used = new Set(groups.flatMap((g) => g.metrics.map((m) => m.key)));
+      legend.innerHTML = CHART_METRICS.filter((m) => used.has(m.key)).map((m) =>
         `<span class="flex items-center gap-1 rounded-full bg-black/5 dark:bg-white/10 px-2 py-0.5 text-[11px]">
           <span class="size-2 rounded-full" style="background:${m.color}"></span>${esc(m.label)}</span>`).join('');
     }
