@@ -244,12 +244,24 @@ class ComfyTracker:
                        if isinstance(q, dict) and q.get("prompt_id")}
         tracked_gone = (self._tracked_prompt_id
                         and self._tracked_prompt_id not in now_running)
+
+        # ⚠ 补充判据：ComfyUI 的 history 里已标记 completed 的 prompt 就是跑完了。
+        # 只看队列变化会漏掉这种情况 —— worker 中途启动、_tracked_prompt_id
+        # 为空、或分段生成时 prompt_id 对不上，任务明明在 history 里完成了，
+        # 看板却一直挂着「正在执行」，ETA 也一直算（实测挂了一两个小时）。
+        current_prompt = str((self.current or {}).get("prompt_id") or "")
+        finished_in_history = (
+            current_prompt
+            and current_prompt in (self._history_full or {})
+            and bool(((self._history_full.get(current_prompt) or {}).get("status") or {})
+                     .get("completed"))
+        )
         self._known_running = now_running
 
-        if tracked_gone and self.task_start:
+        if (tracked_gone or finished_in_history) and self.task_start:
             # 任务刚结束时 ComfyUI 的 history 可能还没更新，
             # 单独拉一次，把 ComfyUI 记下的**全部**信息存进档案。
-            finished_prompt = self._tracked_prompt_id
+            finished_prompt = self._tracked_prompt_id or current_prompt
             full_entry = self._history_full.get(finished_prompt)
             if not full_entry:
                 try:

@@ -80,6 +80,8 @@ const links = await evaluate(`document.querySelectorAll('.recent-link').length`)
 check('最近完成里有可点击的产物', links > 0, `${links} 个`);
 const dlBtns = await evaluate(`document.querySelectorAll('.recent-download').length`);
 check('每个产物横栏都有下载按钮', dlBtns === links && links > 0, `${dlBtns}/${links}`);
+const previewBtns = await evaluate(`document.querySelectorAll('.recent-preview').length`);
+check('每个产物横栏都有预览按钮', previewBtns === links && links > 0, `${previewBtns}/${links}`);
 
 // 翻页：下一页 / 上一页
 const pager1 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
@@ -97,7 +99,7 @@ const pager3 = await evaluate(`document.querySelector('#recent-page')?.textConte
 check('上一页回到第一页', pager3 === pager1, pager3);
 
 if (links > 0) {
-  await evaluate(`document.querySelector('.recent-link').click(); true`);
+  await evaluate(`document.querySelector('.recent-preview').click(); true`);
   await sleep(1000);
 
   const sheet = await evaluate(`document.querySelectorAll('.preview-sheet').length`);

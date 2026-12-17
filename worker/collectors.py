@@ -225,19 +225,51 @@ class _TempCache:
         self.ttl = ttl
         self.value = {}
         self.at = 0.0
+        self.disabled = False
 
     def get(self):
         now = time.time()
         if now - self.at < self.ttl and self.value:
             return self.value
         self.at = now
-        self.value = self._read()
+        if self.disabled:
+            # 之前卡过一次就别再试 —— 不能让假温度拖死整个采集线程
+            self.value = {}
+            return self.value
+
+        # ⚠ WMI 服务异常时 `wmi.WMI()` 会**永久卡住**（不是抛异常），
+        # 把采集线程拖死：worker 进程还活着、health 正常，
+        # 但 metrics 里 host/gpus/comfy 全空 —— 实测踩过。
+        # 所以放到后台线程并限时，卡住就禁用这一路。
+        result = {}
+
+        def _read():
+            try:
+                result.update(self._read())
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=_read, daemon=True)
+        thread.start()
+        thread.join(timeout=2.0)
+        if thread.is_alive():
+            self.disabled = True
+            _log("ACPI 温度读取超时，已禁用（CPU 温度由 LibreHardwareMonitor 提供）")
+            self.value = {}
+        else:
+            self.value = result
         return self.value
 
     def _read(self):
         if wmi is None:
             return {}
         out = {}
+        # 后台线程用 COM 必须先初始化，否则 WMI 查询会静默失败或卡住
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
         try:
             cq = wmi.WMI(namespace="root/wmi")
             for zone in cq.MSAcpi_ThermalZoneTemperature():

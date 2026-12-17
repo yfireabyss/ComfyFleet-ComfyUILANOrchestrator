@@ -760,8 +760,12 @@ function renderTasks() {
       <button class="recent-file recent-link" data-preview="${idx}"
         title="${esc(it.filename)}">${esc(it.filename)}</button>
       <span class="recent-tail text-ios-gray">${esc(it.instance)} · ${shortTime(it.completed)}</span>
-      <a class="recent-download" href="${esc(url)}" download="${esc(it.filename)}"
-        title="下载 ${esc(it.filename)}">下载</a>
+      <span class="recent-actions">
+        <button class="recent-preview" data-preview="${idx}"
+          title="预览 ${esc(it.filename)}">预览</button>
+        <a class="recent-download" href="${esc(url)}" download="${esc(it.filename)}"
+          title="下载 ${esc(it.filename)}">下载</a>
+      </span>
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
   renderOutputsPager();
