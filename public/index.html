@@ -209,6 +209,23 @@
   </section>
 </main>
 
+<!-- ─────────────────────────────── 页脚 ─────────────────────────────── -->
+<footer class="mx-auto max-w-7xl px-4 pb-8 pt-2 sm:px-8">
+  <div class="rounded-xl bg-black/4 dark:bg-white/6 px-3.5 py-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div class="flex items-center gap-2">
+        <span id="conn-dot" class="size-2 shrink-0 rounded-full bg-ios-gray"></span>
+        <span id="conn-text" class="text-ios-gray">连接中…</span>
+      </div>
+      <span class="font-mono text-[11px] text-ios-gray" id="self-url">—</span>
+    </div>
+    <div class="mt-2 space-y-0.5 text-[11px] leading-relaxed text-ios-gray">
+      <p>本页数据来自 REST API，每 3 秒拉一次：<span class="font-mono">GET /api/machines</span></p>
+      <p>接口清单见 <span class="font-mono">/api/health</span> 与项目里的 <span class="font-mono">docs/api.md</span></p>
+    </div>
+  </div>
+</footer>
+
 <!-- ─────────────────────────────── 浮层 ─────────────────────────────── -->
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>

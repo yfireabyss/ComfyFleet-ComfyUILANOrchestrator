@@ -503,7 +503,7 @@ async function loadSeries() {
   ];
 
   try {
-    const data = await api(`api/monitor/series?machine=${encodeURIComponent(state.chartMachine)}&minutes=${state.chartRange}`);
+    const data = await api(`api/machines/${encodeURIComponent(state.chartMachine)}/history?minutes=${state.chartRange}`);
     const points = data.points || [];
     area.innerHTML = groups.map((g) => `
       <div>
@@ -523,10 +523,29 @@ async function loadSeries() {
 
 // ─────────────────────────────────────────────── 数据刷新
 
+function renderFooter() {
+  const dot = $('#conn-dot');
+  const text = $('#conn-text');
+  const url = $('#self-url');
+  const machines = state.monitor.machines || [];
+  const online = machines.filter((m) => m.online !== false).length;
+
+  if (dot) dot.className = `size-2 shrink-0 rounded-full ${online ? 'bg-ios-green' : 'bg-ios-red'}`;
+  if (text) {
+    text.textContent = machines.length
+      ? `API 正常 · ${online}/${machines.length} 个 worker 在线`
+      : 'API 正常 · 暂无 worker';
+  }
+  if (url) {
+    url.textContent = `访问地址：${window.location.origin}`;
+  }
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
   renderTasks();
+  renderFooter();
   const updated = $('#monitor-updated');
   if (updated) {
     updated.textContent = state.monitor.at
@@ -537,32 +556,45 @@ function renderAll() {
 
 async function refreshMonitor() {
   try {
-    const snap = await api('api/monitor/refresh', { method: 'POST' });
-    state.monitor = snap;
-    renderAll();
-    if (state.tab === 'charts') loadSeries();
+    const workers = await api('api/workers');
+    await Promise.all((workers.workers || []).map((w) =>
+      api(`api/machines/${encodeURIComponent(w.name)}/refresh`, { method: 'POST' })));
+    await poll();
+    toast('已刷新', 'good');
   } catch (err) {
     toast(err.message, 'error');
   }
 }
 
-function connectEvents() {
-  let source;
+/**
+ * 定时轮询 API。
+ *
+ * API 模式下服务端不主动推，前端按需来取。
+ * 列表用 /api/machines 拉摘要（数据小），只有当前展开的机器才拉完整快照。
+ */
+let pollTimer = null;
+
+async function poll() {
+  if (!state.auto) return;
   try {
-    source = new EventSource('api/events');
-  } catch {
-    return;
+    const list = await api('api/machines');
+    state.monitor = { at: list.at, machines: list.machines || [] };
+    // 摘要里没有主机明细，需要单独拉
+    await Promise.all((list.machines || []).map(async (m) => {
+      const full = await api(`api/machines/${encodeURIComponent(m.name)}`);
+      const idx = state.monitor.machines.findIndex((x) => x.name === m.name);
+      if (idx >= 0) state.monitor.machines[idx] = { ...m, ...full };
+    }));
+    renderAll();
+    if (state.tab === 'charts') loadSeries();
+  } catch (err) {
+    // 静默重试，不打断用户
   }
-  source.addEventListener('message', (event) => {
-    let msg;
-    try { msg = JSON.parse(event.data); } catch { return; }
-    if (msg.type === 'monitor') {
-      state.monitor = { at: msg.at, machines: msg.machines || [] };
-      renderAll();
-      if (state.tab === 'charts') loadSeries();
-    }
-  });
-  source.onerror = () => { /* EventSource 会自己重连 */ };
+}
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(poll, 3000);
 }
 
 // ─────────────────────────────────────────────── 启动
@@ -584,6 +616,7 @@ async function boot() {
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
+      if (state.auto) poll();
     }
     // 第二阶段的调度功能还没接
     if (action === 'browse-workflow' || action === 'save-job'
@@ -601,12 +634,8 @@ async function boot() {
     loadSeries();
   });
 
-  try {
-    const snap = await api('api/monitor');
-    state.monitor = snap;
-  } catch { /* 等 SSE 推 */ }
-  renderAll();
-  connectEvents();
+  await poll();
+  startPolling();
 }
 
 boot();

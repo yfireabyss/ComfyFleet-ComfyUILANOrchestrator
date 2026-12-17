@@ -86,7 +86,8 @@ const monitor = new MonitorStore({
   })),
   pollInterval: monitorConfig.monitor?.pollInterval || 3000,
 });
-monitor.start((snap) => broadcast({ type: 'monitor', ...snap }));
+// API 模式：服务端不主动推数据，客户端按需来取。
+monitor.start();
 
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
@@ -552,30 +553,130 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { summary: metrics.summary(), intervalMs: metrics.intervalMs });
   }
 
-  // ── 监控 ──────────────────────────────────────────────────────────────
-  if (route === '/api/monitor' && req.method === 'GET') {
-    // 全部机器的最新快照
-    return sendJson(res, 200, monitor.snapshot());
-  }
-
-  if (route === '/api/monitor/series' && req.method === 'GET') {
-    // 历史曲线：?machine=名字&minutes=60
+  // ── 监控 API ─────────────────────────────────────────────────────────
+  // 标准 REST：客户端要数据就来拿，服务端不主动推。
+  // 资源层级：/api/machines → /api/machines/:name → /api/machines/:name/xxx
+  if (route.startsWith('/api/machines')) {
     const url = new URL(req.url, 'http://x');
-    const machine = url.searchParams.get('machine');
+    const parts = route.split('/').filter(Boolean); // ['api','machines',name?,sub?]
+    const name = parts[2] ? decodeURIComponent(parts[2]) : '';
+    const sub = parts[3] || '';
     const minutes = Math.max(1, Math.min(7 * 24 * 60, Number(url.searchParams.get('minutes')) || 60));
-    if (!machine) return sendJson(res, 400, { error: '缺少 machine 参数' });
-    return sendJson(res, 200, { machine, minutes, points: monitor.series(machine, minutes) });
+    const metric = url.searchParams.get('metric') || '';
+
+    // GET /api/machines —— 机器清单 + 每台的最新状态摘要
+    if (!name && req.method === 'GET') {
+      const snap = monitor.snapshot();
+      return sendJson(res, 200, {
+        at: snap.at,
+        count: snap.machines.length,
+        machines: snap.machines.map((m) => monitor.summary(m)),
+      });
+    }
+
+    const machine = monitor.machines.find((m) => m.name === name);
+    if (!machine) return sendJson(res, 404, { error: `没有这台机器：${name}` });
+
+    // GET /api/machines/:name —— 单台完整快照
+    if (!sub && req.method === 'GET') {
+      const data = monitor.latest.get(name);
+      if (!data) return sendJson(res, 503, { error: '还没有采集到数据', machine: name });
+      return sendJson(res, 200, data);
+    }
+
+    // GET /api/machines/:name/metrics —— 主机与 GPU 指标
+    if (sub === 'metrics' && req.method === 'GET') {
+      const data = monitor.latest.get(name);
+      if (!data) return sendJson(res, 503, { error: '还没有采集到数据', machine: name });
+      return sendJson(res, 200, {
+        at: data.at,
+        machine: name,
+        host: data.host || {},
+        gpus: data.gpus || [],
+      });
+    }
+
+    // GET /api/machines/:name/tasks —— ComfyUI 执行任务与 ETA
+    if (sub === 'tasks' && req.method === 'GET') {
+      const data = monitor.latest.get(name);
+      const comfy = data?.comfy || [];
+      return sendJson(res, 200, {
+        at: data?.at || Date.now(),
+        machine: name,
+        instances: comfy.map((c) => ({
+          name: c.name,
+          url: c.url,
+          online: c.online,
+          version: c.version,
+          current: c.current,
+          eta: c.eta,
+          total_nodes: c.total_nodes,
+          nodes_done: c.nodes_done,
+        })),
+      });
+    }
+
+    // GET /api/machines/:name/queue —— 各实例的队列
+    if (sub === 'queue' && req.method === 'GET') {
+      const data = monitor.latest.get(name);
+      const instances = (data?.comfy || []).map((c) => ({
+        name: c.name,
+        running: c.queue_running || [],
+        pending: c.queue_pending || [],
+      }));
+      return sendJson(res, 200, { at: data?.at || Date.now(), machine: name, instances });
+    }
+
+    // GET /api/machines/:name/services —— 机器上的其他服务（speech 等）
+    if (sub === 'services' && req.method === 'GET') {
+      const data = monitor.latest.get(name);
+      return sendJson(res, 200, {
+        at: data?.at || Date.now(),
+        machine: name,
+        speech: data?.speech || null,
+      });
+    }
+
+    // GET /api/machines/:name/history —— 历史曲线
+    //   ?minutes=60            时间范围
+    //   ?metric=cpu,mem        指定指标（不给则返回全部）
+    if (sub === 'history' && req.method === 'GET') {
+      const points = monitor.series(name, minutes);
+      if (metric) {
+        const keys = metric.split(',').map((k) => k.trim()).filter(Boolean);
+        return sendJson(res, 200, {
+          machine: name, minutes, metric: keys,
+          points: points.map((p) => {
+            const out = { t: p.t };
+            for (const k of keys) out[k] = p[k] ?? null;
+            return out;
+          }),
+        });
+      }
+      return sendJson(res, 200, { machine: name, minutes, points });
+    }
+
+    // POST /api/machines/:name/refresh —— 立刻拉一次该 worker
+    if (sub === 'refresh' && req.method === 'POST') {
+      const data = await monitor.pollOne(machine);
+      return sendJson(res, 200, data);
+    }
   }
 
-  if (route === '/api/monitor/workers' && req.method === 'GET') {
-    // worker 清单
+  // GET /api/workers —— worker 清单
+  if (route === '/api/workers' && req.method === 'GET') {
     return sendJson(res, 200, { workers: monitor.machines });
   }
 
-  if (route === '/api/monitor/refresh' && req.method === 'POST') {
-    // 立刻拉一次，不等轮询
-    await monitor.pollAll();
-    return sendJson(res, 200, monitor.snapshot());
+  // GET /api/health —— 服务自身健康
+  if (route === '/api/health' && req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      uptime_s: Math.round(process.uptime()),
+      workers: monitor.machines.length,
+      online: monitor.machines.filter((m) => monitor.online.get(m.name) !== false).length,
+      at: Date.now(),
+    });
   }
 
   if (route === '/api/zombie') {

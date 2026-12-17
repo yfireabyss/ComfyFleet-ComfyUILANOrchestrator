@@ -217,6 +217,56 @@ export class MonitorStore {
     return [];
   }
 
+  /**
+   * 一台机器的摘要 —— 列表接口用，比完整快照小得多。
+   * 只要概览信息的话别拉完整快照。
+   */
+  summary(machine) {
+    const data = this.latest.get(machine.name) || {};
+    const host = data.host || {};
+    const gpus = data.gpus || [];
+    const comfy = data.comfy || [];
+    let running = 0;
+    let queued = 0;
+    for (const c of comfy) {
+      running += c.queue_running?.length || 0;
+      queued += c.queue_pending?.length || 0;
+    }
+    return {
+      name: machine.name,
+      label: machine.label || machine.name,
+      online: this.online.get(machine.name) !== false,
+      at: data.at || null,
+      latency_ms: data.latencyMs ?? null,
+      error: data.error || null,
+      hostname: host.hostname || null,
+      os: host.os || null,
+      cpu_percent: host.cpu?.total ?? null,
+      cpu_cores: host.cpu?.cores || [],
+      memory_percent: host.memory?.percent ?? null,
+      memory_used_gb: host.memory?.used_gb ?? null,
+      memory_total_gb: host.memory?.total_gb ?? null,
+      temperature_c: host.temps?.max_c ?? null,
+      gpus: gpus.map((g) => ({
+        index: g.index, name: g.name, temp_c: g.temp_c,
+        util_pct: g.util_pct, mem_pct: g.mem_pct,
+        mem_used_mb: g.mem_used_mb, mem_total_mb: g.mem_total_mb,
+        power_w: g.power_w, power_limit_w: g.power_limit_w,
+        clock_sm_mhz: g.clock_sm_mhz, fan_pct: g.fan_pct,
+      })),
+      comfy: comfy.map((c) => ({
+        name: c.name, online: c.online,
+        running: c.queue_running?.length || 0,
+        pending: c.queue_pending?.length || 0,
+        phase: c.current?.phase || null,
+        eta_s: c.eta?.eta_s ?? null,
+      })),
+      speech: data.speech ? { status: data.speech.status, tts: data.speech.tts } : null,
+      running_tasks: running,
+      queued_tasks: queued,
+    };
+  }
+
   /** 全部机器的最新快照。 */
   snapshot() {
     return {
