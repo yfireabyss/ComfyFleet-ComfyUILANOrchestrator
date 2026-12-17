@@ -65,11 +65,14 @@ function loadUi() {
 const CHART_METRICS = [
   { key: 'cpu', label: 'CPU 总占用', unit: '%', max: 100, color: '#007aff' },
   { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#af52de' },
-  { key: 'boardTemp', label: '主机温度', unit: '°C', max: null, color: '#ff9500' },
+  // 颜色要能一眼分开：GPU0 红、GPU1 黄，主板温度用灰（它本来就不关键）
+  { key: 'cpuTemp', label: 'CPU 温度', unit: '°C', max: null, color: '#8e8e93' },
   { key: 'g0Util', label: 'GPU0 利用率', unit: '%', max: 100, color: '#34c759' },
   { key: 'g0Temp', label: 'GPU0 温度', unit: '°C', max: null, color: '#ff3b30' },
+  { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ff9f0a' },
   { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#30b0c7' },
-  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ff2d55' },
+  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ffd60a' },
+  { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#64d2ff' },
 ];
 
 // ─────────────────────────────────────────────── 工具
@@ -147,7 +150,7 @@ function moveThumb(group) {
  * silentInit 为 true 时，初始化只摆好选中样式，不触发 onPick ——
  * 否则初始化会强制选中第一项，把「刷新后要停在原页签」的设置冲掉。
  */
-function bindSegmented(group, onPick, attribute, { silentInit = false } = {}) {
+function bindSegmented(group, onPick, attribute, { silentInit = false, initialTab = null } = {}) {
   if (!group) return;
   const items = Array.from(group.querySelectorAll('.seg-item'));
   const thumb = group.querySelector('.seg-thumb');
@@ -162,8 +165,19 @@ function bindSegmented(group, onPick, attribute, { silentInit = false } = {}) {
     if (!silent) onPick(item.getAttribute(attribute));
   };
   items.forEach((item) => item.addEventListener('click', () => select(item)));
-  const first = items.find((i) => i.getAttribute('aria-selected') === 'true') || items[0];
-  if (first) requestAnimationFrame(() => select(first, silentInit));
+
+  // 初始选中哪个页签？
+  // 优先用 initialTab（刷新后要停在上次的页签），
+  // 退化到 HTML 里标了 aria-selected 的那项，再退化到第一项。
+  //
+  // 这里**不能**用 requestAnimationFrame 延迟 —— 那会让初始化跑在
+  // 恢复逻辑之后，把高亮又改回第一项。表现就是「刷新后停在第 2 页
+  // 但标签高亮跑到第 1 页」。
+  let target = null;
+  if (initialTab) target = items.find((i) => i.getAttribute(attribute) === initialTab);
+  if (!target) target = items.find((i) => i.getAttribute('aria-selected') === 'true');
+  if (!target) target = items[0];
+  if (target) select(target, silentInit);
 }
 
 /** 选中指定的页签（不经过 onPick，调用方自己处理）。 */
@@ -258,13 +272,21 @@ function metricRow(label, value, extra = '') {
     <span class="font-mono">${esc(value)}</span></div>${extra}`;
 }
 
+// 每张显卡一个固定配色，方便一眼分清是哪张卡
+const GPU_COLORS = ['#007aff', '#ff9500', '#af52de', '#34c759', '#ff2d55', '#30b0c7'];
+
 function gpuBlock(gpu, index) {
   const temp = gpu.temp_c;
   const tempTone = temp > 85 ? 'text-ios-red' : temp > 75 ? 'text-ios-orange' : '';
   const power = gpu.power_limit_w ? `${gpu.power_w} / ${gpu.power_limit_w} W` : `${gpu.power_w} W`;
+  // 每张卡一个颜色，标题和进度条都用它，一眼能认出是哪张卡
+  const color = GPU_COLORS[index % GPU_COLORS.length];
   return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
     <div class="flex items-baseline justify-between gap-2">
-      <span class="truncate text-[12px] font-medium">GPU${index} · ${esc(gpu.name)}</span>
+      <span class="flex min-w-0 items-baseline gap-1.5 text-[12px] font-medium">
+        <span class="inline-block h-3 w-1 shrink-0 rounded-full" style="background:${color}"></span>
+        <span class="truncate" style="color:${color}">GPU${index} · ${esc(gpu.name)}</span>
+      </span>
       <span class="font-mono text-[13px] font-semibold ${tempTone}">${temp}°C</span>
     </div>
     <div class="mt-1.5 space-y-1.5">
@@ -315,12 +337,15 @@ function hostCard(machine) {
   const cpu = host.cpu || {};
   const mem = host.memory || {};
   const temps = host.temps || {};
-  const boardTemps = Object.entries(temps.board || {});
   const cpuTemps = Object.entries(temps.cpu || {});
+  const boardTemps = Object.entries(temps.board || {});
 
-  const tempEntries = boardTemps.length
-    ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')
-    : '无温度数据';
+  // CPU 核心温度优先（装了 LibreHardwareMonitor 才有），没有才显示主板
+  const tempEntries = cpuTemps.length
+    ? cpuTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')
+    : boardTemps.length
+      ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C`).join(' · ')
+      : '无温度数据';
 
   const online = machine.online !== false;
 
@@ -396,7 +421,74 @@ function renderHosts() {
 
 // ─────────────────────────────────────────────── 任务页
 
-/** ETA 的分段明细。 */
+// ─────────────────────────────────────────────── ETA 倒计时
+//
+// 服务端给的是「当前这一刻的剩余时间」快照，每 3 秒轮询一次。
+// 如果只是把快照显示出来，数字会三秒一卡，看着像不动。
+// 所以本地每秒自己往下走，两次轮询之间线性递减 —— 到点前一直是活的。
+const etaClock = new Map();
+
+/**
+ * 用服务端的值锚定某个任务的倒计时。
+ *
+ * 优先用 eta_end（预计结束时刻）：
+ * 剩余时间 = 结束时刻 - 现在，自己会往下走。
+ * 每次轮询只是**校准**这个结束时刻，不是把它重置成「还剩 N 秒」——
+ * 否则每次轮询都把倒计时按回去，数字永远不动。
+ */
+function anchorEta(key, eta) {
+  if (!eta || (eta.eta_end === null && eta.eta_end === undefined
+               && (eta.eta_s === null || eta.eta_s === undefined))) {
+    etaClock.delete(key);
+    return null;
+  }
+  if (eta.eta_end !== null && eta.eta_end !== undefined) {
+    etaClock.set(key, { end: Number(eta.eta_end), at: Date.now() });
+  } else {
+    etaClock.set(key, { value: Number(eta.eta_s), at: Date.now() });
+  }
+  return etaClock.get(key);
+}
+
+/** 当前的剩余秒数（本地实时递减的结果）。 */
+function etaLeft(key) {
+  const c = etaClock.get(key);
+  if (!c) return null;
+  if (c.end !== undefined) return Math.max(0, (c.end - Date.now()) / 1000);
+  return Math.max(0, c.value - (Date.now() - c.at) / 1000);
+}
+
+/** 每秒刷新页面上所有倒计时的文字。 */
+function tickCountdowns() {
+  const now = Date.now();
+  document.querySelectorAll('[data-eta-key]').forEach((el) => {
+    const key = el.dataset.etaKey;
+    const c = etaClock.get(key);
+    if (!c) return;
+    const left = c.end !== undefined
+      ? Math.max(0, (c.end - now) / 1000)
+      : Math.max(0, c.value - (now - c.at) / 1000);
+    el.textContent = left <= 0.5 ? '即将完成' : fmtDuration(Math.round(left));
+  });
+}
+
+setInterval(tickCountdowns, 1000);
+
+/** 可信度小标签：只用一个色点 + 文字，不再铺开一堆明细。 */
+function confidenceTag(confidence) {
+  if (!confidence || confidence === 'none') {
+    return '<span class="text-[11px] font-normal text-ios-gray">待估</span>';
+  }
+  const map = {
+    high: { text: '较准', cls: 'text-emerald-600 dark:text-emerald-400' },
+    medium: { text: '参考', cls: 'text-amber-600 dark:text-amber-400' },
+    low: { text: '粗估', cls: 'text-ios-gray' },
+  };
+  const item = map[confidence] || map.low;
+  return `<span class="text-[11px] font-normal ${item.cls}">${item.text}</span>`;
+}
+
+/** ETA 的分段明细（接口里保留，看板默认不铺开）。 */
 function etaBreakdown(eta) {
   const parts = eta?.breakdown || [];
   if (!parts.length) return '';
@@ -435,23 +527,30 @@ function renderTasks() {
   live.innerHTML = items.length ? items.map(({ machine, comfy, cur }) => {
     const eta = comfy.eta || {};
     const pct = cur?.percent;
-    const etaText = eta.eta_s !== null && eta.eta_s !== undefined
-      ? fmtDuration(eta.eta_s) : '估算中';
+    const qRun = (comfy.queue_running || []).length;
+    const qPend = (comfy.queue_pending || []).length;
+    // 每个实例一个倒计时键，用机器名 + 实例名区分
+    const etaKey = `${machine.name}:${comfy.name}`;
+    anchorEta(etaKey, eta);
+    const etaNow = etaLeft(etaKey);
+    const etaText = etaNow === null ? '估算中' : (etaNow <= 0.5 ? '即将完成' : fmtDuration(Math.round(etaNow)));
     return `<div class="task-row">
       <div class="task-top">
         <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
         <span class="task-meta">${esc(comfy.name)}</span>
         <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
         ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
+        <!-- 队列数要在任务卡片上直接看到，否则只能跑去别处查 -->
+        <span class="task-meta">运行 ${qRun} · 排队 ${qPend}</span>
       </div>
       ${pct !== null && pct !== undefined ? `<div class="task-bar"><div style="width:${pct}%"></div></div>
         <div class="text-[11px] text-ios-gray">${cur.step}/${cur.steps} 步 · ${pct}%</div>` : ''}
       <div class="flex items-baseline justify-between gap-2 text-[12px]">
         <span class="text-ios-gray">预计还要</span>
-        <span class="font-mono font-semibold">${esc(etaText)}
-          <span class="text-[11px] font-normal text-ios-gray">${esc(eta.basis || '')}</span></span>
+        <span class="font-mono font-semibold">
+          <span data-eta-key="${esc(etaKey)}">${esc(etaText)}</span>
+          ${confidenceTag(eta.confidence)}</span>
       </div>
-      ${etaBreakdown(eta)}
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
 
@@ -499,6 +598,20 @@ function renderPhaseStats() {
         ${item.avg_step_s ? `<span>每步 ${item.avg_step_s} 秒</span>` : ''}
       </div>
     </div>`).join('');
+}
+
+/** 一个任务的工作流摘要。 */
+function workflowMetaView(record) {
+  const meta = record.workflow_meta || {};
+  const bits = [];
+  if (meta.models?.length) bits.push(`模型 ${meta.models.join('、')}`);
+  if (meta.samplers?.length) bits.push(`采样器 ${meta.samplers.join('/')}`);
+  if (meta.size?.length) bits.push(`尺寸 ${meta.size.join('、')}`);
+  if (meta.steps?.length) bits.push(`步数 ${meta.steps.join('、')}`);
+  const nodeCount = Object.keys(record.graph || {}).length;
+  if (nodeCount) bits.push(`${nodeCount} 个节点`);
+  if (!bits.length) return '';
+  return `<div class="text-[11px] text-ios-gray">${esc(bits.join(' · '))}</div>`;
 }
 
 /** 一个任务的节点时间线。 */
@@ -551,6 +664,7 @@ function renderArchive() {
         ${samples ? `<span>${samples} 帧主机采样</span>` : ''}
       </div>
       ${phases ? `<div class="mt-1 text-[11px] text-ios-gray">${phases}</div>` : ''}
+      ${workflowMetaView(r)}
       ${stepView(r)}
       <button class="btn-tiny mt-1.5" data-archive-toggle="${esc(id)}">${isOpen ? '收起时间线' : '展开时间线'}</button>
       ${isOpen ? timelineView(r) : ''}
@@ -591,19 +705,45 @@ async function loadArchive() {
  * 自己画而不是引图表库：项目要求零运行时依赖，而且这里只需要最朴素的折线，
  * 自己画还能控制手机上的字号与触摸精度。
  */
-function drawChart(points, metrics, height = 140) {
-  if (!points.length) return '<p class="py-8 text-center text-[12px] text-ios-gray">这段时间还没有采样数据。</p>';
-
+/**
+ * 画折线图。
+ *
+ * 坐标轴按**请求的时间范围**铺（通常是「近 1 小时」），
+ * 数据不足的部分留白 —— 不能把轴缩到数据实际范围，
+ * 否则只有 10 分钟数据时，两端时间标签会挤成同一个时刻，
+ * 看着像「历史曲线」其实只是一个小点。
+ */
+function drawChart(points, metrics, height = 140, range = null) {
   const W = 600;
   const H = height;
   const PAD = { l: 34, r: 8, t: 10, b: 20 };
   const innerW = W - PAD.l - PAD.r;
   const innerH = H - PAD.t - PAD.b;
 
-  const times = points.map((p) => p.t);
-  const tMin = Math.min(...times);
-  const tMax = Math.max(...times);
+  // 时间轴范围：优先用请求的范围，其次才用数据范围
+  let tMin;
+  let tMax;
+  if (range && range.from && range.to && range.to > range.from) {
+    tMin = range.from;
+    tMax = range.to;
+  } else if (points.length) {
+    const times = points.map((p) => p.t);
+    tMin = Math.min(...times);
+    tMax = Math.max(...times);
+  } else {
+    const now = Date.now();
+    tMin = now - 3600000;
+    tMax = now;
+  }
   const span = Math.max(1, tMax - tMin);
+
+  if (!points.length) {
+    // 没有数据也画出空坐标系，让人知道「这段时间确实没数据」而不是没画
+    return `<svg viewBox="0 0 ${W} ${H}" class="w-full" style="height:${height}px" preserveAspectRatio="none">
+      <text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity="0.45">这段时间还没有采样数据</text>
+      ${timeAxisLabels(tMin, tMax, W, H, PAD, innerW, span)}
+    </svg>`;
+  }
 
   // 有固定量程的指标共用一个纵轴，这样 CPU 和温度不会互相压缩
   const fixedMax = metrics.find((m) => m.max);
@@ -649,19 +789,31 @@ function drawChart(points, metrics, height = 140) {
     return `<path d="${d}" fill="none" stroke="${m.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />${dot}`;
   }).join('');
 
-  const timeLabels = [
-    { t: tMin, anchor: 'start' },
-    { t: tMax, anchor: 'end' },
-  ].map((l) => {
-    const d = new Date(l.t);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `<text x="${x(l.t).toFixed(1)}" y="${H - 5}" text-anchor="${l.anchor}" font-size="9" fill="currentColor" fill-opacity="0.5">${hh}:${mm}</text>`;
-  }).join('');
+  const timeLabels = timeAxisLabels(tMin, tMax, W, H, PAD, innerW, span);
 
   return `<svg viewBox="0 0 ${W} ${H}" class="w-full" style="height:${height}px" preserveAspectRatio="none">
     ${grid.join('')}${lines}${timeLabels}
   </svg>`;
+}
+
+/** 时间轴刻度：按范围均匀标 3 个点，中间那个标 HH:MM，两端标日期。 */
+function timeAxisLabels(tMin, tMax, W, H, PAD, innerW, span) {
+  const x = (t) => PAD.l + ((t - tMin) / span) * innerW;
+  const fmt = (t, withDate) => {
+    const d = new Date(t);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    if (!withDate) return `${hh}:${mm}`;
+    return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+  };
+  const marks = [
+    { t: tMin, anchor: 'start', label: fmt(tMin, true) },
+    { t: tMin + span / 2, anchor: 'middle', label: fmt(tMin + span / 2, false) },
+    { t: tMax, anchor: 'end', label: fmt(tMax, false) },
+  ];
+  return marks.map((l) =>
+    `<text x="${x(l.t).toFixed(1)}" y="${H - 5}" text-anchor="${l.anchor}" font-size="9" fill="currentColor" fill-opacity="0.5">${l.label}</text>`,
+  ).join('');
 }
 
 async function loadSeries() {
@@ -685,17 +837,18 @@ async function loadSeries() {
   if (!area) return;
   const legend = $('#chart-legend');
   const groups = [
-    { title: '主机', metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'boardTemp'].includes(m.key)) },
+    { title: '主机', metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)) },
     { title: '显卡', metrics: CHART_METRICS.filter((m) => m.key.startsWith('g0') || m.key.startsWith('g1')) },
   ];
 
   try {
     const data = await api(`api/machines/${encodeURIComponent(state.chartMachine)}/history?minutes=${state.chartRange}`);
     const points = data.points || [];
+    const range = { from: data.from, to: data.to };
     area.innerHTML = groups.map((g) => `
       <div>
         <div class="mb-1 text-[12px] font-semibold">${esc(g.title)}</div>
-        <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2">${drawChart(points, g.metrics)}</div>
+        <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2">${drawChart(points, g.metrics, 140, range)}</div>
       </div>`).join('');
 
     if (legend) {
@@ -795,19 +948,23 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  if (ui.tab && ['monitor', 'tasks', 'charts', 'workflow'].includes(ui.tab)) state.tab = ui.tab;
+  const VALID_TABS = ['monitor', 'tasks', 'charts', 'archive', 'workflow'];
+  if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
   if (typeof ui.auto === 'boolean') state.auto = ui.auto;
 
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
-  // 静默初始化：不触发 onPick，否则会把保存的页签冲回第一个
-  $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab', { silentInit: true });
+  // 初始化时直接选中上次停留的页签，**不用 rAF 延迟**，
+  // 否则高亮会被延迟的初始化改回第一项。
+  $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab', {
+    silentInit: true,
+    initialTab: state.tab,
+  });
   window.addEventListener('resize', () => $$('.segmented').forEach(moveThumb));
 
-  // 恢复上次停留的页签
+  // 恢复上次停留的页签对应的内容
   if (state.tab !== 'monitor') {
-    pickTabSilently(state.tab);
     $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== state.tab));
     if (state.tab === 'charts') loadSeries();
     if (state.tab === 'archive') loadArchive();

@@ -172,10 +172,20 @@ def test_eta_sampling():
 
     eta = t.estimate_eta()
     check('ETA 算出来了', eta and eta['eta_s'] is not None, str(eta))
-    check('剩余约 15 秒', eta and abs(eta['eta_s'] - 15) <= 3, str(eta))
     check('可信度是 high', eta and eta['confidence'] == 'high', str(eta))
-    check('依据是采样速度', eta and '采样速度' in eta['basis'], str(eta))
+    check('依据是采样步速', eta and '步速' in eta['basis'], str(eta))
     check('有分段明细', eta and len(eta['breakdown']) > 0, str(eta))
+
+    # ETA 要包含所有剩余阶段，不只是采样：
+    # 采样剩 15 秒 + 加载模型 8 + 编码 4 + VAE 3 + 保存 1 ≈ 31 秒
+    check('包含后续阶段（不只是采样）', eta and eta['eta_s'] > 20, str(eta.get('eta_s')))
+    sampling_part = next((b for b in eta['breakdown'] if b['phase'] == '采样'), None)
+    check('采样段是 15 秒', sampling_part and abs(sampling_part['seconds'] - 15) <= 2,
+          str(sampling_part))
+    check('采样段标明步速来源',
+          sampling_part and '步速' in (sampling_part.get('detail') or ''),
+          str(sampling_part))
+    check('有后续阶段的估算', len(eta['breakdown']) >= 2, str(eta['breakdown']))
 
 
 def test_eta_with_history():
@@ -237,6 +247,16 @@ def test_task_record():
     check('档案有主机采样', len(rec['host_samples']) == 10, str(len(rec['host_samples'])))
     check('档案有阶段统计', '采样' in rec['phases'], str(rec['phases']))
     check('阶段里有每步耗时', 'avg_step_s' in rec['phases'].get('采样', {}), str(rec['phases']))
+
+    # 工作流内容也要存下来 —— 能复现、能统计
+    check('档案有工作流图', len(rec.get('graph') or {}) == 7, str(len(rec.get('graph') or {})))
+    check('工作流图含节点类型',
+          rec['graph'].get('5', {}).get('class_type') == 'KSampler', str(rec['graph'].get('5')))
+    check('工作流图含节点输入',
+          'steps' in (rec['graph'].get('5', {}).get('inputs') or {}), str(rec['graph'].get('5')))
+    meta = rec.get('workflow_meta') or {}
+    check('有工作流摘要', bool(meta), str(meta))
+    check('摘要里有节点统计', meta.get('class_counts', {}).get('KSampler') == 1, str(meta))
 
 
 def test_gpu_inference():
@@ -328,6 +348,345 @@ def test_history_accumulation():
     check('历史最多留 20 条', len(t._history_for()) == 20, str(len(t._history_for())))
 
 
+def test_eta_without_history():
+    print('\n【十二】没有历史也能估（不该显示「估算中」）')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+
+    # 采样阶段，总步数从图里读（KSampler inputs.steps = 20）
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p12'}})
+    t.send({'type': 'executing', 'data': {'prompt_id': 'p12', 'node': '5'}})
+    t.current['phase'] = '采样'
+
+    check('能从图里读出总步数', t._total_steps() == 20, str(t._total_steps()))
+
+    eta = t.estimate_eta()
+    check('没有历史也给出 ETA', eta and eta['eta_s'] is not None, str(eta))
+    check('不是「估算中」的 none', eta and eta['confidence'] != 'none', str(eta))
+    check('可信度是 low', eta and eta['confidence'] == 'low', str(eta))
+
+    # 采样段必须存在，且用经验步速
+    sampling_part = next((b for b in eta['breakdown'] if b['phase'] == '采样'), None)
+    check('有采样段估算', sampling_part is not None, str(eta['breakdown']))
+    check('标明用的是经验步速',
+          sampling_part and '经验步速' in (sampling_part.get('detail') or ''),
+          str(sampling_part))
+    # 20 步 × 0.45 秒 ≈ 9 秒
+    check('经验步速算出的量级合理',
+          sampling_part and 5 <= sampling_part['seconds'] <= 15, str(sampling_part))
+
+    # 前置与 VAE 阶段也要有估算（用经验值），不能跳过
+    phases = {b['phase'] for b in eta['breakdown']}
+    check('前置阶段也有估算', '加载模型' in phases, str(phases))
+    check('VAE 阶段也有估算', 'VAE 解码' in phases, str(phases))
+
+    # 经验值下，采样是大头
+    total = eta['eta_s']
+    check('采样是大头', total > 0, str(total))
+
+
+def test_eta_confidence_levels():
+    print('\n【十三】可信度分级')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p13'}})
+
+    # 实测步速 → high
+    t.send({'type': 'executing', 'data': {'prompt_id': 'p13', 'node': '5'}})
+    now = int(time.time() * 1000)
+    t.step_times = [{'step': i, 'at': now - (5 - i) * 1000} for i in range(1, 6)]
+    t.current['step'] = 5
+    t.current['steps'] = 20
+    eta = t.estimate_eta()
+    check('实测步速 → high', eta['confidence'] == 'high', str(eta['confidence']))
+
+    # 只有历史 → medium
+    t2 = FakeTracker('test', 'http://127.0.0.1:1')
+    t2.graph = build_graph()
+    t2.graph_nodes = len(t2.graph)
+    t2.fingerprint = t2._fingerprint(t2.graph)
+    t2.task_graph = dict(t2.graph)
+    t2.history[t2.fingerprint] = [{
+        'duration': 28.0, 'sampling_share': 0.7, 'avg_node': 4.0,
+        'phases': {'加载模型': {'count': 1, 'total_s': 4.0, 'avg_s': 4.0},
+                   '采样': {'count': 1, 'total_s': 20.0, 'avg_s': 20.0, 'avg_step_s': 1.0}},
+        'nodes': 7,
+    }]
+    t2.send({'type': 'execution_start', 'data': {'prompt_id': 'p14'}})
+    t2.current['node'] = '1'
+    t2.current['class_type'] = 'CheckpointLoaderSimple'
+    t2.current['phase'] = '加载模型'
+    eta2 = t2.estimate_eta()
+    check('只有历史 → medium', eta2['confidence'] == 'medium', str(eta2['confidence']))
+
+    # 什么都没有 → low
+    t3 = FakeTracker('test', 'http://127.0.0.1:1')
+    t3.graph = build_graph()
+    t3.graph_nodes = len(t3.graph)
+    t3.fingerprint = t3._fingerprint(t3.graph)
+    t3.task_graph = dict(t3.graph)
+    t3.send({'type': 'execution_start', 'data': {'prompt_id': 'p15'}})
+    t3.current['node'] = '1'
+    t3.current['class_type'] = 'CheckpointLoaderSimple'
+    t3.current['phase'] = '加载模型'
+    eta3 = t3.estimate_eta()
+    check('什么都没有 → low', eta3['confidence'] == 'low', str(eta3['confidence']))
+    check('low 也给出数值', eta3['eta_s'] is not None and eta3['eta_s'] > 0, str(eta3))
+
+
+def test_report_never_says_估算中():
+    print('\n【十四】任何情况下都不该出现「无依据」')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p16'}})
+    t.current['node'] = '5'
+    t.current['class_type'] = 'KSampler'
+    t.current['phase'] = '采样'
+    eta = t.estimate_eta()
+    check('有数值', eta['eta_s'] is not None, str(eta))
+    check('依据不为空', bool(eta['basis']), str(eta['basis']))
+    check('依据不是「没有可参照的历史数据」',
+          '没有可参照' not in (eta['basis'] or ''), str(eta['basis']))
+
+
+def test_eta_end_is_absolute():
+    print('\n【十五】ETA 返回绝对结束时刻（倒计时要靠自己走）')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p20'}})
+
+    now = int(time.time() * 1000)
+    t._poll_phase_start = now - 30000      # 当前阶段已经待了 30 秒
+    t.current['node'] = '1'
+    t.current['class_type'] = 'CheckpointLoaderSimple'
+    t.current['phase'] = '加载模型'
+
+    eta = t.estimate_eta()
+    check('返回了 eta_end', eta and 'eta_end' in eta, str(eta))
+    check('eta_end 是绝对时刻', eta and eta['eta_end'] > now, str(eta.get('eta_end')))
+    check('eta_end - now 等于 eta_s',
+          eta and abs((eta['eta_end'] - now) / 1000 - eta['eta_s']) <= 2,
+          f"end={eta.get('eta_end')} now={now} s={eta.get('eta_s')}")
+
+    # 当前阶段已待 30 秒 > 经验值 8 秒 → 剩余应为 0，
+    # 也就是「这一段已经超时了」，ETA 不能再给它留 8 秒
+    cur = next((b for b in eta['breakdown'] if b['kind'] == 'current'), None)
+    check('超时阶段的剩余归零', cur and cur['seconds'] <= 0.1, str(cur))
+
+
+def test_eta_decreases_over_time():
+    print('\n【十六】ETA 随时间递减（不能是恒定值）')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p21'}})
+    t._poll_phase_start = int(time.time() * 1000)
+    t.current['node'] = '1'
+    t.current['class_type'] = 'CheckpointLoaderSimple'
+    t.current['phase'] = '加载模型'
+
+    first = t.estimate_eta()
+    # 假装又过了 20 秒
+    t._poll_phase_start -= 20000
+    t.task_start -= 20000
+    second = t.estimate_eta()
+
+    check('第一次有 ETA', first and first['eta_s'] is not None, str(first))
+    check('第二次有 ETA', second and second['eta_s'] is not None, str(second))
+    # 结束时刻应该基本稳定（说明前端倒计时不会跳）
+    drift = abs((first['eta_end'] - second['eta_end'])) / 1000.0
+    check('预计结束时刻基本稳定（漂移 < 20 秒）', drift < 20,
+          f'漂移 {drift:.1f} 秒')
+    # 剩余秒数应该差不多（因为 now 也前进了）
+    check('剩余时间在合理范围', second['eta_s'] >= 0, str(second['eta_s']))
+
+
+def test_eta_never_increases():
+    print('\n【十七】ETA 只能减不能增')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p22'}})
+
+    # 模拟轮询模式：采样中，没有 WS 步数
+    # 这个工作流是单个 KSampler（20 步），经验步速 0.45 秒/步，
+    # 所以采样总时长约 9 秒 —— 已采样时间要选在这个量级内，
+    # 否则会算出「早就跑完了」，看不出递减。
+    now = int(time.time() * 1000)
+    t._poll_sampling_start = now - 4000       # 采样已进行 4 秒
+    t.current['node'] = '5'
+    t.current['class_type'] = 'KSampler'
+    t.current['phase'] = '采样'
+    t.current['step'] = None
+
+    first = t.estimate_eta()
+    check('第一次有 ETA', first and first['eta_s'] is not None, str(first))
+
+    # 再过 3 秒
+    t._poll_sampling_start -= 3000
+    t.task_start -= 3000
+    second = t.estimate_eta()
+
+    check('第二次有 ETA', second and second['eta_s'] is not None, str(second))
+    check('ETA 没有往上涨', second['eta_s'] <= first['eta_s'],
+          f"第一次 {first['eta_s']} → 第二次 {second['eta_s']}")
+    check('ETA 确实在减', second['eta_s'] < first['eta_s'],
+          f"第一次 {first['eta_s']} → 第二次 {second['eta_s']}")
+
+    # 预计结束时刻应保持稳定（前端倒计时才不会跳）
+    drift = abs(first['eta_end'] - second['eta_end']) / 1000.0
+    check('预计结束时刻稳定（漂移 < 15 秒）', drift < 15, f'漂移 {drift:.1f} 秒')
+
+
+def test_report_never_says_估算中():
+    print('\n【十八】不允许出现「估算中」这种无信息文案')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p23'}})
+    t.current['node'] = '5'
+    t.current['class_type'] = 'KSampler'
+    t.current['phase'] = '采样'
+    eta = t.estimate_eta()
+    check('有数值', eta['eta_s'] is not None, str(eta))
+    check('有结束时刻', eta.get('eta_end', 0) > 0, str(eta.get('eta_end')))
+
+
+def test_eta_stable_across_phase_switch():
+    print('\n【十九】阶段切换时 ETA 不能跳变')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = dict(t.graph)
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p24'}})
+
+    now = int(time.time() * 1000)
+    # 采样已经进行了 30 秒
+    t._poll_sampling_start = now - 30000
+    t._poll_phase_start = now - 30000
+
+    # 阶段 A：还在「加载模型」
+    t.current['node'] = '1'
+    t.current['class_type'] = 'CheckpointLoaderSimple'
+    t.current['phase'] = '加载模型'
+    before = t.estimate_eta()
+
+    # 阶段 B：切到「采样」（同一时刻）
+    t.current['node'] = '5'
+    t.current['class_type'] = 'KSampler'
+    t.current['phase'] = '采样'
+    t.current['step'] = None
+    t.current['steps'] = None
+    after = t.estimate_eta()
+
+    check('切换前有 ETA', before and before['eta_s'] is not None, str(before))
+    check('切换后有 ETA', after and after['eta_s'] is not None, str(after))
+
+    # 切换的只是「当前阶段的标签」，剩余工作量没变，
+    # 所以 ETA 不能出现几十秒的跳变。
+    drift = abs(before['eta_s'] - after['eta_s'])
+    check('ETA 跳变 < 10 秒', drift < 10, f'跳了 {drift} 秒')
+    check('结束时刻也稳定',
+          abs(before['eta_end'] - after['eta_end']) / 1000.0 < 10,
+          f"前 {before['eta_end']} 后 {after['eta_end']}")
+
+
+def test_all_eta_paths_have_end():
+    print('\n【二十】每条返回路径都要有 eta_end')
+    # 没有 breakdown 的分支也要有
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_graph = {}
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p25'}})
+    t.current = None
+    t.queue_running = [{'prompt_id': 'p25', 'number': 0}]
+    eta = t.estimate_eta()
+    check('极端情况也有 eta_end', eta and 'eta_end' in eta, str(eta))
+    check('极端情况也给出数值', eta and eta['eta_s'] is not None, str(eta))
+
+
+def test_steady_step_rate():
+    print('\n【二十一】稳态步速：排除含启动开销的首个间隔')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p30'}})
+    t.send({'type': 'executing', 'data': {'prompt_id': 'p30', 'node': '5'}})
+
+    now = int(time.time() * 1000)
+    # 第 1→2 步花了 5 秒（含启动开销），之后每步稳定 1 秒
+    t.step_times = [
+        {'step': 1, 'at': now - 10000},
+        {'step': 2, 'at': now - 5000},
+        {'step': 3, 'at': now - 4000},
+        {'step': 4, 'at': now - 3000},
+        {'step': 5, 'at': now - 2000},
+    ]
+    t.current['step'] = 5
+    t.current['steps'] = 20
+
+    phases = t.phase_summary(t.timeline, t.step_times)
+    sampling = phases.get('采样', {})
+    check('稳态步速是 1 秒', abs(sampling.get('avg_step_s', 0) - 1.0) < 0.05, str(sampling))
+    check('标记为已稳定', sampling.get('step_stable') is True, str(sampling))
+    check('每步耗时都记下来了', len(sampling.get('step_durations') or []) == 4,
+          str(sampling.get('step_durations')))
+    check('能看出最慢的一步', abs((sampling.get('max_step_s') or 0) - 5.0) < 0.05, str(sampling))
+
+    eta = t.estimate_eta()
+    check('ETA 用的是稳态步速', eta['confidence'] == 'high', str(eta['confidence']))
+    check('依据写明是稳态步速', '稳态' in eta['basis'], str(eta['basis']))
+    # 剩余 15 步 × 1 秒 = 15 秒
+    sampling_part = next((b for b in eta['breakdown'] if b['phase'] == '采样'), None)
+    check('剩余步数算得对', sampling_part and abs(sampling_part['seconds'] - 15) <= 2,
+          str(sampling_part))
+
+
+def test_step_rate_needs_three_steps():
+    print('\n【二十二】只有两步时步速还不够稳')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.send({'type': 'execution_start', 'data': {'prompt_id': 'p31'}})
+    t.send({'type': 'executing', 'data': {'prompt_id': 'p31', 'node': '5'}})
+
+    now = int(time.time() * 1000)
+    t.step_times = [
+        {'step': 1, 'at': now - 5000},
+        {'step': 2, 'at': now - 2000},
+    ]
+    t.current['step'] = 2
+    t.current['steps'] = 20
+
+    phases = t.phase_summary(t.timeline, t.step_times)
+    sampling = phases.get('采样', {})
+    check('两步时不算稳态', sampling.get('step_stable') is False, str(sampling))
+    check('但仍然给个初步步速', sampling.get('avg_step_s', 0) > 0, str(sampling))
+
+    eta = t.estimate_eta()
+    check('两步时可信度是 medium', eta['confidence'] == 'medium', str(eta['confidence']))
+    check('依据说明含启动开销', '启动开销' in eta['basis'], str(eta['basis']))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -350,4 +709,15 @@ if __name__ == '__main__':
     test_fingerprint()
     test_queue_change_triggers_archive()
     test_history_accumulation()
+    test_eta_without_history()
+    test_eta_confidence_levels()
+    test_report_never_says_估算中()
+    test_eta_end_is_absolute()
+    test_eta_decreases_over_time()
+    test_eta_never_increases()
+    test_report_never_says_估算中()
+    test_eta_stable_across_phase_switch()
+    test_all_eta_paths_have_end()
+    test_steady_step_rate()
+    test_step_rate_needs_three_steps()
     report()

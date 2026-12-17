@@ -233,6 +233,9 @@ def collect_host():
         "temps": {
             "board": board,
             "cpu": cpu_temp,
+            # CPU 核心温度（要装了 LibreHardwareMonitor 才有）
+            "cpu_max_c": round(max(cpu_temp.values()), 1) if cpu_temp else None,
+            # 全部温度里的最大值
             "max_c": round(max(temps.values()), 1) if temps else None,
         },
         "processes": len(psutil.pids()) if psutil else 0,

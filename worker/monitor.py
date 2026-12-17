@@ -269,7 +269,10 @@ def _refresh_loop():
         started = time.time()
         try:
             HOST_CACHE["value"] = collectors.collect_host()
-            HOST_CACHE["at"] = time.time()
+            # 统一用毫秒时间戳 —— 之前这里存的是秒，
+            # 导致 tracker 的采样间隔判断（毫秒）永远成立，
+            # 主机采样一帧都没记上，落盘历史也全被时间过滤掉。
+            HOST_CACHE["at"] = int(time.time() * 1000)
         except Exception as exc:
             print(f"[worker] 主机采集失败: {exc}", flush=True)
         try:
@@ -390,6 +393,50 @@ def hostlog():
     """主机状态日志（每小时一个文件，保留 7 天）。"""
     hours = min(168, max(1, int(os.environ.get("CF_HOSTLOG_HOURS", "24"))))
     return {"hours": hours, "samples": read_host_samples(hours=hours)}
+
+
+@app.get("/history")
+def history():
+    """落盘的主机历史，转成曲线用的格式。
+
+    服务端的内存时序在重启后会清空，但 worker 这边按小时落了盘，
+    保留 7 天。这个接口把落盘数据转成和曲线一样的字段，
+    让服务端重启也不丢历史。
+    """
+    minutes = min(10080, max(1, int(os.environ.get("CF_HISTORY_MINUTES", "60"))))
+    since = time.time() * 1000 - minutes * 60 * 1000
+    samples = read_host_samples(hours=max(1, minutes // 60 + 1))
+    points = []
+    for sample in samples:
+        at = sample.get("at")
+        if at is None:
+            continue
+        # 兼容秒与毫秒两种时间戳（历史文件里两种都可能有）
+        if at < 1e11:
+            at = at * 1000
+        if at < since:
+            continue
+        host = sample.get("host") or {}
+        cpu = host.get("cpu") or {}
+        mem = host.get("memory") or {}
+        temps = host.get("temps") or {}
+        point = {
+            "t": int(at),
+            "cpu": cpu.get("total"),
+            "mem": mem.get("percent"),
+            # CPU 温度优先（装了 LibreHardwareMonitor 才有），
+            # 没有就退回主板温度
+            "cpuTemp": temps.get("cpu_max_c") or temps.get("max_c"),
+            "boardTemp": temps.get("max_c"),
+        }
+        for i, gpu in enumerate(sample.get("gpus") or []):
+            point[f"g{i}Util"] = gpu.get("util_pct")
+            point[f"g{i}Temp"] = gpu.get("temp_c")
+            point[f"g{i}Mem"] = gpu.get("mem_pct")
+            point[f"g{i}Power"] = gpu.get("power_w")
+        points.append(point)
+    points.sort(key=lambda p: p["t"])
+    return {"at": int(time.time() * 1000), "minutes": minutes, "points": points}
 
 
 def main():

@@ -642,10 +642,16 @@ async function handleApi(req, res, url) {
     //   ?metric=cpu,mem        指定指标（不给则返回全部）
     if (sub === 'history' && req.method === 'GET') {
       const points = monitor.series(name, minutes);
+      // 带上请求的时间范围 —— 前端要按这个范围画坐标轴，
+      // 数据不足的部分留白，而不是把轴缩到数据实际范围。
+      const now = Date.now();
+      // 请求范围：从 minutes 分钟前到现在
+      const from = now - minutes * 60 * 1000;
+      const range = { from, to: now, minutes };
       if (metric) {
         const keys = metric.split(',').map((k) => k.trim()).filter(Boolean);
         return sendJson(res, 200, {
-          machine: name, minutes, metric: keys,
+          machine: name, minutes, metric: keys, ...range,
           points: points.map((p) => {
             const out = { t: p.t };
             for (const k of keys) out[k] = p[k] ?? null;
@@ -653,7 +659,7 @@ async function handleApi(req, res, url) {
           }),
         });
       }
-      return sendJson(res, 200, { machine: name, minutes, points });
+      return sendJson(res, 200, { machine: name, minutes, ...range, points });
     }
 
     // POST /api/machines/:name/refresh —— 立刻拉一次该 worker
@@ -728,6 +734,36 @@ async function handleApi(req, res, url) {
       phases[phase] = row;
     }
     return sendJson(res, 200, { phases, task_count: total });
+  }
+
+  /**
+   * 把 worker 落盘的历史合并进曲线数据。
+   *
+   * 服务端的内存时序在重启后会清空（容器一重启就没了），
+   * 但 worker 那边按小时落了盘、保留 7 天。
+   * 合并后曲线能画出服务重启之前的数据。
+   */
+  async function mergeWorkerHistory(machine, minutes, livePoints) {
+    const machineInfo = monitor.machines.find((m) => m.name === machine);
+    if (!machineInfo) return livePoints;
+    let diskPoints = [];
+    try {
+      const url = `${machineInfo.url.replace(/\/$/, '')}/history?minutes=${minutes}`;
+      const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (resp.ok) {
+        const data = await resp.json();
+        diskPoints = data.points || [];
+      }
+    } catch {
+      // worker 不可达就用内存里的
+    }
+    if (!diskPoints.length) return livePoints;
+
+    // 按时间戳合并，同一时刻以内存数据为准
+    const map = new Map();
+    for (const p of diskPoints) map.set(p.t, p);
+    for (const p of livePoints) map.set(p.t, { ...(map.get(p.t) || {}), ...p });
+    return [...map.values()].sort((a, b) => a.t - b.t);
   }
 
   // GET /api/health —— 服务自身健康

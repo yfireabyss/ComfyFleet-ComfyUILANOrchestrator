@@ -254,8 +254,14 @@ export class MonitorStore {
         power_w: g.power_w, power_limit_w: g.power_limit_w,
         clock_sm_mhz: g.clock_sm_mhz, fan_pct: g.fan_pct,
       })),
+      // 字段名要和完整快照（/api/machines/:name）保持一致 ——
+      // 前端会把摘要与完整快照合并，如果两边字段名不同，
+      // 完整快照请求失败时会静默退化成读不到队列数（显示 0）。
       comfy: comfy.map((c) => ({
         name: c.name, online: c.online,
+        queue_running: c.queue_running || [],
+        queue_pending: c.queue_pending || [],
+        // 兼容旧字段
         running: c.queue_running?.length || 0,
         pending: c.queue_pending?.length || 0,
         phase: c.current?.phase || null,

@@ -56,6 +56,26 @@ PHASE_RULES = [
 ]
 
 # 采样阶段的补充信息：第几步 / 共几步
+# ── 经验先验 ──────────────────────────────────────────────────────────
+# 历史数据的价值主要在「归纳加载与 VAE 阶段的速度」——
+# 这两段加起来也就两分钟左右，误差不敏感。
+# 大头是采样阶段，而采样步速**可以实时测**（走到第 2 步就有），
+# 不该依赖历史。
+#
+# 所以下面这些先验值只在「连历史都没有」时兜底用一次，
+# 一旦有真实数据就自动换成实测值。
+DEFAULT_STEP_SECONDS = 0.45      # 图片模型每步经验耗时（1024×1024 SDXL 量级）
+DEFAULT_VIDEO_STEP_SECONDS = 3.0  # 视频模型每步经验耗时（768×1344 分段生成量级）
+DEFAULT_PHASE_SECONDS = {
+    "加载模型": 8.0,
+    "编码提示词": 2.0,
+    "VAE 解码": 3.0,
+    "保存输出": 1.0,
+}
+# 没有专门先验的阶段（控制项、参数处理等）按每个节点 1 秒粗算。
+# 宁可给个粗略的数，也不要漏算 —— 漏掉几十个节点会让 ETA 严重偏小。
+DEFAULT_OTHER_SECONDS = 1.0
+
 SAMPLER_CLASSES = ("KSampler", "SamplerCustom", "KSamplerAdvanced", "KSamplerSelect",
                    "SamplerCustomAdvanced")
 
@@ -134,6 +154,10 @@ class ComfyTracker:
         self._poll_phase_start = 0
         self._poll_sampling_start = 0
         self._tracked_prompt_id = ""   # 当前跟踪的是哪个 prompt
+        self._known_running = set()    # 上一轮看到在跑的 prompt_id 集合
+        self._history_full = {}        # prompt_id → ComfyUI 的完整任务记录
+        self._gpu_names = {}           # GPU 序号 → 型号名
+        self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
 
         self._thread = None
         self._ws = None
@@ -179,11 +203,35 @@ class ComfyTracker:
         self.queue_running = self._parse_queue(data.get("queue_running"))
         self.queue_pending = self._parse_queue(data.get("queue_pending"))
 
-        # 之前在跑、现在不在了 → 任务结束了。
+        # ── 判断任务结束，落档案 ──
         # WS 的 execution_success 只发给提交者，外部提交的任务收不到，
-        # 所以这里靠队列变化来判断结束，落档案。
-        if prev_running and not self.queue_running and self.task_start:
+        # 所以这里靠队列变化来判断结束。
+        #
+        # 判据是「**我们正在跟踪的那个 prompt_id 从运行列表里消失了**」。
+        # 不能用「任何 prompt 消失了就算结束」—— H3 这类分段生成会连续
+        # 提交好几个 prompt，前一个结束就归档重置的话，
+        # 采样进度会被清零，ETA 每次都跳回起点。
+        now_running = {str(q.get("prompt_id")) for q in (self.queue_running or [])
+                       if isinstance(q, dict) and q.get("prompt_id")}
+        tracked_gone = (self._tracked_prompt_id
+                        and self._tracked_prompt_id not in now_running)
+        self._known_running = now_running
+
+        if tracked_gone and self.task_start:
+            # 任务刚结束时 ComfyUI 的 history 可能还没更新，
+            # 单独拉一次，把 ComfyUI 记下的**全部**信息存进档案。
+            finished_prompt = self._tracked_prompt_id
+            full_entry = self._history_full.get(finished_prompt)
+            if not full_entry:
+                try:
+                    raw = self._get(f"/history/{finished_prompt}", timeout=8)
+                    if isinstance(raw, dict):
+                        full_entry = raw.get(finished_prompt) or raw
+                except Exception:
+                    full_entry = None
             done = self.build_task_record(self._host_samples)
+            if full_entry:
+                done["comfy_history"] = full_entry
             self._finish_history()
             try:
                 self.on_task_done(done)
@@ -222,6 +270,7 @@ class ComfyTracker:
                 self.fingerprint = self._fingerprint(graph)
             if is_new or (not self.task_start and prompt_id):
                 # 新任务开始（或者 worker 中途启动，第一次看到队列里有东西）
+                prev_tracked = self._tracked_prompt_id
                 self._tracked_prompt_id = prompt_id
                 self.task_start = int(time.time() * 1000)
                 self.task_graph = dict(self.graph)
@@ -235,7 +284,14 @@ class ComfyTracker:
                 # 不知道当前在哪个节点，从头开始按节点序估算
                 self._poll_node_index = 0
                 self._poll_phase_start = 0
-                self._poll_sampling_start = 0
+                # ⚠ 采样进度**不清零** ——
+                # H3 这类分段生成会连续提交好几个 prompt，
+                # 每个 prompt 是一个独立任务但属于同一件作品。
+                # 清零的话每次分段切换都会让 ETA 跳回起点。
+                # 只有换了完全不同的工作流才重置。
+                if prev_tracked and prev_tracked != prompt_id:
+                    if self.fingerprint != self.task_fingerprint:
+                        self._poll_sampling_start = 0
 
     @staticmethod
     def _parse_queue(entries):
@@ -288,6 +344,8 @@ class ComfyTracker:
                     for item in node_out.get(kind) or []:
                         if isinstance(item, dict) and item.get("filename"):
                             files.append(item["filename"])
+            # 完整条目也缓存起来 —— 归档时要把 ComfyUI 记的全部信息存下来
+            self._history_full[prompt_id] = entry
             out.append({
                 "prompt_id": prompt_id,
                 "files": files[:4],
@@ -490,6 +548,8 @@ class ComfyTracker:
         sample["temp"] = ((host or {}).get("temps") or {}).get("max_c")
         max_util = 0
         for i, g in enumerate(gpus or []):
+            if g.get("name"):
+                self._gpu_names[i] = g["name"]
             sample[f"g{i}Temp"] = g.get("temp_c")
             sample[f"g{i}Util"] = g.get("util_pct")
             sample[f"g{i}Mem"] = g.get("mem_pct")
@@ -500,6 +560,133 @@ class ComfyTracker:
         # 一个任务最多留 2000 帧，防止超长任务把内存吃满
         if len(self._host_samples) > 2000:
             self._host_samples = self._host_samples[-2000:]
+
+    # 采样执行节点的判定：class_type 要像采样器，**而且**得有步数或
+    # sigmas 输入。像 KSamplerSelect 这种「只负责选采样算法」的节点
+    # 不算 —— 否则会被当成采样节点，把时间算重。
+    SAMPLER_STEP_KEYS = ("steps", "sigmas", "sigmas_from_model")
+
+    def _is_sampler_exec(self, node):
+        cls = node.get("class_type", "")
+        if not any(cls.startswith(s) for s in SAMPLER_CLASSES):
+            return False
+        inputs = node.get("inputs") or {}
+        return any(k in inputs for k in self.SAMPLER_STEP_KEYS)
+
+    def _resolve_scalar(self, graph, link, depth=0):
+        """把 inputs 里的一条「连线」解析成实际数值。
+
+        ComfyUI 的输入有两种写法：
+          直接给值      → 42
+          连到别的节点   → ["936", 0]  表示取 936 号节点的第 0 个输出
+
+        PrimitiveInt 这类节点的输出就是它 inputs.value；
+        BasicScheduler 这类节点的输出是算出来的，但它有 steps 输入，
+        所以顺着 steps 往下找就能拿到步数。
+        """
+        if depth > 6:
+            return None
+        if isinstance(link, bool):
+            return None
+        if isinstance(link, (int, float)):
+            return int(link)
+        if isinstance(link, (list, tuple)) and link:
+            nid = str(link[0])
+            node = graph.get(nid)
+            if not isinstance(node, dict):
+                return None
+            cls = node.get("class_type", "")
+            inputs = node.get("inputs") or {}
+            if cls.startswith("Primitive") or cls.startswith("Int") or cls.startswith("Float"):
+                value = inputs.get("value")
+                return int(value) if isinstance(value, (int, float)) else None
+            if "steps" in inputs:
+                return self._resolve_scalar(graph, inputs["steps"], depth + 1)
+            return None
+        return None
+
+    def _steps_of(self, graph, node, depth=0):
+        """取一个采样节点的总步数。
+
+        直接有 steps 就用；没有就顺着 sigmas → BasicScheduler → steps
+        → PrimitiveInt.value 这条链找。
+        """
+        if depth > 6:
+            return None
+        inputs = node.get("inputs") or {}
+        if "steps" in inputs:
+            value = self._resolve_scalar(graph, inputs["steps"], depth)
+            if value:
+                return value
+        for key in ("sigmas", "sigmas_from_model"):
+            if key in inputs:
+                link = inputs[key]
+                if isinstance(link, (list, tuple)) and link:
+                    nid = str(link[0])
+                    upstream = graph.get(nid)
+                    if isinstance(upstream, dict):
+                        got = self._steps_of(graph, upstream, depth + 1)
+                        if got:
+                            return got
+        return None
+
+    def _default_step_seconds(self):
+        """没有历史时的经验步速。
+
+        图片模型（单个 KSampler）和视频模型（多个 SamplerCustomAdvanced
+        分段生成）差着一个数量级，不能用同一个值。
+        """
+        samplers = self._sampler_nodes()
+        if not samplers:
+            return DEFAULT_STEP_SECONDS
+        is_video = (len(samplers) > 1
+                    or any("SamplerCustom" in cls for cls, _ in samplers))
+        return DEFAULT_VIDEO_STEP_SECONDS if is_video else DEFAULT_STEP_SECONDS
+
+    def _fixed_step_rate(self):
+        """当前可用的**固定**步速（秒/步）。
+
+        优先级：历史归纳 > 经验值。
+        绝不能用「本次采样时长 ÷ 总步数」当步速 ——
+        那个值会随时间变大，用它算 ETA 会越算越多。
+        """
+        stats = self._phase_stats(self._history_for())
+        rate = (stats.get("采样") or {}).get("avg_step_s")
+        if rate:
+            return rate
+        return self._default_step_seconds()
+
+    def _sampler_nodes(self):
+        """列出图里所有**采样执行**节点及其总步数。
+
+        返回 [(class_type, steps), ...]。
+        注意：H3 这类分段生成的工作流有**多个**采样节点，
+        每段各有步数 —— 总步数是它们**加起来**，不是取最大的那个。
+        只取最大值会严重低估采样时间（而采样是大头）。
+        """
+        graph = self.task_graph or self.graph
+        if not graph:
+            return []
+        out = []
+        for node in graph.values():
+            if not isinstance(node, dict):
+                continue
+            if not self._is_sampler_exec(node):
+                continue
+            steps = self._steps_of(graph, node)
+            out.append((node.get("class_type", ""), steps))
+        return out
+
+    def _total_steps(self):
+        """图里所有采样节点的总步数。"""
+        samplers = self._sampler_nodes()
+        if not samplers:
+            return None
+        total = 0
+        for _cls, steps in samplers:
+            if steps:
+                total += steps
+        return total or None
 
     def _infer_phases_from_samples(self):
         """没有节点级时间线时，用 GPU 活跃度推断阶段耗时。
@@ -543,8 +730,11 @@ class ComfyTracker:
 
         精度不如 WS 事件，但比什么都不显示强，而且随着历史积累会越来越准。
         """
-        if self.current is not None:
-            return  # WS 已经在跟了，不插手
+        if self.current is not None and not self.current.get("estimated"):
+            return  # WS 在精确跟踪，不插手
+        # estimated 模式下要**继续更新**当前阶段 ——
+        # 第一次判定时 GPU 可能还没忙，之后就再也不更新了，
+        # 阶段会一直停在「加载模型」，ETA 也就不递减。
         if not self.queue_running or not self.task_start:
             return
 
@@ -593,15 +783,26 @@ class ComfyTracker:
         if sampling:
             started = self._poll_sampling_start or self._poll_phase_start
             self._poll_sampling_start = self._poll_sampling_start or now
-            expected = (self._phase_stats(self._history_for()).get("采样") or {}).get("avg_s")
+            stats = self._phase_stats(self._history_for())
+            expected = (stats.get("采样") or {}).get("avg_s")
             if expected:
                 percent = min(99, round(((now - started) / 1000.0 / expected) * 100, 1))
+            else:
+                # 没有历史：用**固定**的经验步速算进度。
+                # 这里不能用「已采样时长 ÷ 总步数」当步速 ——
+                # 那个值会随时间变大，用它算出来的 ETA 会越算越多，
+                # 倒计时反而往上涨。步速必须固定。
+                total_steps = self._total_steps()
+                per_step = self._default_step_seconds()
+                if total_steps and per_step > 0:
+                    done_steps = min(total_steps, ((now - started) / 1000.0) / per_step)
+                    percent = min(99, max(1, round((done_steps / total_steps) * 100, 1)))
 
         if self.current is None or self.current.get("phase") != shown_phase:
             self.current = {
                 "prompt_id": self._last_prompt_id,
                 "node": current_id,
-                "class_type": class_type if not sampling else "KSampler",
+                "class_type": class_type,
                 "phase": shown_phase,
                 "step": None,
                 "steps": None,
@@ -609,9 +810,26 @@ class ComfyTracker:
                 "since": self._poll_phase_start,
                 "estimated": True,
             }
+            # 采样阶段给出估算的步数，别让界面显示「null/null 步」
+            if sampling:
+                total_steps = self._total_steps()
+                if total_steps:
+                    self.current["steps"] = total_steps
+                    per_step = self._fixed_step_rate()
+                    if per_step:
+                        done = min(total_steps, ((now - self._poll_sampling_start) / 1000.0) / per_step)
+                        self.current["step"] = int(done)
         elif percent is not None:
             self.current["percent"] = percent
             self.current["phase"] = shown_phase
+            # 采样阶段同步更新估算步数
+            if sampling:
+                total_steps = self._total_steps()
+                per_step = self._fixed_step_rate()
+                if total_steps and per_step:
+                    self.current["steps"] = total_steps
+                    done = min(total_steps, ((now - self._poll_sampling_start) / 1000.0) / per_step)
+                    self.current["step"] = int(done)
 
     def _recent_gpu_busy(self):
         """最近几帧的 GPU 最高利用率。样本不够时返回 None。"""
@@ -677,14 +895,34 @@ class ComfyTracker:
             entry["total_s"] = round(entry["total_s"] + duration, 3)
 
         if step_times and len(step_times) >= 2:
+            # 稳态步速：**从第 2 步开始算**，排除第 1→2 步那个间隔 ——
+            # 它里面混着采样启动的开销，不算稳态。
+            # 走到第 3 步时，就有两个稳态间隔了，步速已经可靠。
             first = step_times[0]
             last = step_times[-1]
-            span_steps = last["step"] - first["step"]
+            if len(step_times) >= 3:
+                base = step_times[1]
+                stable = True
+            else:
+                base = first
+                stable = False
+            span_steps = last["step"] - base["step"]
             if span_steps > 0:
-                span_s = (last["at"] - first["at"]) / 1000.0
+                span_s = (last["at"] - base["at"]) / 1000.0
                 entry = phases.setdefault("采样", {"count": 0, "total_s": 0.0})
                 entry["steps"] = last["step"]
                 entry["avg_step_s"] = round(span_s / span_steps, 3)
+                entry["step_stable"] = stable
+                # **每一步各自用了多久** —— 不只是平均。
+                # 有的步特别慢（比如跨步的注意力），光看平均会掩盖掉。
+                durations = []
+                for i in range(1, len(step_times)):
+                    gap = (step_times[i]["at"] - step_times[i - 1]["at"]) / 1000.0
+                    durations.append(round(gap, 3))
+                entry["step_durations"] = durations
+                if durations:
+                    entry["max_step_s"] = round(max(durations), 3)
+                    entry["min_step_s"] = round(min(durations), 3)
 
         for entry in phases.values():
             if entry["count"]:
@@ -712,6 +950,16 @@ class ComfyTracker:
             # 用 GPU 活跃度推断出粗略的阶段划分
             phases = self._infer_phases_from_samples()
 
+        # 采样步速：没有 WS 步数时，用「采样阶段实际时长 ÷ 总步数」归纳。
+        # 这样历史里的平均步速会被真实任务逐步校准，
+        # 不再靠猜的经验值 —— ETA 也就越用越准。
+        sampling = phases.get("采样") or {}
+        if not sampling.get("avg_step_s"):
+            total_steps = self._total_steps()
+            sampling_s = sampling.get("total_s") or 0
+            if total_steps and sampling_s > 0:
+                sampling["avg_step_s"] = round(sampling_s / total_steps, 3)
+
         return {
             "prompt_id": (self.current or {}).get("prompt_id") or self._last_prompt_id,
             "instance": self.name,
@@ -721,11 +969,117 @@ class ComfyTracker:
             "duration_s": duration,
             "total_nodes": len(self.task_graph) or self.graph_nodes,
             "nodes_done": self.nodes_done,
+            # 完整的工作流内容 —— 节点图与每个节点的输入。
+            # 有了它就能复现任务、能统计用了哪些模型/分辨率/步数，
+            # 也能在 ComfyUI 里直接加载回来改。
+            "graph": self._graph_snapshot(),
+            "workflow_meta": self._workflow_meta(),
+            # 下面这些是给人直接看的关键信息，一眼能看全
+            "submitted_at": self._submitted_at(),
+            "completed_at": int(time.time() * 1000),
+            "phase_durations": self._phase_durations(phases),
+            "avg_step_seconds": (phases.get("采样") or {}).get("avg_step_s"),
+            # 每一步各自用了多久
+            "step_durations": (phases.get("采样") or {}).get("step_durations") or [],
+            "gpu": self._busy_gpu(host_samples or []),
             "timeline": timeline,
             "step_times": list(self.step_times),
             "phases": phases,
             "host_samples": host_samples or [],
         }
+
+    def _submitted_at(self):
+        """任务真正提交/开始的时刻。
+
+        优先用 ComfyUI 自己记的 execution_start 时间戳 ——
+        那才是准确的时间，我们本地看到的时刻可能有延迟。
+        """
+        entry = self._history_full.get(self._last_prompt_id) or {}
+        status = entry.get("status") if isinstance(entry, dict) else None
+        messages = (status or {}).get("messages") if isinstance(status, dict) else None
+        if isinstance(messages, list):
+            for msg in messages:
+                if isinstance(msg, list) and len(msg) > 1 and msg[0] == "execution_start":
+                    ts = (msg[1] or {}).get("timestamp")
+                    if ts:
+                        return int(ts)
+        return self.task_start or None
+
+    def _phase_durations(self, phases):
+        """各阶段的耗时，名字统一好读。"""
+        out = {}
+        for phase, entry in (phases or {}).items():
+            out[phase] = entry.get("avg_s")
+        return out
+
+    def _busy_gpu(self, host_samples):
+        """这个任务主要跑在哪张卡上。
+
+        看任务期间哪张卡利用率最高 —— 那就是干活的卡。
+        """
+        if not host_samples:
+            return None
+        totals = {}
+        counts = {}
+        for sample in host_samples:
+            for key, value in sample.items():
+                if key.startswith("g") and key.endswith("Util") and value is not None:
+                    idx = key[1:-4]
+                    totals[idx] = totals.get(idx, 0) + value
+                    counts[idx] = counts.get(idx, 0) + 1
+        if not totals:
+            return None
+        best = max(totals, key=lambda k: totals[k] / max(1, counts[k]))
+        avg = round(totals[best] / max(1, counts[best]), 1)
+        idx = int(best) if best.isdigit() else best
+        return {"index": idx, "avg_util": avg, "name": self._gpu_names.get(idx)}
+
+    def _graph_snapshot(self):
+        """工作流图的快照（节点 id → 类型 + 输入）。"""
+        graph = self.task_graph or self.graph
+        if not graph:
+            return {}
+        out = {}
+        for node_id, node in graph.items():
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            out[str(node_id)] = {
+                "class_type": node.get("class_type", ""),
+                "inputs": inputs if isinstance(inputs, dict) else {},
+            }
+        return out
+
+    def _workflow_meta(self):
+        """工作流的关键参数摘要 —— 便于统计与检索。"""
+        graph = self.task_graph or self.graph
+        meta = {"models": [], "samplers": [], "steps": [], "size": [], "class_counts": {}}
+        if not graph:
+            return meta
+        for node in graph.values():
+            if not isinstance(node, dict):
+                continue
+            cls = node.get("class_type", "")
+            inputs = node.get("inputs") or {}
+            meta["class_counts"][cls] = meta["class_counts"].get(cls, 0) + 1
+            for key in ("ckpt_name", "unet_name", "vae_name", "clip_name", "model_name"):
+                value = inputs.get(key)
+                if isinstance(value, str) and value and value not in meta["models"]:
+                    meta["models"].append(value)
+            for key in ("sampler_name", "scheduler"):
+                value = inputs.get(key)
+                if isinstance(value, str) and value and value not in meta["samplers"]:
+                    meta["samplers"].append(value)
+            steps = inputs.get("steps")
+            if isinstance(steps, int) and steps not in meta["steps"]:
+                meta["steps"].append(steps)
+            width = inputs.get("width")
+            height = inputs.get("height")
+            if isinstance(width, int) and isinstance(height, int):
+                pair = f"{width}x{height}"
+                if pair not in meta["size"]:
+                    meta["size"].append(pair)
+        return meta
 
     def _class_of(self, node_id):
         """节点 id → class_type。
@@ -813,7 +1167,11 @@ class ComfyTracker:
            每个阶段用历史平均时长 × 该阶段的节点数
         3. 历史里没有的阶段：用全局平均节点时长兜底
 
-        返回 {eta_s, confidence, basis, remaining_nodes, rate, breakdown}。
+        关键：返回的是**预计结束时刻** eta_end，不是剩余秒数。
+        剩余时间由前端按 eta_end - 现在 实时算出来，
+        这样倒计时会自己走，而不是每轮轮询都拿一个恒定值盖回去。
+
+        返回 {eta_end, eta_s, confidence, basis, remaining_nodes, rate, breakdown}。
         breakdown 列出每一段的预估，界面上可以展开看依据。
         """
         if not self.current and not self.queue_running:
@@ -863,39 +1221,137 @@ class ComfyTracker:
         step = cur.get("step") if cur else None
         steps = cur.get("steps") if cur else None
 
-        if cur_phase == "采样" and step and steps and len(self.step_times) >= 2:
-            # 采样中：用实测步速
-            first = self.step_times[0]
+        # 采样步速从哪来？按可靠程度排：
+        #   1. 实测步速（WS progress 事件，走到第 2 步就有）—— 最准
+        #   2. 本次任务的推算（采样时长 ÷ 总步数）—— 边跑边估
+        #   3. 历史平均步速 —— 同类工作流归纳来的
+        #   4. 经验先验 —— 兜底
+        # 前置与 VAE 阶段用历史均值；历史没有就用先验。
+        step_rate = None
+        step_rate_src = None
+        # 可信度由「依据的强弱」决定，不能一刀切。
+        # 采样是大头，所以采样步速的来源直接决定整体可信度。
+        rate_confidence = "low"
+        if len(self.step_times) >= 2:
+            # 稳态步速：从第 2 步算起（排除含启动开销的首个间隔）。
+            # 走到第 3 步就完全可靠 —— 那时已经有第 2→3 这个稳定间隔。
             last = self.step_times[-1]
-            span_steps = last["step"] - first["step"]
+            if len(self.step_times) >= 3:
+                base = self.step_times[1]
+                stable = True
+            else:
+                base = self.step_times[0]
+                stable = False
+            span_steps = last["step"] - base["step"]
             if span_steps > 0:
-                span_s = (last["at"] - first["at"]) / 1000.0
-                per_step = span_s / span_steps
-                left = max(0, (steps - step) * per_step)
+                step_rate = ((last["at"] - base["at"]) / 1000.0) / span_steps
+                step_rate_src = "实测稳态步速" if stable else "实测步速（尚含启动开销）"
+                rate_confidence = "high" if stable else "medium"
+        # 注意：这里**不能**用「本次采样时长 ÷ 总步数」来推算步速。
+        # 那个值会随时间变大（采样越久，除出来的平均步速越大），
+        # 拿它算剩余时间就会越算越多，倒计时反而往上涨。
+        # 步速必须是**固定值**：实测的、历史归纳的、或者经验值。
+        if step_rate is None:
+            hist_rate = (phase_stats.get("采样") or {}).get("avg_step_s")
+            if hist_rate:
+                step_rate = hist_rate
+                step_rate_src = "历史平均步速"
+                rate_confidence = "medium"
+        if step_rate is None:
+            step_rate = self._default_step_seconds()
+            step_rate_src = "经验步速"
+            rate_confidence = "low"
+
+        # 非采样阶段用历史均值算，可信度中；用经验值算，可信度低
+        phase_confidence = "medium"
+        if not phase_stats:
+            phase_confidence = "low"
+
+        if cur_phase == "采样":
+            # 采样是大头，用步速算。
+            # 注意：采样段**只在这里算一次** —— 后面 pending 循环里
+            # 会跳过采样，否则总步数被算两遍，ETA 翻倍。
+            total_steps = steps or self._total_steps()
+            if total_steps:
+                if step:
+                    # 有实时步数（WS 精确追踪）：直接算还剩多少步
+                    done_steps = step
+                elif self._poll_sampling_start:
+                    # 没有实时步数：用「已采样时长 ÷ 固定步速」反推已完成步数。
+                    # 步速固定，所以剩余时间 = 总步数×步速 - 已用时间，
+                    # 会随时间自然递减 —— 这正是倒计时要的。
+                    sampled_s = (now - self._poll_sampling_start) / 1000.0
+                    done_steps = min(total_steps, sampled_s / step_rate)
+                else:
+                    done_steps = 0
+                left = max(0.0, (total_steps - done_steps) * step_rate)
                 total_left += left
                 breakdown.append({
                     "phase": "采样", "kind": "current",
-                    "detail": f"剩 {steps - step} 步 × {per_step:.2f} 秒/步",
+                    "detail": f"剩 {total_steps - int(done_steps)}/{total_steps} 步 × {step_rate:.2f} 秒/步（{step_rate_src}）",
                     "seconds": round(left, 1),
                 })
-                rate = round(per_step, 3)
+                rate = round(step_rate, 3)
         elif cur_phase:
-            # 当前在别的阶段：用历史该阶段均值
+            # 当前在别的阶段：用历史该阶段均值，没有就用经验值
             stat = phase_stats.get(cur_phase)
             if stat and stat.get("avg_s"):
-                left = stat["avg_s"]
+                budget = stat["avg_s"]
+                detail = f"该阶段历史平均 {budget:.1f} 秒"
+            elif cur_phase in DEFAULT_PHASE_SECONDS:
+                budget = DEFAULT_PHASE_SECONDS[cur_phase]
+                detail = f"该阶段经验值 {budget:.1f} 秒"
+                phase_confidence = "low"
+            else:
+                budget = None
+                detail = None
+            if budget is not None:
+                # **扣掉已经待掉的时间** ——
+                # 这一段已经跑了 3 分钟，就不能还按整段时长算。
+                # 不扣的话，预计结束时刻会一直往后推，
+                # 前端倒计时每次轮询都被重置，数字永远不动。
+                spent = 0.0
+                phase_started = self._poll_phase_start or task_start
+                if phase_started and now > phase_started:
+                    spent = (now - phase_started) / 1000.0
+                left = max(0.0, budget - spent)
                 total_left += left
                 breakdown.append({
                     "phase": cur_phase, "kind": "current",
-                    "detail": f"该阶段历史平均 {stat['avg_s']:.1f} 秒",
+                    "detail": f"{detail}（已用 {spent:.0f} 秒）",
                     "seconds": round(left, 1),
                 })
 
         # ── 后续阶段 ──
+        # 历史均值优先，没有就用经验先验。
+        # 加载与 VAE 这些阶段加起来也就两分钟左右，
+        # 就算用先验值，误差也不敏感 —— 关键是不能不估。
         by_phase = {}
         for p in pending:
             by_phase.setdefault(p["phase"], []).append(p)
         for phase, nodes in by_phase.items():
+            # 采样只算一次 —— 前面 current 段如果已经在算采样，
+            # 这里就不能再加一遍（否则总步数被算两倍，ETA 翻倍）。
+            if phase == "采样":
+                if any(b.get("phase") == "采样" for b in breakdown):
+                    continue
+                total_steps = self._total_steps()
+                if total_steps:
+                    # 采样可能已经开始了，只是当前阶段的判断还没切过去。
+                    # 一样要扣掉已采样时长 —— 否则阶段切换的那一瞬间，
+                    # ETA 会从「全额」跳到「剩余」，差出好几十秒。
+                    done_steps = 0
+                    if self._poll_sampling_start:
+                        sampled_s = (now - self._poll_sampling_start) / 1000.0
+                        done_steps = min(total_steps, sampled_s / step_rate)
+                    left = (total_steps - done_steps) * step_rate
+                    total_left += left
+                    breakdown.append({
+                        "phase": phase, "kind": "pending",
+                        "detail": f"{total_steps} 步 × {step_rate:.2f} 秒/步（{step_rate_src}）",
+                        "seconds": round(left, 1),
+                    })
+                    continue
             stat = phase_stats.get(phase)
             if stat and stat.get("avg_s"):
                 left = stat["avg_s"] * len(nodes)
@@ -903,8 +1359,13 @@ class ComfyTracker:
             elif global_avg_node:
                 left = global_avg_node * len(nodes)
                 detail = f"{len(nodes)} 个节点 × 全局平均 {global_avg_node:.1f} 秒"
+            elif phase in DEFAULT_PHASE_SECONDS:
+                left = DEFAULT_PHASE_SECONDS[phase] * len(nodes)
+                detail = f"{len(nodes)} 个节点 × 经验值 {DEFAULT_PHASE_SECONDS[phase]:.1f} 秒"
             else:
-                continue
+                # 兜底：没有先验的阶段按每节点 1 秒粗算，不能跳过
+                left = DEFAULT_OTHER_SECONDS * len(nodes)
+                detail = f"{len(nodes)} 个节点 × 粗算 {DEFAULT_OTHER_SECONDS:.1f} 秒"
             total_left += left
             breakdown.append({"phase": phase, "kind": "pending",
                               "detail": detail, "seconds": round(left, 1)})
@@ -913,8 +1374,10 @@ class ComfyTracker:
             # 什么依据都没有 —— 退回用同类工作流的总耗时
             if records:
                 avg_total = sum(r["duration"] for r in records) / len(records)
+                left = int(max(0, avg_total - elapsed_s))
                 return {
-                    "eta_s": int(max(0, avg_total - elapsed_s)),
+                    "eta_end": now + left * 1000,
+                    "eta_s": left,
                     "confidence": "low",
                     "basis": "按同类工作流历史总耗时",
                     "remaining_nodes": len(pending),
@@ -922,21 +1385,39 @@ class ComfyTracker:
                     "elapsed_s": int(elapsed_s),
                     "breakdown": [],
                 }
+            # 连历史都没有 —— 但也要给个结束时刻，
+            # 不然前端会退回「剩余秒数快照」，每次刷新都跳一下。
+            left = int(DEFAULT_PHASE_SECONDS["加载模型"] * 4
+                       + (self._total_steps() or 0) * self._fixed_step_rate()
+                       + DEFAULT_PHASE_SECONDS["VAE 解码"] * 4)
             return {
-                "eta_s": None, "confidence": "none",
-                "basis": "刚开始，还没有可参照的历史数据",
+                "eta_end": now + left * 1000,
+                "eta_s": left,
+                "confidence": "low",
+                "basis": "按经验值粗略估算",
                 "remaining_nodes": len(pending), "rate": None,
                 "elapsed_s": int(elapsed_s), "breakdown": [],
             }
 
-        # 有实测步速就是 high；只有历史均值是 medium
+        # 可信度：采样步速的来源定基调（采样是大头），
+        # 当前若不在采样阶段，就看当前阶段的依据。
         sampling_live = any(b.get("kind") == "current" and b["phase"] == "采样" for b in breakdown)
-        confidence = "high" if sampling_live else "medium"
         if sampling_live:
-            basis = "按采样速度推算"
+            confidence = rate_confidence
+            basis = {
+                "high": "按实测稳态步速推算",
+                "medium": "按实测步速推算（尚含启动开销）",
+                "low": "按经验步速估算",
+            }[rate_confidence]
         else:
-            basis = "按各阶段历史耗时逐段估算"
+            confidence = phase_confidence
+            basis = ("按各阶段历史耗时逐段估算" if phase_confidence == "medium"
+                     else "按经验值粗略估算")
+        # 预计结束时刻 —— 前端拿它做倒计时，
+        # 剩余时间由前端按「结束时刻 - 现在」实时算，
+        # 所以数字会自己往下走，而不是每次轮询被重置。
         return {
+            "eta_end": now + int(total_left * 1000),
             "eta_s": int(total_left),
             "confidence": confidence,
             "basis": basis,
