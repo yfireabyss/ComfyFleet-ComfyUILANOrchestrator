@@ -157,6 +157,7 @@ class ComfyTracker:
         self._known_running = set()    # 上一轮看到在跑的 prompt_id 集合
         self._history_full = {}        # prompt_id → ComfyUI 的完整任务记录
         self._gpu_names = {}           # GPU 序号 → 型号名
+        self._recovered = False        # 这条追踪是不是重启后恢复的
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
 
         self._thread = None
@@ -869,6 +870,42 @@ class ComfyTracker:
             "end": end,
             "duration_s": round((end - start) / 1000.0, 3),
         })
+
+    def recover_running_task(self, busy_start_at=None):
+        """worker 重启后，把正在跑的任务的进度接上。
+
+        重启会让追踪状态清零 —— 正在跑的任务会变成「刚开始」，
+        ETA 归零重来，档案里的耗时也记错。
+
+        这里用落盘日志里「GPU 最近一次开始忙的时刻」当作任务起点，
+        至少把进度和耗时接回来。
+        """
+        if not self.queue_running or self.task_start:
+            return False
+        prompt_id = str((self.queue_running[0] or {}).get("prompt_id") or "")
+        if not prompt_id:
+            return False
+        now = int(time.time() * 1000)
+        start = int(busy_start_at) if busy_start_at else now
+        # 起点不能比现在还晚，也不能离谱地早（超过 6 小时的多半是脏数据）
+        start = min(start, now)
+        if now - start > 6 * 3600 * 1000:
+            start = now
+
+        self.task_start = start
+        self._tracked_prompt_id = prompt_id
+        self._last_prompt_id = prompt_id
+        self.task_graph = dict(self.graph)
+        self.task_fingerprint = self.fingerprint
+        self.timeline = []
+        self.step_times = []
+        self.nodes_done = 0
+        # 采样进度也从这里接上
+        self._poll_sampling_start = start
+        self._poll_phase_start = start
+        self._recovered = True
+        _log(f"已恢复对运行中任务的追踪（起点 {int((now - start) / 1000)} 秒前）", self.name)
+        return True
 
     def _close_last_node(self, at):
         """闭合时间线里最后一个还没结束的节点。"""

@@ -690,6 +690,50 @@ def test_step_rate_needs_three_steps():
     check('依据说明含启动开销', '启动开销' in eta['basis'], str(eta['basis']))
 
 
+def test_recover_running_task():
+    print('\n【二十三】worker 重启后能恢复对运行中任务的追踪')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.queue_running = [{'prompt_id': 'p40', 'number': 0}]
+    t.task_start = 0
+    t.current = None
+
+    now = int(time.time() * 1000)
+    busy_start = now - 300000      # GPU 五分钟前开始忙
+
+    ok = t.recover_running_task(busy_start)
+    check('恢复成功', ok is True, str(ok))
+    check('任务起点接回来了', abs(t.task_start - busy_start) < 2000,
+          f'{t.task_start} vs {busy_start}')
+    check('跟踪的是队列里的任务', t._tracked_prompt_id == 'p40', str(t._tracked_prompt_id))
+    check('采样起点也接上了', t._poll_sampling_start == busy_start, str(t._poll_sampling_start))
+    check('标记为已恢复', t._recovered is True, str(t._recovered))
+    check('图也快照了', len(t.task_graph) == 7, str(len(t.task_graph)))
+
+    # ETA 要接着算，而不是从零开始
+    eta = t.estimate_eta()
+    check('恢复后仍能给出 ETA', eta and eta['eta_s'] is not None, str(eta))
+    check('已用时长接上了', eta and eta['elapsed_s'] > 250, str(eta.get('elapsed_s')))
+
+    # 已经在跟踪的任务不该被重复恢复
+    ok2 = t.recover_running_task(busy_start)
+    check('不会重复恢复', ok2 is False, str(ok2))
+
+
+def test_recover_rejects_bad_start():
+    print('\n【二十四】恢复时拒绝离谱的起点')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.queue_running = [{'prompt_id': 'p41', 'number': 0}]
+    t.task_start = 0
+    now = int(time.time() * 1000)
+    # 起点在 10 小时前 —— 脏数据，应该退回到现在
+    t.recover_running_task(now - 10 * 3600 * 1000)
+    check('离谱的起点被纠正', abs(t.task_start - now) < 3000, str(t.task_start))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -723,4 +767,6 @@ if __name__ == '__main__':
     test_all_eta_paths_have_end()
     test_steady_step_rate()
     test_step_rate_needs_three_steps()
+    test_recover_running_task()
+    test_recover_rejects_bad_start()
     report()

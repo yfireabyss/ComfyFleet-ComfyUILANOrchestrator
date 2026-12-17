@@ -109,6 +109,36 @@ def close_host_file():
     _HOST_FILE["hour"] = None
 
 
+def find_recent_busy_start(hours=2, busy_threshold=30):
+    """从落盘日志里找出「最近一次 GPU 开始忙」的时刻。
+
+    用途：worker 重启后，靠这个把正在跑的任务的进度接上。
+    没有它，worker 一重启，正在跑的任务就变成「刚开始」，
+    ETA 归零重来，档案里的耗时也记错。
+
+    返回毫秒时间戳，找不到就返回 None。
+    """
+    try:
+        samples = read_host_samples(hours=hours)
+    except Exception:
+        return None
+    if len(samples) < 3:
+        return None
+    last_idle_at = None
+    for sample in samples:
+        at = sample.get("at")
+        if at is None:
+            continue
+        if at < 1e11:
+            at = at * 1000
+        util = sample.get("gpuMax") or 0
+        if util >= busy_threshold:
+            # GPU 在忙 —— 它开始忙之前那一刻就是任务起点
+            return int(last_idle_at if last_idle_at else at)
+        last_idle_at = at
+    return None
+
+
 def read_host_samples(hours=24):
     """读最近若干小时的主机状态日志。"""
     try:
@@ -293,6 +323,11 @@ def _refresh_loop():
 
         for tracker in TRACKERS:
             try:
+                # 启动后的头几轮：如果队列里已经有任务在跑，
+                # 把追踪接回来（worker 重启不能丢进度）
+                if not tracker.task_start and tracker.queue_running:
+                    busy_start = find_recent_busy_start(hours=2)
+                    tracker.recover_running_task(busy_start)
                 tracker._refresh_object_info()
                 tracker._refresh_stats()
                 tracker._refresh_queue()
