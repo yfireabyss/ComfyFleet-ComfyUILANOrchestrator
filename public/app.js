@@ -150,6 +150,11 @@ function machineCard(machine, index) {
       : '<span class="pill pill-red"><span class="dot bg-ios-red"></span>离线</span>';
   }
 
+  // 离线且队列还没迁走时，提示还有多久会自动搬走
+  const reassignHint = live?.reassignIn != null && live.reassignIn >= 0
+    ? `<span class="pill pill-orange">${live.reassignIn > 0 ? `${live.reassignIn}s 后迁移` : '正在迁移'}</span>`
+    : '';
+
   const detail = info?.online
     ? `${esc(info.gpu)} · 空闲显存 ${info.vramFreeGb} GB · ComfyUI ${esc(info.comfyuiVersion)}`
     : info?.error
@@ -188,7 +193,7 @@ function machineCard(machine, index) {
           <input type="checkbox" class="ios-switch small shrink-0" data-toggle="${index}" ${machine.enabled ? 'checked' : ''}
                  title="启动全部时是否包含这台机器" />
           <span class="min-w-0 truncate text-[14px] font-semibold">${esc(machine.name)}</span>
-          ${pill}${tally}
+          ${pill}${reassignHint}${tally}
         </div>
 
         <div class="min-w-0 flex-1">

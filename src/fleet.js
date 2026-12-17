@@ -78,6 +78,7 @@ export class FleetSupervisor {
       client,
       status: 'idle', // idle | running | paused | offline
       note: '',
+      offlineSince: 0, // 首次进入 offline 的时间戳，用于判断是否该把队列迁移走
       queue: [],
       inflight: [],
       starting: 0, // pulled off the queue, still uploading or being submitted
@@ -285,8 +286,93 @@ export class FleetSupervisor {
     if (worker.status === 'offline') return;
     worker.status = 'offline';
     worker.note = reason;
+    worker.offlineSince = Date.now();
     this.log(`  ! ${worker.name} is not answering (${reason}) - its queue is kept, use Resume when it is back`);
     this.changed();
+  }
+
+  /* ------------------------------------------------------- reassignment */
+
+  /**
+   * 把一台机器的排队任务迁到其他机器，并把已经发出去但永远回不来的任务收尾。
+   *
+   * 单机彻底挂掉时（硬盘坏、机器搬走），它的队列会永远卡在那里，批次永远不结束。
+   * 这个函数在机器离线超过 reassignAfter 后触发：
+   * - 「排队中」的任务按负载重新分配给其他机器
+   * - 「已发出」的任务（inflight）标为失败 —— 它们的状态在挂掉那台机器上，
+   *   重新提交可能重复出图，只能放弃。不标失败的话批次永远等不到结束。
+   */
+  reassignFrom(worker) {
+    // 先把永远回不来的 inflight 收尾，否则 busy 永远是 true、批次永远不结束
+    const lost = [...worker.inflight];
+    worker.inflight = [];
+    for (const item of lost) {
+      this.finish(
+        worker, item, 'error',
+        `${worker.name} 离线超过 ${Math.round((this.settings.reassignAfter || 0) / 1000)} 秒，这个任务已无法取回`,
+        null,
+      );
+    }
+    if (lost.length) {
+      this.log(`  ! ${worker.name} 离线，${lost.length} 个已发出的任务无法取回，已标记失败`);
+    }
+
+    if (!worker.queue.length) return 0;
+
+    // 候选机器：排除自己，排除暂停和离线的，要求 enabled
+    const candidates = [...this.workers.values()].filter(
+      (w) => w.name !== worker.name && w.status !== 'paused' && w.status !== 'offline' && w.cfg.enabled !== false,
+    );
+    if (!candidates.length) {
+      this.log(`  ! ${worker.name} 离线，但队列里的 ${worker.queue.length} 个任务无处可迁（没有可用机器）`);
+      return 0;
+    }
+
+    // 按「排队数 + 执行数」挑最闲的，把任务平均分过去
+    const load = (w) => w.queue.length + w.inflight.length + w.starting;
+    const moved = []; // { task, to }
+    for (const task of worker.queue) {
+      candidates.sort((a, b) => load(a) - load(b));
+      const target = candidates[0];
+      target.queue.push(task);
+      if (target.status === 'idle') target.status = 'running';
+      moved.push({ task, to: target.name });
+    }
+    worker.queue = [];
+
+    // 批次里的机器归属更新成实际执行的机器，产物目录才会落在对的子目录下
+    for (const { task, to } of moved) {
+      const batch = this.batches.get(task.batchId);
+      if (!batch) continue;
+      if (!batch.machines.includes(to)) batch.machines.push(to);
+      // 原机器如果没有别的任务留着了，就从批次机器列表里摘掉
+      const stillHas = [...this.workers.values()].some(
+        (w) => w.name === worker.name &&
+          (w.queue.some((t) => t.batchId === task.batchId) || w.inflight.some((i) => i.task.batchId === task.batchId)),
+      );
+      if (!stillHas) batch.machines = batch.machines.filter((n) => n !== worker.name);
+    }
+
+    const destinations = [...new Set(moved.map((m) => m.to))].join(', ');
+    this.log(
+      `  → ${worker.name} 离线超过 ${Math.round((this.settings.reassignAfter || 0) / 1000)} 秒，` +
+      `把 ${moved.length} 个排队任务迁到 ${destinations}`,
+    );
+    this.changed();
+    return moved.length;
+  }
+
+  /** 主循环每轮调用：找出离线超时的机器，把它们的队列迁走。 */
+  sweepOffline() {
+    const after = Number(this.settings.reassignAfter) || 0;
+    if (after <= 0) return; // 配置为 0 表示关闭迁移，任务等机器恢复
+    const now = Date.now();
+    for (const worker of this.workers.values()) {
+      if (worker.status !== 'offline') continue;
+      if (!worker.offlineSince) continue;
+      if (now - worker.offlineSince < after) continue;
+      this.reassignFrom(worker);
+    }
   }
 
   /* ----------------------------------------------------------- polling */
@@ -534,6 +620,8 @@ export class FleetSupervisor {
     (async () => {
       while (this.running) {
         try {
+          // 先看有没有离线超时的机器要迁移队列，再派活 —— 顺序反了会白跑一轮
+          this.sweepOffline();
           await Promise.all([...this.workers.values()].map((w) => this.dispatchTo(w)));
           await Promise.all([...this.workers.values()].map((w) => this.pollWorker(w)));
         } catch (err) {
@@ -566,6 +654,14 @@ export class FleetSupervisor {
         name: w.name,
         status: w.status,
         note: w.note,
+        // 离线多久了、还有多久触发任务迁移，界面可以据此提示「即将迁走」
+        offlineFor: w.status === 'offline' && w.offlineSince ? Math.round((Date.now() - w.offlineSince) / 1000) : 0,
+        reassignIn: (() => {
+          const after = Number(this.settings.reassignAfter) || 0;
+          if (w.status !== 'offline' || !w.offlineSince || after <= 0 || !w.queue.length) return null;
+          const left = Math.ceil((w.offlineSince + after - Date.now()) / 1000);
+          return left > 0 ? left : 0;
+        })(),
         queued: w.queue.length + w.starting,
         running: w.inflight.length,
         done: w.done,

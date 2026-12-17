@@ -300,6 +300,117 @@ async function engineTests() {
   check('the new machine did its work', at(fleet.snapshot(), 'MOCK-C').done === 2,
     JSON.stringify(at(fleet.snapshot(), 'MOCK-C')));
 
+  // ── 离线任务迁移 ───────────────────────────────────────────────────────
+  // 一台机器彻底挂掉时，它排队中的任务应该被搬到别的机器，否则批次永远不结束。
+  {
+    const portD = await freePort();
+    const portE = await freePort();
+    startMock({ port: portD, name: 'MOCK-D', delay: 0.25, root: path.join(TMP, 'mockD') });
+    startMock({ port: portE, name: 'MOCK-E', delay: 0.25, root: path.join(TMP, 'mockE') });
+    await waitFor(`http://127.0.0.1:${portD}/system_stats`);
+    await waitFor(`http://127.0.0.1:${portE}/system_stats`);
+
+    const twoMachines = [
+      { name: 'MOCK-D', host: '127.0.0.1', port: portD, scheme: 'http', slots: 1, enabled: true, note: '' },
+      { name: 'MOCK-E', host: '127.0.0.1', port: portE, scheme: 'http', slots: 1, enabled: true, note: '' },
+    ];
+    // reassignAfter 设成 0.2 秒，测试不用真等 5 分钟
+    const reassignCfg = {
+      ...fleetFor(twoMachines, { destination: path.join(TMP, 'out-reassign') }),
+      fleet: { name: 'test', requestTimeout: 3000, pollInterval: 200, stallTimeout: 60000, reassignAfter: 200 },
+    };
+
+    const reassignFleet = new FleetSupervisor({ log: () => {} });
+    reassignFleet.setWorkflow({ id: 'w1', name: 'w1', graph: slowGraph.clone() });
+
+    // 把 MOCK-D 的地址改成一个死端口，让它连不上
+    const deadPort = await freePort();
+    reassignFleet.configure({
+      ...reassignCfg,
+      machines: [
+        { ...twoMachines[0], port: deadPort }, // 死的
+        twoMachines[1],
+      ],
+    });
+
+    // 只往死掉的那台派 3 个任务
+    reassignFleet.enqueue({ workflowId: 'w1', machines: ['MOCK-D'], count: 3, seed: 'random' });
+    const beforeSnap = reassignFleet.snapshot();
+    check('任务先落在目标机器上', at(beforeSnap, 'MOCK-D').queued === 3,
+      JSON.stringify(at(beforeSnap, 'MOCK-D')));
+
+    // 等它被判定离线并迁移走（reassignAfter=200ms + 轮询间隔）
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const afterSnap = reassignFleet.snapshot();
+    const dead = at(afterSnap, 'MOCK-D');
+    const alive = at(afterSnap, 'MOCK-E');
+    check('离线机器被判为 offline', dead.status === 'offline', dead.status);
+    check('离线机器的队列已被清空', dead.queued === 0, `queued=${dead.queued}`);
+    check('任务迁到了在线的机器上', alive.queued + alive.running + alive.done === 3,
+      JSON.stringify({ queued: alive.queued, running: alive.running, done: alive.done }));
+
+    // 等迁移过去的任务在健康机器上跑完
+    await reassignFleet.waitUntilIdle();
+    const finalSnap = reassignFleet.snapshot();
+    check('迁移的任务在健康机器上全部完成', at(finalSnap, 'MOCK-E').done === 3,
+      JSON.stringify(at(finalSnap, 'MOCK-E')));
+
+    // 已发出的任务（inflight）在机器离线超时后必须被收尾，否则批次永远不结束
+    {
+      const portF = await freePort();
+      startMock({ port: portF, name: 'MOCK-F', delay: 30, root: path.join(TMP, 'mockF') });
+      await waitFor(`http://127.0.0.1:${portF}/system_stats`);
+
+      const inflightFleet = new FleetSupervisor({ log: () => {} });
+      const inflightCfg = {
+        ...fleetFor([{ name: 'MOCK-F', host: '127.0.0.1', port: portF, scheme: 'http', slots: 1, enabled: true, note: '' }], {}),
+        fleet: { name: 'test', requestTimeout: 3000, pollInterval: 200, stallTimeout: 600000, reassignAfter: 300 },
+      };
+      inflightFleet.setWorkflow({ id: 'w1', name: 'w1', graph: slowGraph.clone() });
+      inflightFleet.configure(inflightCfg);
+      // delay=30 秒的任务，提交后会一直留在 inflight
+      inflightFleet.enqueue({ workflowId: 'w1', machines: ['MOCK-F'], count: 1, seed: 'random' });
+      await new Promise((r) => setTimeout(r, 800));
+      const runningSnap = inflightFleet.snapshot();
+      check('任务已发出并在跑', at(runningSnap, 'MOCK-F').running === 1,
+        JSON.stringify(at(runningSnap, 'MOCK-F')));
+
+      // 直接把 worker 标成离线（模拟机器彻底挂掉，不再响应）
+      const worker = inflightFleet.workers.get('MOCK-F');
+      worker.status = 'offline';
+      worker.offlineSince = Date.now() - 1000; // 假装已经离线 1 秒，超过 reassignAfter=300ms
+
+      inflightFleet.sweepOffline();
+      const afterSnap2 = inflightFleet.snapshot();
+      check('离线的机器不再持有 inflight 任务', at(afterSnap2, 'MOCK-F').running === 0,
+        JSON.stringify(at(afterSnap2, 'MOCK-F')));
+      check('无法取回的任务被标为失败', at(afterSnap2, 'MOCK-F').failed === 1,
+        JSON.stringify(at(afterSnap2, 'MOCK-F')));
+      check('批次不再被认为是忙碌的', inflightFleet.snapshot().busy === false,
+        JSON.stringify({ busy: inflightFleet.snapshot().busy }));
+
+      await inflightFleet.stopAll();
+    }
+
+    // 关掉迁移时，任务应该老实等着
+    const waitCfg = {
+      ...reassignCfg,
+      fleet: { ...reassignCfg.fleet, reassignAfter: 0 },
+    };
+    const waitFleet = new FleetSupervisor({ log: () => {} });
+    waitFleet.setWorkflow({ id: 'w1', name: 'w1', graph: slowGraph.clone() });
+    waitFleet.configure({ ...waitCfg, machines: [{ ...twoMachines[0], port: deadPort }, twoMachines[1]] });
+    waitFleet.enqueue({ workflowId: 'w1', machines: ['MOCK-D'], count: 2, seed: 'random' });
+    await new Promise((r) => setTimeout(r, 2000));
+    const keepSnap = waitFleet.snapshot();
+    check('reassignAfter=0 时任务留在原地等机器恢复', at(keepSnap, 'MOCK-D').queued === 2,
+      JSON.stringify(at(keepSnap, 'MOCK-D')));
+    check('关闭迁移时健康机器不会接到活', at(keepSnap, 'MOCK-E').queued === 0,
+      JSON.stringify(at(keepSnap, 'MOCK-E')));
+    await waitFleet.stopAll();
+  }
+
   // a workflow the machine refuses
   fs.mkdirSync(path.join(rootA, 'input'), { recursive: true });
   fs.writeFileSync(path.join(rootA, 'input', 'some-other-clip.mp4'), Buffer.alloc(32));

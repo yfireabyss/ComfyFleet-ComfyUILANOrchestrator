@@ -27,6 +27,8 @@ export const FLEET_DEFAULTS = {
   pollInterval: 2000, // ms between completion polls
   stallTimeout: 3600000, // ms a task may spend *executing* before it is written off
   //                        (time queued behind other work does not count)
+  reassignAfter: 300000, // ms a machine may stay offline before its queued work is moved to
+  //                       other machines. 0 disables reassignment (work waits for it to return).
 };
 
 export const COLLECT_DEFAULTS = {
