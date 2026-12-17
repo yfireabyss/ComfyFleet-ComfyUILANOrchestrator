@@ -82,36 +82,20 @@
 
   <!-- ============================ 1. 机器 ============================ -->
   <section data-panel="machines" class="space-y-3 sm:space-y-4">
-    <!-- 总览卡片：一眼看清整个集群在干什么 -->
-    <div id="overview" class="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3"></div>
+    <!-- 集群状态总览：顶到最上面，一眼看清整体 -->
+    <div id="overview" class="grid grid-cols-4 gap-1.5 sm:gap-3"></div>
 
-    <!-- 运行操作：原来在底部固定栏，手机上挡住内容，改为页面内嵌 -->
-    <div class="card">
-      <div class="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:p-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <button class="btn-primary" data-action="run">
-            <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z"/></svg>
-            全部开跑
-          </button>
-          <button class="btn-secondary" data-action="check">检查机器</button>
-          <button class="btn-danger hidden" data-action="stop">全部停止</button>
-        </div>
-        <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-          <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
-          <span id="progress-text" class="shrink-0 whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
-        </div>
-        <button class="btn-ghost shrink-0" data-action="toggle-log">
-          <span id="log-toggle-text">显示日志</span>
-          <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
-        </button>
-      </div>
-      <div id="machine-chips" class="flex flex-wrap gap-1.5 px-3.5 pb-2.5 sm:px-4"></div>
-      <div id="log-wrap" class="hidden px-3.5 pb-3.5 sm:px-4">
-        <div id="log" class="log"></div>
-      </div>
-    </div>
+    <!-- 各主机详情 -->
+    <div id="machine-list" class="space-y-3"></div>
 
+    <!-- 操作按钮：放在机器列表下面 -->
     <div class="flex flex-wrap items-center gap-2">
+      <button class="btn-primary" data-action="run">
+        <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z"/></svg>
+        全部开跑
+      </button>
+      <button class="btn-secondary" data-action="check">检查机器</button>
+      <button class="btn-danger hidden" data-action="stop">全部停止</button>
       <button class="btn-primary" data-action="add-machine">
         <svg class="size-4 fill-current" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z"/></svg>
         添加机器
@@ -127,8 +111,6 @@
       <button class="btn-secondary sm:ml-auto" data-action="save-fleet">保存</button>
     </div>
 
-    <div id="machine-list" class="space-y-3"></div>
-
     <p class="px-1 text-[12px] leading-relaxed text-ios-gray">
       每台机器需要把 ComfyUI 的 <span class="font-mono">--listen</span> 设为
       <span class="font-mono">0.0.0.0</span>，并在防火墙放行端口。
@@ -138,6 +120,24 @@
 
   <!-- ============================ 2. 任务 ============================ -->
   <section data-panel="tasks" class="hidden space-y-3 sm:space-y-4">
+    <!-- 总体进度与运行日志：放在任务页，进度看得见 -->
+    <div class="card">
+      <div class="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:p-4">
+        <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+          <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
+          <span id="progress-text" class="shrink-0 whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
+        </div>
+        <button class="btn-ghost shrink-0" data-action="toggle-log">
+          <span id="log-toggle-text">显示日志</span>
+          <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
+        </button>
+      </div>
+      <div id="machine-chips" class="flex flex-wrap gap-1.5 px-3.5 pb-2.5 sm:px-4"></div>
+      <div id="log-wrap" class="hidden px-3.5 pb-3.5 sm:px-4">
+        <div id="log" class="log"></div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head flex items-start gap-3">
         <div class="min-w-0 flex-1">

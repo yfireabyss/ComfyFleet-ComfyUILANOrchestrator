@@ -313,12 +313,13 @@ select.field { appearance: none; background-image: none; }
   .stat-value { font-size: 24px; }
   .stat-label { font-size: 12px; }
 }
-/* 手机上总览四宫格压成一行四列，比两行两列省一半竖向空间 */
+/* 总览四宫格：一行四列，比两行两列省一半竖向空间 */
+#overview { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 639px) {
-  #overview { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 6px !important; }
-  #overview .stat { padding: 8px 6px; align-items: center; text-align: center; }
-  #overview .stat-value { font-size: 17px; }
-  #overview .stat-label { font-size: 10px; white-space: nowrap; }
+  #overview { gap: 5px !important; }
+  #overview .stat { padding: 8px 4px; align-items: center; text-align: center; border-radius: 10px; }
+  #overview .stat-value { font-size: 16px; }
+  #overview .stat-label { font-size: 9.5px; white-space: nowrap; letter-spacing: -0.02em; }
 }
 
 /* 实时任务行：手机上纵向排，进度条占满一行 */
