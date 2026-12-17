@@ -311,10 +311,35 @@ function renderTasks() {
 
   const machines = state.fleet?.machines || [];
   const rows = machines.filter((m) => m.progress || m.running || m.queued);
+  const z = state.zombies;
 
-  if (!rows.length) {
+  // ComfyFleet 自己追踪的任务有详细进度；别的客户端（手动提交、恢复脚本）提交的
+  // 只知道「在跑」，从队列快照里补出来，否则这一页看着像什么都没干。
+  const externals = [];
+  if (z) {
+    for (const r of z.reports || []) {
+      for (const item of r.running || []) {
+        externals.push({ machine: r.machine, promptId: item.promptId, owner: item.owner });
+      }
+    }
+  }
+  const trackedIds = new Set(rows.flatMap((m) => (m.promptIds || [])));
+
+  if (!rows.length && !externals.length) {
     live.innerHTML = '<p class="text-[12px] text-ios-gray">当前没有正在执行或排队的任务。</p>';
   } else {
+    const externalRows = externals
+      .filter((e) => !trackedIds.has(e.promptId))
+      .map((e) => `<div class="task-row">
+        <div class="task-top">
+          <span class="task-name">${esc(e.machine)}</span>
+          <span class="task-meta">${esc(e.promptId.slice(0, 12))}</span>
+          <span class="task-meta">执行中</span>
+          <span class="task-meta">${e.owner === 'external' ? '外部提交' : '本系统'}</span>
+        </div>
+        <div class="task-bar"><div style="width:100%; opacity:.45"></div></div>
+      </div>`);
+
     live.innerHTML = rows.map((m) => {
       const p = m.progress || {};
       const pct = typeof p.percent === 'number' ? p.percent : null;
@@ -335,10 +360,9 @@ function renderTasks() {
         </div>
         <div class="task-bar"><div style="width:${width}%"></div></div>
       </div>`;
-    }).join('');
+    }).join('') + externalRows.join('');
   }
 
-  const z = state.zombies;
   if (!z) {
     queue.innerHTML = '<p class="text-[12px] text-ios-gray">点「刷新」查看 ComfyUI 队列。</p>';
     return;
@@ -355,12 +379,16 @@ function renderTasks() {
       continue;
     }
     for (const item of all) {
-      const zombie = (r.zombies || []).some((x) => x.promptId === item.promptId);
-      parts.push(`<div class="queue-row${zombie ? ' zombie' : ''}">
+      // 只有真正卡住（长时间无变化 / 排不上）且没人追踪的才叫僵尸。
+      // 正常在跑的任务、用户手动提交的任务都只是「外部提交」，不是问题。
+      const z = (r.zombies || []).find((x) => x.promptId === item.promptId);
+      const isRunning = (r.running || []).some((x) => x.promptId === item.promptId);
+      const state = isRunning ? '执行中' : '排队中';
+      parts.push(`<div class="queue-row${z ? ' zombie' : ''}">
         <span class="task-meta">${esc(item.promptId.slice(0, 12))}</span>
         <span>${esc(r.machine)}</span>
-        <span class="text-ios-gray">${item.owner === 'external' ? '外部提交' : '本系统'}</span>
-        ${zombie ? '<span class="pill pill-orange">僵尸</span>' : ''}
+        <span class="text-ios-gray">${state} · ${item.owner === 'external' ? '外部提交' : '本系统'}</span>
+        ${z ? `<span class="pill pill-orange" title="${esc(z.reason || '')}">僵尸${z.idleSeconds ? ` ${Math.round(z.idleSeconds / 60)}分` : ''}</span>` : ''}
       </div>`);
     }
   }
@@ -1350,7 +1378,7 @@ function appendLog(line) {
 
 function showLog(show) {
   $('#log-wrap').classList.toggle('hidden', !show);
-  $('#log-toggle-text').textContent = show ? '隐藏日志' : '显示日志';
+  $('#log-toggle-text').textContent = show ? '收起' : '展开';
   $('#log-chevron').style.transform = show ? 'rotate(180deg)' : '';
   if (show) $('#log').scrollTop = $('#log').scrollHeight;
 }

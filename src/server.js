@@ -20,7 +20,7 @@ import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
 import { restartMachine } from './restart.js';
 import { HistoryStore } from './history.js';
-import { clearZombies, findZombies } from './zombie.js';
+import { ZOMBIE_STALE_AFTER, clearZombies, findZombies, zombieWatcher } from './zombie.js';
 import { MetricsStore } from './metrics.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
@@ -537,7 +537,8 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/zombie') {
     // 僵尸任务：GET 只查看，POST 顺手清掉。
-    // 「僵尸」= ComfyUI 队列里存在、但 ComfyFleet 没在追踪的 prompt。
+    // 「僵尸」= ComfyFleet 没在追踪、并且在队列里卡住不动超过阈值的 prompt。
+    // 正常在跑的任务、用户手动提交的任务都不会被算进来。
     const config = loadFleet();
     const body = req.method === 'POST' ? await readBody(req).catch(() => ({})) : {};
     const wanted = body.machines && body.machines.length
@@ -562,7 +563,7 @@ async function handleApi(req, res, url) {
       }
     }
     const total = reports.reduce((sum, r) => sum + (r.zombies?.length || 0), 0);
-    return sendJson(res, 200, { ok: true, total, reports });
+    return sendJson(res, 200, { ok: true, total, reports, staleAfter: ZOMBIE_STALE_AFTER });
   }
 
   if (route === '/api/restart' && req.method === 'POST') {

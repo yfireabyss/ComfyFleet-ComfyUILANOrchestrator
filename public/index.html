@@ -127,15 +127,8 @@
           <div class="progress flex-1"><div id="progress-bar" class="progress-fill" style="width:0%"></div></div>
           <span id="progress-text" class="shrink-0 whitespace-nowrap text-[12px] font-medium text-ios-gray">空闲</span>
         </div>
-        <button class="btn-ghost shrink-0" data-action="toggle-log">
-          <span id="log-toggle-text">显示日志</span>
-          <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
-        </button>
       </div>
       <div id="machine-chips" class="flex flex-wrap gap-1.5 px-3.5 pb-2.5 sm:px-4"></div>
-      <div id="log-wrap" class="hidden px-3.5 pb-3.5 sm:px-4">
-        <div id="log" class="log"></div>
-      </div>
     </div>
 
     <div class="card">
@@ -168,6 +161,23 @@
           <span id="history-count" class="text-[12px] text-ios-gray"></span>
         </div>
         <div id="history-list" class="space-y-2"></div>
+      </div>
+    </div>
+
+    <!-- 运行日志：放在任务页最下面 -->
+    <div class="card">
+      <div class="card-head flex items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">运行日志</h2>
+          <p class="card-sub">调度器的每一次派活、收活、重试都记在这里。</p>
+        </div>
+        <button class="btn-secondary shrink-0" data-action="toggle-log">
+          <span id="log-toggle-text">展开</span>
+          <svg id="log-chevron" class="size-4 fill-current transition-transform" viewBox="0 0 24 24"><path d="M12 8l6 6H6l6-6Z"/></svg>
+        </button>
+      </div>
+      <div id="log-wrap" class="hidden px-3.5 pb-3.5 sm:px-4">
+        <div id="log" class="log"></div>
       </div>
     </div>
   </section>

@@ -19,6 +19,7 @@ import { expandTargets } from '../src/discover.js';
 import { checkMachine, enumOptions } from '../src/preflight.js';
 import { FleetSupervisor } from '../src/fleet.js';
 import { safeName, safePathPart } from '../src/runner.js';
+import { ZombieWatcher } from '../src/zombie.js';
 import { Workflow } from '../src/workflow.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -409,6 +410,60 @@ async function engineTests() {
     check('关闭迁移时健康机器不会接到活', at(keepSnap, 'MOCK-E').queued === 0,
       JSON.stringify(at(keepSnap, 'MOCK-E')));
     await waitFleet.stopAll();
+  }
+
+  // ── 僵尸判定 ───────────────────────────────────────────────────────────
+  // 判定标准：不是「没人追踪」，而是「卡住不动」。正常在跑的任务、用户手动提交的
+  // 任务都不能被误判成僵尸。
+  {
+    const watcher = new ZombieWatcher({ staleAfter: 600000 }); // 10 分钟
+    const now = Date.now();
+    const tracked = new Set(['mine']);
+
+    // 一台机器上：自己的任务在跑，别人的任务在排队
+    const running = [
+      { promptId: 'mine', number: 0, owner: 'comfyfleet' },
+      { promptId: 'theirs', number: 1, owner: 'external' },
+    ];
+    const pending = [
+      { promptId: 'queued', number: 2, owner: 'external' },
+    ];
+
+    let z = watcher.judge(running, pending, tracked, now);
+    check('自己追踪的任务不算僵尸', !z.some((x) => x.promptId === 'mine'), JSON.stringify(z));
+
+    // 第一次看到时不判定 —— 刚提交的任务要给它观察期
+    check('刚看到的外部任务不算僵尸', z.length === 0, JSON.stringify(z));
+
+    // 过了一段时间，外部那个「在跑」的一直没变化 → 应该被判定为卡住
+    z = watcher.judge(running, pending, tracked, now + 700000);
+    const stuck = z.find((x) => x.promptId === 'theirs');
+    check('长时间无变化的外部任务被判为僵尸', !!stuck, JSON.stringify(z));
+    check('僵尸带上了卡住时长', stuck && stuck.idleSeconds >= 600, JSON.stringify(stuck));
+    check('排队中的任务在机器有活干时不算僵尸', !z.some((x) => x.promptId === 'queued'), JSON.stringify(z));
+
+    // 位置变了 → 算有进展，不算卡住
+    const moved = [
+      { promptId: 'mine', number: 0, owner: 'comfyfleet' },
+      { promptId: 'theirs', number: 5, owner: 'external' },
+    ];
+    z = watcher.judge(moved, pending, tracked, now + 700000);
+    check('队列位置变化了就不算卡住', !z.some((x) => x.promptId === 'theirs'), JSON.stringify(z));
+
+    // 机器完全空闲（没有任何任务在跑）时，排队中的任务永远等不到 → 是僵尸
+    const idleWatcher = new ZombieWatcher({ staleAfter: 600000 });
+    idleWatcher.judge([], pending, tracked, now);
+    const idleZ = idleWatcher.judge([], pending, tracked, now + 700000);
+    check('机器空闲时排队的任务被判为僵尸', idleZ.some((x) => x.promptId === 'queued'), JSON.stringify(idleZ));
+
+    // 从队列里消失的任务，状态快照要被清掉
+    const cleanupWatcher = new ZombieWatcher({ staleAfter: 600000 });
+    cleanupWatcher.judge(running, pending, tracked, now);
+    const before = cleanupWatcher.snapshots.size;
+    cleanupWatcher.judge([], [], tracked, now + 1000);
+    check('离开队列的任务不会一直留在观察表里',
+      cleanupWatcher.snapshots.size < before,
+      `before=${before} after=${cleanupWatcher.snapshots.size}`);
   }
 
   // a workflow the machine refuses
