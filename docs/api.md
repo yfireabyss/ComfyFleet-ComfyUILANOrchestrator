@@ -27,7 +27,12 @@ GET  /api/machines/:name/tasks            ComfyUI 执行任务与 ETA
 GET  /api/machines/:name/queue            各实例的队列
 GET  /api/machines/:name/services         机器上的其他服务（speech 等）
 GET  /api/machines/:name/history          历史曲线
+GET  /api/machines/:name/output           产物文件（图片/视频/音频，支持 Range）
 POST /api/machines/:name/refresh          立刻拉一次该 worker
+
+GET  /api/outputs                         历史产物列表（分页，?limit=20&offset=0）
+GET  /api/tasks                           任务档案（永久保存）
+GET  /api/tasks/phases                    各阶段耗时统计
 ```
 
 `:name` 是 worker 名字（当前是 `10600`），要 URL 编码。

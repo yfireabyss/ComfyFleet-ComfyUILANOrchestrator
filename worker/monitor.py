@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,7 +36,7 @@ import collectors  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
 
 try:
-    from fastapi import FastAPI, HTTPException
+    from fastapi import FastAPI, HTTPException, Query, Request
     from fastapi.responses import JSONResponse, Response
     import uvicorn
 except ImportError:  # pragma: no cover
@@ -396,6 +397,84 @@ def tasks():
     instance = os.environ.get("CF_TASK_INSTANCE") or None
     records = read_task_records(limit=limit, instance=instance)
     return {"count": len(records), "records": records}
+
+
+@app.get("/output")
+def output_view(
+    filename: str,
+    subfolder: str = "",
+    ftype: str = Query("output", alias="type"),
+    instance: str = "",
+    request: Request = None,
+):
+    """代理 ComfyUI 的 /view —— 让浏览器能预览/下载产物。
+
+    产物文件只有 ComfyUI 自己知道在哪（output 目录下还分 video/、doujie/
+    这些子目录），monitor 不碰文件系统，只把 ComfyUI 的 /view 原样转发出去。
+
+    参数里的 instance 用来选 ComfyUI 实例（5060ti / 4070）——
+    两个实例跑在不同端口，产物必须从跑出它的那个实例取。
+    """
+    from urllib.parse import urlencode
+
+    # 安全：文件名与子目录都不允许路径穿越
+    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(400, "invalid filename")
+    if ".." in subfolder or subfolder.startswith("/"):
+        raise HTTPException(400, "invalid subfolder")
+
+    tracker = next((t for t in TRACKERS if t.name == instance), None)
+    if tracker is None and TRACKERS:
+        tracker = TRACKERS[0]
+    if tracker is None:
+        raise HTTPException(503, "no comfy instance")
+
+    qs = urlencode({"filename": filename, "subfolder": subfolder, "type": ftype})
+    url = f"{tracker.base_url}/view?{qs}"
+
+    # ⚠ 视频拖动时间轴靠 HTTP Range ——
+    # 浏览器 seek 时会发 Range: bytes=N-M，必须原样转给 ComfyUI，
+    # 并把它返回的 206 / Content-Range 原样带回去。
+    # 少了这一步，视频能播但拖不动进度条。
+    req_headers = {"User-Agent": "comfyfleet-monitor/1"}
+    range_header = request.headers.get("range") if request is not None else None
+    if range_header:
+        req_headers["Range"] = range_header
+
+    try:
+        req = urllib.request.Request(url, headers=req_headers)
+        try:
+            opened = urllib.request.urlopen(req, timeout=90)
+        except urllib.error.HTTPError as exc:
+            # 206 是正常的部分内容，个别 urllib 版本会当错误处理
+            if exc.code in (206, 416):
+                opened = exc
+            else:
+                raise
+        with opened as resp:
+            body = resp.read()
+            content_type = resp.headers.get("Content-Type") or "application/octet-stream"
+            status = getattr(resp, "status", 200) or 200
+            extra = {}
+            for key in ("Content-Range", "Etag", "Last-Modified"):
+                value = resp.headers.get(key)
+                if value:
+                    extra[key] = value
+    except Exception as exc:
+        raise HTTPException(502, f"comfy /view failed: {exc}")
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=3600",
+        "Content-Disposition": f'inline; filename="{filename}"',
+    }
+    headers.update(extra)
+    return Response(
+        content=body,
+        status_code=status,
+        media_type=content_type,
+        headers=headers,
+    )
 
 
 @app.get("/tasks/phases")

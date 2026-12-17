@@ -490,7 +490,15 @@ class ComfyTracker:
                 for kind in ("images", "gifs", "videos", "audio"):
                     for item in node_out.get(kind) or []:
                         if isinstance(item, dict) and item.get("filename"):
-                            files.append(item["filename"])
+                            # ⚠ 只存文件名不够 —— 产物可能在子目录里
+                            # （video/、doujie/ 这种），预览时必须把 subfolder
+                            # 一起传给 ComfyUI 的 /view 才能取到文件。
+                            files.append({
+                                "filename": item["filename"],
+                                "subfolder": item.get("subfolder") or "",
+                                "type": item.get("type") or "output",
+                                "kind": kind,
+                            })
             # 完整条目也缓存起来 —— 归档时要把 ComfyUI 记的全部信息存下来
             self._history_full[prompt_id] = entry
             out.append({

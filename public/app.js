@@ -29,6 +29,11 @@ const state = {
   archive: [],
   phaseStats: null,
   archiveInstance: '',
+  // 「最近完成」翻页 —— 档案永久保存，能翻到更早的产物
+  outputs: [],
+  outputsTotal: 0,
+  outputsPage: 0,
+  outputsLimit: 20,
 };
 
 /**
@@ -118,8 +123,111 @@ function shortTime(ms) {
  */
 function recentLabel(rec) {
   const file = (rec?.files || [])[0];
-  if (file) return String(file);
-  return String(rec?.prompt_id || '').slice(0, 12) || '—';
+  if (!file) return String(rec?.prompt_id || '').slice(0, 12) || '—';
+  // 新版 files 里存的是对象（带 subfolder/type/kind），旧版是纯字符串，都要兼容
+  return typeof file === 'string' ? file : (file.filename || '—');
+}
+
+/** 从档案记录里取出产物列表。
+ *
+ * 档案里带的是 ComfyUI 的完整 history（comfy_history），
+ * outputs 里按节点分组，每组有 images / gifs / videos / audio。
+ */
+function archiveOutputs(rec) {
+  const groups = ((rec?.comfy_history || {}).outputs) || {};
+  const list = [];
+  for (const nodeOut of Object.values(groups)) {
+    for (const kind of ['images', 'gifs', 'videos', 'audio']) {
+      for (const item of (nodeOut?.[kind] || [])) {
+        if (!item?.filename) continue;
+        list.push({
+          filename: item.filename,
+          subfolder: item.subfolder || '',
+          type: item.type || 'output',
+          kind,
+        });
+      }
+    }
+  }
+  return list;
+}
+
+/** 产物的访问地址。
+ *
+ * 走 serv 的代理：浏览器 → serv → worker → ComfyUI 的 /view。
+ * machine 是 worker 名（如 10600），instance 是 ComfyUI 实例名（如 5060ti）——
+ * 两个实例端口不同，必须带上才能从跑出它的那个实例取文件。
+ */
+function outputUrl(machine, instance, file) {
+  const q = new URLSearchParams({
+    filename: file.filename || '',
+    subfolder: file.subfolder || '',
+    type: file.type || 'output',
+    instance: instance || '',
+  });
+  return `api/machines/${encodeURIComponent(machine)}/output?${q}`;
+}
+
+/** 打开产物预览弹窗。
+ *
+ * 图片直接看，视频与音频用浏览器原生播放器 ——
+ * 原生控件自带暂停、拖动时间轴、音量，不用自己写播放器。
+ * 弹窗底部固定一个下载按钮。
+ */
+function openOutputPreview(machine, instance, file) {
+  const root = $('#modal-root');
+  if (!root) return;
+  const url = outputUrl(machine, instance, file);
+  const name = file.filename || '产物';
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext);
+  const isVideo = ['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext);
+  const isAudio = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'].includes(ext);
+
+  let media;
+  if (isImage) {
+    media = `<img class="preview-media" src="${esc(url)}" alt="${esc(name)}">`;
+  } else if (isVideo) {
+    media = `<video class="preview-media" controls preload="metadata" playsinline src="${esc(url)}"></video>`;
+  } else if (isAudio) {
+    media = `<div class="p-6"><audio class="w-full" controls preload="metadata" src="${esc(url)}"></audio></div>`;
+  } else {
+    media = `<p class="p-8 text-center text-[13px] text-ios-gray">这类文件不支持在线预览，点下面的按钮下载后查看。</p>`;
+  }
+
+  const where = [machine, instance, file.subfolder].filter(Boolean).map(esc).join(' · ');
+  root.innerHTML = `
+    <div class="backdrop">
+      <div class="sheet preview-sheet" role="dialog" aria-modal="true">
+        <div class="sheet-head">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h3 class="text-[15px] font-semibold truncate" title="${esc(name)}">${esc(name)}</h3>
+              <p class="mt-0.5 text-[11px] text-ios-gray">${where}</p>
+            </div>
+            <button class="btn-tiny shrink-0" data-preview-close>关闭</button>
+          </div>
+        </div>
+        <div class="sheet-body preview-body">${media}</div>
+        <div class="sheet-foot">
+          <a class="btn-primary" href="${esc(url)}" download="${esc(name)}">下载</a>
+        </div>
+      </div>
+    </div>`;
+
+  // 点背景或「关闭」或 Esc 收起；点弹窗内部不动
+  const close = () => {
+    root.innerHTML = '';
+    root.onclick = null;
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  root.onclick = (e) => {
+    if (e.target.classList.contains('backdrop') || e.target.closest('[data-preview-close]')) {
+      close();
+    }
+  };
+  document.addEventListener('keydown', onKey);
 }
 
 function toast(message, kind = '') {
@@ -586,6 +694,8 @@ function renderTasks() {
   const items = [];
   const queues = [];
   const recents = [];
+  // 可点击产物的索引 —— data 属性里只放下标，避开 JSON 转义的麻烦
+  state.previewItems = [];
 
   for (const m of machines) {
     for (const c of m.comfy || []) {
@@ -596,7 +706,8 @@ function renderTasks() {
       }
       for (const q of c.queue_running || []) queues.push({ machine: m.workerLabel || m.name, comfy: c, item: q, running: true });
       for (const q of c.queue_pending || []) queues.push({ machine: m.workerLabel || m.name, comfy: c, item: q, running: false });
-      for (const r of c.recent || []) recents.push({ machine: m.workerLabel || m.name, comfy: c, rec: r });
+      // 「最近完成」改走档案里的产物列表（state.outputs）——
+      // metrics 里的 recent 只有最近几条，翻不了页。
     }
   }
 
@@ -640,11 +751,39 @@ function renderTasks() {
       <span class="text-ios-gray">${q.running ? '执行中' : '排队中'} · ${esc(q.comfy.name)}</span>
     </div>`).join('') : '<p class="text-[12px] text-ios-gray">队列为空。</p>';
 
-  recent.innerHTML = recents.length ? recents.slice(0, 20).map((r) =>
-    `<div class="recent-row">
-      <span class="recent-file" title="${esc(recentLabel(r.rec))}">${esc(recentLabel(r.rec))}</span>
-      <span class="recent-tail text-ios-gray">${esc(r.comfy.name)} · ${shortTime(r.rec.completed)}</span>
-    </div>`).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
+  recent.innerHTML = state.outputs.length ? state.outputs.map((it) => {
+    // ⚠ 机器名用真实的（10600），不是显示名（10600 工作站）——
+    // serv 的产物代理只认真实名，用显示名会 404。
+    state.previewItems.push({ machine: it.machine, instance: it.instance, file: it });
+    const idx = state.previewItems.length - 1;
+    return `<div class="recent-row">
+      <button class="recent-file recent-link" data-preview="${idx}"
+        title="${esc(it.filename)}">${esc(it.filename)}</button>
+      <span class="recent-tail text-ios-gray">${esc(it.instance)} · ${shortTime(it.completed)}</span>
+    </div>`;
+  }).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
+  renderOutputsPager();
+}
+
+/** 拉一页历史产物。 */
+async function loadOutputs() {
+  try {
+    const offset = state.outputsPage * state.outputsLimit;
+    const data = await api(`api/outputs?limit=${state.outputsLimit}&offset=${offset}`);
+    state.outputs = data.items || [];
+    state.outputsTotal = data.total || 0;
+    renderTasks();
+  } catch (err) {
+    toast('历史产物加载失败', 'error');
+  }
+}
+
+/** 翻页指示器。 */
+function renderOutputsPager() {
+  const el = $('#recent-page');
+  if (!el) return;
+  const pages = Math.max(1, Math.ceil(state.outputsTotal / state.outputsLimit));
+  el.textContent = `第 ${state.outputsPage + 1} / ${pages} 页 · 共 ${state.outputsTotal} 个产物`;
 }
 
 // ─────────────────────────────────────────────── 任务档案
@@ -723,6 +862,8 @@ function renderArchive() {
     box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有任务档案。</p>';
     return;
   }
+  // 档案页也要点产物预览 —— 重建索引，下标和下面的按钮一一对应
+  state.previewItems = [];
   box.innerHTML = records.map((r) => {
     const id = String(r.prompt_id || '').slice(0, 12);
     const when = r.finished_at ? new Date(r.finished_at).toLocaleString('zh-CN') : '';
@@ -730,6 +871,12 @@ function renderArchive() {
       .map(([k, v]) => `${esc(k)} ${v.avg_s ?? '—'}s`).join(' · ');
     const samples = (r.host_samples || []).length;
     const isOpen = state.expanded.has(id);
+    const files = archiveOutputs(r);
+    const chips = files.map((file) => {
+      state.previewItems.push({ machine: r.worker || '', instance: r.instance || '', file });
+      return `<button class="btn-tiny output-chip" data-preview="${state.previewItems.length - 1}"
+        title="${esc(file.filename)}">${esc(file.filename)}</button>`;
+    }).join('');
     return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <span class="font-mono text-[12px]">${esc(id)}</span>
@@ -743,6 +890,7 @@ function renderArchive() {
       </div>
       ${phases ? `<div class="mt-1 text-[11px] text-ios-gray">${phases}</div>` : ''}
       ${workflowMetaView(r)}
+      ${chips ? `<div class="mt-1.5 flex flex-wrap gap-1">${chips}</div>` : ''}
       ${stepView(r)}
       <button class="btn-tiny mt-1.5" data-archive-toggle="${esc(id)}">${isOpen ? '收起时间线' : '展开时间线'}</button>
       ${isOpen ? timelineView(r) : ''}
@@ -1092,10 +1240,27 @@ async function boot() {
   if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
 
   document.addEventListener('click', (event) => {
+    // 产物预览：图片/视频/音频弹窗 + 下载
+    const preview = event.target.closest('[data-preview]');
+    if (preview) {
+      const item = state.previewItems?.[Number(preview.dataset.preview)];
+      if (item) openOutputPreview(item.machine, item.instance, item.file);
+      return;
+    }
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
     if (action === 'load-archive') loadArchive();
+    // 历史产物翻页
+    if (action === 'outputs-prev' && state.outputsPage > 0) {
+      state.outputsPage--;
+      loadOutputs();
+    }
+    if (action === 'outputs-next'
+        && (state.outputsPage + 1) * state.outputsLimit < state.outputsTotal) {
+      state.outputsPage++;
+      loadOutputs();
+    }
 
     // 展开/收起任务时间线
     const toggle = event.target.closest('[data-archive-toggle]');
@@ -1139,6 +1304,9 @@ async function boot() {
   });
 
   await poll();
+  // 历史产物单独拉一页 —— 它走档案，不随 3 秒心跳刷新，
+  // 否则用户翻到第 5 页时会被心跳打回第一页。
+  await loadOutputs();
   startPolling();
 
   // 恢复滚动位置（曲线页看久了，刷新不该弹回顶部）

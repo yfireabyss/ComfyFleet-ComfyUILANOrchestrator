@@ -130,6 +130,11 @@
         <p class="card-sub">各机器刚跑完的任务与完成时刻。</p>
       </div>
       <div id="recent-list" class="space-y-2 p-4 pt-0"></div>
+      <div class="px-4 pb-3 flex items-center justify-between gap-2">
+        <button class="btn-tiny" data-action="outputs-prev">上一页</button>
+        <span id="recent-page" class="text-[11px] text-ios-gray">—</span>
+        <button class="btn-tiny" data-action="outputs-next">下一页</button>
+      </div>
     </div>
   </section>
 
@@ -266,6 +271,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261217-2300"></script>
+<script type="module" src="app.js?v=20261217-2355"></script>
 </body>
 </html>

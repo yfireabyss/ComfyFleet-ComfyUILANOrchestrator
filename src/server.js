@@ -577,6 +577,43 @@ async function handleApi(req, res, url) {
     const machine = monitor.machines.find((m) => m.name === name);
     if (!machine) return sendJson(res, 404, { error: `没有这台机器：${name}` });
 
+    // GET /api/machines/:name/output —— 代理产物文件（图片/视频/音频）
+    // 产物只有 worker 那边的 ComfyUI 能取到，服务端只做转发：
+    // 浏览器 → serv(:8787) → worker(:9760) → ComfyUI(:8188/8189) 的 /view。
+    if (sub === 'output' && req.method === 'GET') {
+      const qs = url.searchParams.toString();
+      try {
+        // ⚠ 视频拖动时间轴靠 HTTP Range —— 浏览器 seek 时的 Range 头
+        // 必须一路透传到 ComfyUI，206/Content-Range 也要原样返回。
+        const range = req.headers.range;
+        const resp = await fetch(`${machine.url.replace(/\/$/, '')}/output?${qs}`, {
+          signal: AbortSignal.timeout(90000),
+          headers: range ? { Range: range } : undefined,
+        });
+        if (!resp.ok) {
+          // 206 是正常的部分内容，别当成错误
+          if (resp.status !== 206) {
+            return sendJson(res, resp.status, { error: `产物读取失败：HTTP ${resp.status}` });
+          }
+        }
+        const body = Buffer.from(await resp.arrayBuffer());
+        const headers = {
+          'Content-Type': resp.headers.get('content-type') || 'application/octet-stream',
+          'Content-Length': body.length,
+          'Cache-Control': 'public, max-age=3600',
+          'Accept-Ranges': 'bytes',
+        };
+        for (const key of ['content-range', 'etag', 'last-modified']) {
+          const value = resp.headers.get(key);
+          if (value) headers[key] = value;
+        }
+        res.writeHead(resp.status, headers);
+        return res.end(body);
+      } catch (err) {
+        return sendJson(res, 502, { error: `产物代理失败：${String(err)}` });
+      }
+    }
+
     // GET /api/machines/:name —— 单台完整快照
     if (!sub && req.method === 'GET') {
       const data = monitor.latest.get(name);
@@ -674,6 +711,53 @@ async function handleApi(req, res, url) {
   // GET /api/workers —— worker 清单
   if (route === '/api/workers' && req.method === 'GET') {
     return sendJson(res, 200, { workers: monitor.machines });
+  }
+
+  // GET /api/outputs —— 历史产物列表（分页）
+  // 「最近完成」只显示最近 20 条，更早的产物靠这个接口翻页看。
+  // 数据源是任务档案里的 comfy_history.outputs —— 档案永久保存，
+  // 所以这里能翻到 worker 重启之前、几个月前的产物。
+  if (route === '/api/outputs' && req.method === 'GET') {
+    const url = new URL(req.url, 'http://x');
+    const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 20));
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const results = await Promise.all(monitor.machines.map(async (m) => {
+      try {
+        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return (data.records || []).map((r) => ({ ...r, worker: m.name }));
+      } catch {
+        return [];
+      }
+    }));
+    const records = results.flat().sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
+    const items = [];
+    for (const r of records) {
+      const groups = r.comfy_history?.outputs || {};
+      for (const nodeOut of Object.values(groups)) {
+        for (const kind of ['images', 'gifs', 'videos', 'audio']) {
+          for (const it of (nodeOut?.[kind] || [])) {
+            if (!it?.filename) continue;
+            items.push({
+              filename: it.filename,
+              subfolder: it.subfolder || '',
+              type: it.type || 'output',
+              kind,
+              machine: r.worker,
+              instance: r.instance || '',
+              completed: r.finished_at || r.completed_at || 0,
+            });
+          }
+        }
+      }
+    }
+    return sendJson(res, 200, {
+      total: items.length, limit, offset,
+      items: items.slice(offset, offset + limit),
+    });
   }
 
   // GET /api/tasks —— 任务档案（永久保存）
