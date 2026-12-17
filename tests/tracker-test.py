@@ -54,6 +54,32 @@ def build_graph():
     }
 
 
+def build_video_graph(segments=3, frames_each=124):
+    """H3 分段生成的工作流图。"""
+    graph = {
+        '1': {'class_type': 'UNETLoader', 'inputs': {}},
+        '2': {'class_type': 'CLIPLoader', 'inputs': {}},
+        '3': {'class_type': 'VAELoader', 'inputs': {}},
+    }
+    nid = 100
+    for _ in range(segments):
+        graph[str(nid)] = {
+            'class_type': 'MiniMaxH3HybridRefAndKeyframe',
+            'inputs': {'length': frames_each, 'model': ['1', 0],
+                       'positive': ['2', 0], 'negative': ['2', 0], 'vae': ['3', 0]},
+        }
+        graph[str(nid + 1)] = {
+            'class_type': 'BasicScheduler',
+            'inputs': {'model': ['1', 0], 'steps': 20},
+        }
+        graph[str(nid + 2)] = {
+            'class_type': 'SamplerCustomAdvanced',
+            'inputs': {'model': ['1', 0], 'sigmas': [str(nid + 1), 0]},
+        }
+        nid += 10
+    return graph
+
+
 def test_phase_mapping():
     print('\n【一】class_type → 中文阶段')
     cases = [
@@ -734,6 +760,87 @@ def test_recover_rejects_bad_start():
     check('离谱的起点被纠正', abs(t.task_start - now) < 3000, str(t.task_start))
 
 
+def test_queue_wait_in_eta():
+    print('\n【二十五】ETA 要算上排队等待时间')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_video_graph(segments=8, frames_each=124)
+    t.task_graph = dict(t.graph)
+    t.task_fingerprint = t._fingerprint(t.graph)
+    t.fingerprint = t.task_fingerprint
+    t.task_start = int(time.time() * 1000) - 60000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t.current = {
+        'prompt_id': 'p1', 'node': '100', 'class_type': 'MiniMaxH3HybridRefAndKeyframe',
+        'phase': '采样', 'step': 0, 'steps': 160, 'percent': 0,
+        'since': t.task_start,
+    }
+    t._tracked_prompt_id = 'p1'
+
+    # 先教会它视频的每帧耗时（实测：7 段 868 帧用了 6146 秒）
+    t.timing.learn('video', 868, 140, 7, 6146.4, video=True)
+
+    # 队列里再排 3 个同类任务
+    pending_graph = build_video_graph(segments=8, frames_each=124)
+    t.queue_pending = [
+        {'prompt_id': 'q1', 'number': 1, 'graph': pending_graph},
+        {'prompt_id': 'q2', 'number': 2, 'graph': pending_graph},
+        {'prompt_id': 'q3', 'number': 3, 'graph': pending_graph},
+    ]
+
+    wait, details = t._queue_wait_seconds()
+    check('排队的秒数被算出来', wait > 0, str(wait))
+    check('排队的每个任务都有依据', len(details) == 3, str(len(details)))
+    check('依据里说明了帧数', all('帧' in d['basis'] for d in details),
+          str([d['basis'] for d in details]))
+
+    eta = t.estimate_eta()
+    check('ETA 里有值', eta and eta.get('eta_s') is not None, str(eta))
+    check('ETA 大于排队等待时间', eta['eta_s'] > wait, f"{eta['eta_s']} vs {wait}")
+    check('ETA 里含排队等待这一项',
+          any(b.get('phase') == '排队等待' for b in eta.get('breakdown', [])),
+          str([b.get('phase') for b in eta.get('breakdown', [])]))
+    check('依据里提到排队', '排队' in (eta.get('basis') or ''), eta.get('basis'))
+
+    # 没有排队时，ETA 应该明显更小
+    t.queue_pending = []
+    eta2 = t.estimate_eta()
+    check('没有排队时 ETA 明显更小', eta2['eta_s'] < eta['eta_s'] * 0.7,
+          f"{eta2['eta_s']} vs {eta['eta_s']}")
+
+
+def test_new_task_resets_progress():
+    print('\n【二十六】换任务时进度要清零')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.fingerprint = t._fingerprint(t.graph)
+    t.task_fingerprint = t.fingerprint
+    t._tracked_prompt_id = 'old'
+    t.task_start = int(time.time() * 1000) - 100000
+    t._poll_sampling_start = t.task_start
+    t.current = {'prompt_id': 'old', 'phase': '采样', 'step': 160, 'steps': 160,
+                 'percent': 99, 'since': t.task_start, 'estimated': True}
+
+    # 换成**完全不同**的工作流 —— 走 _refresh_queue 的真实路径。
+    # ⚠ 必须断言「进度真的被清掉了」，不能只看 prompt_id 对了 ——
+    # 那样测不出 bug（旧代码就是 prompt_id 更新了但进度没清）。
+    new_graph = build_video_graph(segments=2, frames_each=124)
+    t._get = lambda path, timeout=6: {
+        'queue_running': [[1, 'newid', new_graph, {}, []]],
+        'queue_pending': [],
+    }
+    t._refresh_queue()
+
+    check('跟踪的是新任务', t._tracked_prompt_id == 'newid', t._tracked_prompt_id)
+    check('采样起点被清零', t._poll_sampling_start == 0, str(t._poll_sampling_start))
+    check('阶段起点被清零', t._poll_phase_start == 0, str(t._poll_phase_start))
+    check('current 被清掉，不会顶着旧任务的步数',
+          t.current is None or t.current.get('prompt_id') == 'newid',
+          str(t.current))
+    check('新任务的步数不是旧的 160',
+          not (t.current and t.current.get('step') == 160), str(t.current))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -769,4 +876,6 @@ if __name__ == '__main__':
     test_step_rate_needs_three_steps()
     test_recover_running_task()
     test_recover_rejects_bad_start()
+    test_queue_wait_in_eta()
+    test_new_task_resets_progress()
     report()

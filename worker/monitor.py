@@ -331,6 +331,8 @@ def _refresh_loop():
                 tracker._refresh_object_info()
                 tracker._refresh_stats()
                 tracker._refresh_queue()
+                # 从历史任务学耗时模型（内部有 10 分钟节流，不会每轮都拉）
+                tracker._learn_timing()
                 tracker._refresh_history()
                 # 任务执行期间，把主机指标喂给 tracker，任务结束时一起存档
                 tracker.sample_host(HOST_CACHE["value"], GPU_CACHE["value"], HOST_CACHE["at"])

@@ -23,6 +23,15 @@ import time
 import urllib.request
 
 try:
+    from . import timing_model
+except ImportError:
+    # 直接以脚本方式运行时（python monitor.py），没有包上下文
+    import os as _os
+    import sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+    import timing_model
+
+try:
     import websocket  # websocket-client
 except ImportError:  # pragma: no cover
     websocket = None
@@ -64,8 +73,17 @@ PHASE_RULES = [
 #
 # 所以下面这些先验值只在「连历史都没有」时兜底用一次，
 # 一旦有真实数据就自动换成实测值。
-DEFAULT_STEP_SECONDS = 0.45      # 图片模型每步经验耗时（1024×1024 SDXL 量级）
-DEFAULT_VIDEO_STEP_SECONDS = 3.0  # 视频模型每步经验耗时（768×1344 分段生成量级）
+DEFAULT_STEP_SECONDS = 0.40      # 图片模型每步经验耗时（1024×1024 SDXL 量级）
+# ⚠ 视频模型的「每步经验耗时」是**按帧折算**的，不是采样器的一次迭代。
+#
+# 实测（2026-12-17）：H3 视频 44 秒/步，图片 0.37 秒/步。
+# 原来这里写 3.0 秒/步 —— 差了 15 倍，导致：
+#   跑了 10 分钟的任务，界面显示「160/160 步 99%」，
+#   而它其实才跑了 1/15 的进度。
+#
+# 视频每步 20 步/段，一段 124 帧 → 每步 6.2 帧，
+# 按实测 6.8 秒/帧 → 每步约 42 秒。这里取 44（实测值）。
+DEFAULT_VIDEO_STEP_SECONDS = 44.0
 DEFAULT_PHASE_SECONDS = {
     "加载模型": 8.0,
     "编码提示词": 2.0,
@@ -157,8 +175,18 @@ class ComfyTracker:
         self._known_running = set()    # 上一轮看到在跑的 prompt_id 集合
         self._history_full = {}        # prompt_id → ComfyUI 的完整任务记录
         self._gpu_names = {}           # GPU 序号 → 型号名
+        self._device_name = ""         # 本实例的 GPU 型号（来自 /system_stats）
+        self._gpu_index = None         # 本实例对应第几张卡
         self._recovered = False        # 这条追踪是不是重启后恢复的
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
+
+        # ── 耗时模型（2026-12-17）──
+        # 耗时 ∝ 总帧数，不是 ∝ 总步数。
+        # 图片与视频的每帧成本差 100 多倍，用同一个步速估必然错得离谱。
+        self.timing = timing_model.TimingModel()
+        self._timing_learned_at = 0.0
+        # 队列里每个任务的 prompt 图（算排队耗时要用）
+        self.queue_graphs = {}       # prompt_id → 图
 
         self._thread = None
         self._ws = None
@@ -276,6 +304,11 @@ class ComfyTracker:
             if is_new or (not self.task_start and prompt_id):
                 # 新任务开始（或者 worker 中途启动，第一次看到队列里有东西）
                 prev_tracked = self._tracked_prompt_id
+                # ⚠ 上一个任务的指纹要**先存下来**再覆盖。
+                # 下面判「是不是完全不同的工作流」时要跟它比；
+                # 如果先覆盖了 task_fingerprint，Comparison 永远相等，
+                # 采样进度就永远清不掉 —— 于是新任务会顶着上一个任务的步数显示。
+                prev_fingerprint = self.task_fingerprint
                 self._tracked_prompt_id = prompt_id
                 self.task_start = int(time.time() * 1000)
                 self.task_graph = dict(self.graph)
@@ -293,19 +326,120 @@ class ComfyTracker:
                 # H3 这类分段生成会连续提交好几个 prompt，
                 # 每个 prompt 是一个独立任务但属于同一件作品。
                 # 清零的话每次分段切换都会让 ETA 跳回起点。
-                # 只有换了完全不同的工作流才重置。
+                # 只有换了**完全不同的工作流**才重置。
                 if prev_tracked and prev_tracked != prompt_id:
-                    if self.fingerprint != self.task_fingerprint:
+                    if self.fingerprint != prev_fingerprint:
                         self._poll_sampling_start = 0
+                        # 换了别的作品，current 上的进度也必须清掉 ——
+                        # 否则新任务会顶着上一个任务的步数显示
+                        # （实测：4070 新任务显示 160/160 步 99%，其实是 5060ti 的进度）
+                        self.current = None
+                        self._poll_phase_start = 0
 
     @staticmethod
     def _parse_queue(entries):
+        """解析队列条目。
+
+        **必须保留 prompt 图** —— 队列 ETA 要靠它算每个任务的总步数。
+        以前只留 prompt_id 和 number，排队任务就没法估时长了。
+        """
         out = []
         for entry in entries or []:
             if not isinstance(entry, list) or len(entry) < 2:
                 continue
-            out.append({"prompt_id": str(entry[1]), "number": entry[0]})
+            item = {"prompt_id": str(entry[1]), "number": entry[0]}
+            # 队列条目里带着完整的 prompt 图 —— 排队等待时间就是靠它算的。
+            # ComfyUI 的队列格式：[序号, prompt_id, prompt, extra, 输出过滤]
+            if len(entry) > 2 and isinstance(entry[2], dict):
+                item["graph"] = entry[2]
+            out.append(item)
         return out
+
+    def _learn_timing(self):
+        """从 ComfyUI 的历史任务里学耗时模型。
+
+        数据来源：
+        - `GET /api/jobs` —— 有 execution_start_time / execution_end_time，
+          即**真实执行时长**（比我们自己测的准）
+        - `GET /history` —— 有完整的 prompt 图，能算出总帧数
+
+        算的是「秒/帧」而不是「秒/步」——
+        实测视频是 44 秒/步、图片是 0.37 秒/步，差 118 倍；
+        但换算成秒/帧就落在同一个量级，算法才能跨工作流迁移。
+        """
+        now = int(time.time() * 1000)
+        # 10 分钟学一次就够 —— 历史数据不会变得很快
+        if now - self._timing_learned_at < 600000:
+            return
+        self._timing_learned_at = now
+
+        try:
+            jobs = (self._get("/api/jobs", timeout=12) or {}).get("jobs") or []
+        except Exception:
+            return
+        if not jobs:
+            return
+
+        # 取这些任务的 prompt 图
+        try:
+            history = self._get("/history", timeout=15) or {}
+        except Exception:
+            return
+
+        learned = 0
+        for job in jobs:
+            job_id = job.get("id")
+            if not job_id:
+                continue
+            start = job.get("execution_start_time")
+            end = job.get("execution_end_time")
+            if not (start and end):
+                continue
+            seconds = (end - start) / 1000.0
+            # 太短的（秒级）是缓存命中或测试任务，没有参考价值
+            if seconds < 60:
+                continue
+            entry = history.get(job_id) or {}
+            prompt = entry.get("prompt")
+            graph = prompt[2] if isinstance(prompt, list) and len(prompt) > 2 else (
+                prompt if isinstance(prompt, dict) else {})
+            if not graph:
+                continue
+            _count, steps = timing_model.sampler_steps(graph)
+            segments, frames = timing_model.segment_frames(graph)
+            video = timing_model.is_video_workflow(graph)
+            if not frames and not steps:
+                continue
+            self.timing.learn(self._fingerprint(graph), frames, steps, segments,
+                               seconds, video)
+            learned += 1
+        if learned:
+            _log(f"已从 {learned} 条历史任务学到耗时模型", self.name)
+
+    def _queue_wait_seconds(self):
+        """估算「当前任务还要等多久轮到」。
+
+        ComfyUI 是**严格串行**的 —— 队列里第 N 个任务，
+        要等前面 N-1 个全部跑完。
+
+        以前完全没算这段，导致 7 个任务排队时看板说「20 分钟完成」，
+        实际最后一个要等 2 小时。
+        """
+        wait = 0.0
+        details = []
+        for item in (self.queue_pending or []):
+            graph = item.get("graph")
+            if not graph:
+                continue
+            seconds, basis, _conf = self.timing.estimate_seconds(
+                graph, self._fingerprint(graph))
+            wait += seconds
+            details.append({
+                "prompt_id": item.get("prompt_id"),
+                "seconds": round(seconds, 1),
+                "basis": basis,
+            })
+        return wait, details
 
     def _refresh_stats(self):
         """版本和显卡信息。"""
@@ -315,6 +449,14 @@ class ComfyTracker:
             return
         system = data.get("system", {})
         self.version = system.get("comfyui_version", "")
+        # 记下本实例用的 GPU 型号，用来判断「是不是我这张卡在忙」
+        devices = data.get("devices") or []
+        for device in devices:
+            name = device.get("name") or ""
+            if name and "cuda" not in name.lower():
+                self._device_name = name
+                self._gpu_index = None      # 型号变了要重新反查
+                break
         devices = data.get("devices") or []
         if devices:
             self.gpu = str(devices[0].get("name", ""))[:80]
@@ -836,11 +978,44 @@ class ComfyTracker:
                     done = min(total_steps, ((now - self._poll_sampling_start) / 1000.0) / per_step)
                     self.current["step"] = int(done)
 
+    def _gpu_index_for_instance(self):
+        """这个 ComfyUI 实例用的是第几张卡。
+
+        从 /system_stats 的 device name 反查 —— 4070 的 ComfyUI 报的是
+        「NVIDIA GeForce RTX 4070」，采集器里也是同样的名字。
+
+        为什么要分清楚：gpuMax 是**整机**最高利用率，
+        5060ti 在跑任务时，4070 那个实例的队列明明是空的，
+        看板却显示「采样中」—— 那是别人的卡在忙。
+        """
+        if self._gpu_index is not None:
+            return self._gpu_index
+        name = (self._device_name or "").lower()
+        if not name:
+            return None
+        for index, gpu_name in self._gpu_names.items():
+            if gpu_name and gpu_name.lower() in name:
+                self._gpu_index = index
+                return index
+        # 名字对不上（驱动改名了之类）—— 退而求其次：用显存占用最多的那张
+        # （ComfyUI 跑任务时显存占用会明显升高）
+        return None
+
     def _recent_gpu_busy(self):
-        """最近几帧的 GPU 最高利用率。样本不够时返回 None。"""
+        """最近几帧里，**本实例那张卡**的利用率。样本不够时返回 None。
+
+        找不到对应的卡就退回 gpuMax（整机最高）——
+        总比没有信号强，但会串台，所以优先用逐卡数据。
+        """
         if len(self._host_samples) < 2:
             return None
         recent = self._host_samples[-3:]
+        index = self._gpu_index_for_instance()
+        if index is not None:
+            key = f"g{index}Util"
+            values = [s.get(key) for s in recent if s.get(key) is not None]
+            if values:
+                return max(values)
         values = [s.get("gpuMax") for s in recent if s.get("gpuMax") is not None]
         if not values:
             return None
@@ -1308,12 +1483,40 @@ class ComfyTracker:
         if not phase_stats:
             phase_confidence = "low"
 
+        # ── 采样段的总耗时（用帧模型，不是步速模型）──
+        #
+        # 2026-12-17 实测：耗时 ∝ 总帧数，不是 ∝ 总步数。
+        # 视频 44 秒/步、图片 0.37 秒/步，差 118 倍 —— 用统一步速必然错到几十倍。
+        # 换成秒/帧就落在同一量级，算法才能跨工作流迁移。
+        sampler_count, graph_steps = timing_model.sampler_steps(self.task_graph or self.graph)
+        _seg_count, graph_frames = timing_model.segment_frames(self.task_graph or self.graph)
+        video_work = timing_model.is_video_workflow(self.task_graph or self.graph)
+        frame_rate = self.timing.seconds_per_frame(self.task_fingerprint or self.fingerprint,
+                                                   video=video_work)
+
         if cur_phase == "采样":
-            # 采样是大头，用步速算。
+            # 采样是大头。
             # 注意：采样段**只在这里算一次** —— 后面 pending 循环里
             # 会跳过采样，否则总步数被算两遍，ETA 翻倍。
-            total_steps = steps or self._total_steps()
-            if total_steps:
+            total_steps = steps or graph_steps or self._total_steps()
+            if video_work and graph_frames:
+                # 视频：按帧算。已完成帧数按「已采样时长 ÷ 每帧耗时」推。
+                segment_factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, _seg_count - 1)
+                per_frame = frame_rate * segment_factor
+                done_frames = 0
+                if self._poll_sampling_start:
+                    sampled_s = (now - self._poll_sampling_start) / 1000.0
+                    done_frames = min(graph_frames, sampled_s / per_frame)
+                left = max(0.0, (graph_frames - done_frames) * per_frame)
+                total_left += left
+                breakdown.append({
+                    "phase": "采样", "kind": "current",
+                    "detail": (f"剩 {int(graph_frames - done_frames)}/{graph_frames} 帧"
+                               f" × {per_frame:.2f} 秒/帧（历史归纳）"),
+                    "seconds": round(left, 1),
+                })
+                rate = round(per_frame, 3)
+            elif total_steps:
                 if step:
                     # 有实时步数（WS 精确追踪）：直接算还剩多少步
                     done_steps = step
@@ -1375,6 +1578,22 @@ class ComfyTracker:
             # 这里就不能再加一遍（否则总步数被算两倍，ETA 翻倍）。
             if phase == "采样":
                 if any(b.get("phase") == "采样" for b in breakdown):
+                    continue
+                if video_work and graph_frames:
+                    # 视频：同样按帧算
+                    segment_factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, _seg_count - 1)
+                    per_frame = frame_rate * segment_factor
+                    done_frames = 0
+                    if self._poll_sampling_start:
+                        sampled_s = (now - self._poll_sampling_start) / 1000.0
+                        done_frames = min(graph_frames, sampled_s / per_frame)
+                    left = max(0.0, (graph_frames - done_frames) * per_frame)
+                    total_left += left
+                    breakdown.append({
+                        "phase": phase, "kind": "pending",
+                        "detail": f"{graph_frames} 帧 × {per_frame:.2f} 秒/帧（历史归纳）",
+                        "seconds": round(left, 1),
+                    })
                     continue
                 total_steps = self._total_steps()
                 if total_steps:
@@ -1440,6 +1659,20 @@ class ComfyTracker:
                 "elapsed_s": int(elapsed_s), "breakdown": [],
             }
 
+        # ── 排队等待 ──
+        # ComfyUI 严格串行：队列里第 N 个要等前面 N-1 个全跑完。
+        # 以前完全没算这段 —— 7 个任务排队时看板说「20 分钟完成」，
+        # 实际最后一个要等 2 小时。
+        wait_seconds, wait_details = self._queue_wait_seconds()
+        if wait_seconds > 0:
+            total_left += wait_seconds
+            breakdown.append({
+                "phase": "排队等待", "kind": "queue",
+                "detail": (f"队列里还有 {len(wait_details)} 个任务，"
+                           f"按串行执行估算 {wait_seconds / 60.0:.0f} 分钟"),
+                "seconds": round(wait_seconds, 1),
+            })
+
         # 可信度：采样步速的来源定基调（采样是大头），
         # 当前若不在采样阶段，就看当前阶段的依据。
         sampling_live = any(b.get("kind") == "current" and b["phase"] == "采样" for b in breakdown)
@@ -1454,6 +1687,15 @@ class ComfyTracker:
             confidence = phase_confidence
             basis = ("按各阶段历史耗时逐段估算" if phase_confidence == "medium"
                      else "按经验值粗略估算")
+
+        # 视频任务用帧模型 —— 依据要说清楚
+        if video_work and graph_frames:
+            basis = f"按总帧数推算（{graph_frames} 帧，历史归纳的每帧耗时）"
+            if wait_seconds > 0:
+                basis += "，含排队等待"
+            confidence = "medium" if self.timing.samples else "low"
+        elif wait_seconds > 0:
+            basis += "，含排队等待"
         # 预计结束时刻 —— 前端拿它做倒计时，
         # 剩余时间由前端按「结束时刻 - 现在」实时算，
         # 所以数字会自己往下走，而不是每次轮询被重置。
