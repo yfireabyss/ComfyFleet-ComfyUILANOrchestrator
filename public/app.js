@@ -206,8 +206,13 @@ function machineCard(machine, index) {
 
         <div class="flex flex-wrap items-center gap-1.5">
           ${assignPicker(machine)}
-          <input type="number" min="1" class="field !py-1.5 !text-[12px] w-16 shrink-0" data-count-for="${esc(machine.name)}"
-                 value="${esc(count)}" placeholder="${state.defaultCount}" title="这台机器跑几次" />
+          <span class="flex shrink-0 items-center gap-1 text-[12px] text-ios-gray">
+            <span>跑</span>
+            <input type="number" min="1" class="field !py-1.5 !text-[12px] w-14 text-center" data-count-for="${esc(machine.name)}"
+                   value="${esc(count)}" placeholder="${state.defaultCount}"
+                   title="这台机器跑几次。留空则用工作流页的「每台默认」" />
+            <span>次</span>
+          </span>
           <button class="btn-tiny" data-edit="${index}">编辑</button>
           <button class="btn-tiny danger" data-remove="${index}">移除</button>
         </div>
