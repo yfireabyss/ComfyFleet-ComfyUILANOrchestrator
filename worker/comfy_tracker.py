@@ -28,21 +28,12 @@ except ImportError:  # pragma: no cover
     websocket = None
 
 
-def _log(message):
+def _log(message, tag="?"):
     try:
         import sys
-        print(f"[comfy:{name_hint}] {message}", file=sys.stdout, flush=True)
+        print(f"[comfy:{tag}] {message}", file=sys.stdout, flush=True)
     except Exception:
         pass
-
-
-# _log 在类外用不到实例名，这里用一个模块级变量记下最近一次的实例名
-name_hint = "?"
-
-
-def _set_hint(value):
-    global name_hint
-    name_hint = value
 
 
 # class_type → 中文阶段。按「先命中先算」处理，所以更具体的写在前面。
@@ -239,19 +230,18 @@ class ComfyTracker:
             return
         ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://")
         ws_url += f"/ws?clientId={self.client_id}"
-        _set_hint(self.name)
         attempt = 0
         while not self.stop_flag:
             try:
                 def on_open(_ws):
-                    _log("WebSocket 已连接")
+                    _log("WebSocket 已连接", self.name)
                     globals()['_ws_open'] = True
 
                 def on_error(_ws, err):
-                    _log(f"WebSocket 错误: {str(err)[:150]}")
+                    _log(f"WebSocket 错误: {str(err)[:150]}", self.name)
 
                 def on_close(_ws, code, msg):
-                    _log(f"WebSocket 断开 code={code} {str(msg)[:100]}")
+                    _log(f"WebSocket 断开 code={code} {str(msg)[:100]}", self.name)
 
                 self._ws = websocket.WebSocketApp(
                     ws_url,
@@ -262,10 +252,10 @@ class ComfyTracker:
                 )
                 self._ws.run_forever(ping_interval=20, ping_timeout=10)
             except Exception as exc:
-                _log(f"WebSocket 异常: {str(exc)[:150]}")
+                _log(f"WebSocket 异常: {str(exc)[:150]}", self.name)
             attempt += 1
             if attempt <= 3 or attempt % 20 == 0:
-                _log(f"第 {attempt} 次重连")
+                _log(f"第 {attempt} 次重连", self.name)
             time.sleep(3)
 
     def _on_message(self, _ws, raw):
@@ -281,9 +271,9 @@ class ComfyTracker:
                 # progress 事件很密集，只在前几条打
                 if not getattr(self, "_logged_progress", 0) < 2:
                     self._logged_progress = getattr(self, "_logged_progress", 0) + 1
-                    _log(f"progress 事件 node={data.get('node')} {data.get('value')}/{data.get('max')}")
+                    _log(f"progress node={data.get('node')} {data.get('value')}/{data.get('max')}", self.name)
             else:
-                _log(f"{kind} node={data.get('node')} prompt={str(data.get('prompt_id'))[:8]}")
+                _log(f"{kind} node={data.get('node')} prompt={str(data.get('prompt_id'))[:8]}", self.name)
 
         if kind == "execution_start":
             prompt_id = data.get("prompt_id")
@@ -324,7 +314,9 @@ class ComfyTracker:
                     # node 为 null 表示这个 prompt 跑完了
                     self.current = None
                 else:
-                    class_type = self.node_types.get(str(node), "")
+                    # 节点 id → class_type 要从 prompt 图里查。
+                    # /object_info 的键是 class_type 本身，不是节点 id，用它查不到。
+                    class_type = self._class_of(node)
                     # 换节点 = 上一个节点跑完了
                     previous = self.current.get("node")
                     if previous is not None and previous != node:
@@ -351,7 +343,7 @@ class ComfyTracker:
                     if not self.sampling_start:
                         self.sampling_start = int(time.time() * 1000)
                 if node is not None:
-                    class_type = self.node_types.get(str(node), "")
+                    class_type = self._class_of(node)
                     if class_type:
                         self.current["class_type"] = class_type
                         self.current["phase"] = phase_for(class_type)
@@ -367,6 +359,17 @@ class ComfyTracker:
                 self.current = None
 
     # ------------------------------------------------------------------ ETA
+
+    def _class_of(self, node_id):
+        """节点 id → class_type。
+
+        来源是当前任务的 prompt 图（从 /queue 拿到的）。
+        /object_info 的键是 class_type 本身，不是节点 id，靠它查节点类型是查不到的。
+        """
+        node = self.graph.get(str(node_id))
+        if isinstance(node, dict):
+            return node.get("class_type", "")
+        return ""
 
     @staticmethod
     def _fingerprint(graph):
@@ -436,6 +439,9 @@ class ComfyTracker:
         """
         now = int(time.time() * 1000)
         cur = self.current
+        # 没有正在执行的任务就不显示预测
+        if cur is None and not self.queue_running:
+            return None
         # 任务起点：优先用 execution_start 的时刻；没有就用第一次在队列里看到的时刻
         task_start = self.task_start
         if not task_start and cur:
