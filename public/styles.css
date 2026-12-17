@@ -368,3 +368,35 @@ select.field { appearance: none; background-image: none; }
   .task-row .task-bar { flex: 1; min-width: 80px; }
 }
 
+
+/* ═══════════════════════ 监控看板专用样式 ═══════════════════════ */
+
+/* 总览四宫格：一行四列，比两行两列省一半竖向空间 */
+#overview { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 639px) {
+  #overview { gap: 5px !important; }
+  #overview .stat { padding: 8px 4px; align-items: center; text-align: center; border-radius: 10px; }
+  #overview .stat-value { font-size: 16px; }
+  #overview .stat-label { font-size: 9.5px; white-space: nowrap; letter-spacing: -0.02em; }
+}
+
+/* 任务行：手机上纵向排，宽屏横排 */
+.task-row {
+  border-radius: 12px; border: 1px solid rgba(0, 0, 0, 0.07);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
+}
+.dark .task-row { border-color: rgba(255, 255, 255, 0.09); }
+.task-row.stalled { border-color: rgba(255, 59, 48, 0.5); background: rgba(255, 59, 48, 0.06); }
+.task-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; }
+.task-name { font-weight: 600; font-size: 13px; }
+.task-meta { color: var(--label2); font-family: var(--font-mono, monospace); font-size: 11px; }
+.task-bar { height: 4px; border-radius: 999px; background: rgba(120, 120, 128, 0.2); overflow: hidden; }
+.task-bar > div { height: 100%; border-radius: 999px; background: var(--blue); transition: width 0.3s; }
+
+/* 队列项 */
+.queue-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  border-radius: 10px; padding: 8px 10px; font-size: 12px;
+  background: var(--fill);
+}
+.queue-row.zombie { background: rgba(255, 149, 0, 0.12); }

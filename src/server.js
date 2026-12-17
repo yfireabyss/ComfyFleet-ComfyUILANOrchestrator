@@ -21,6 +21,7 @@ import { checkMachine, describeMissing, summarize } from './preflight.js';
 import { restartMachine } from './restart.js';
 import { HistoryStore } from './history.js';
 import { ZOMBIE_STALE_AFTER, clearZombies, findZombies, zombieWatcher } from './zombie.js';
+import { MonitorStore } from './monitor.js';
 import { MetricsStore } from './metrics.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
@@ -70,6 +71,22 @@ const listeners = new Set();
  */
 /** 历史任务存储：JSONL 追加，最多保留 500 条。 */
 const history = new HistoryStore(path.join(APP_ROOT, 'history', 'batches.jsonl'));
+
+/**
+ * 监控：worker 列表写在配置的 workers 段。
+ * 第一阶段只有监控，调度相关的功能后面再接。
+ */
+const monitorConfig = loadFleet();
+const monitor = new MonitorStore({
+  machines: (monitorConfig.workers || []).map((w) => ({
+    name: w.name,
+    label: w.label || w.name,
+    url: w.url,
+    timeout: w.timeout || 8000,
+  })),
+  pollInterval: monitorConfig.monitor?.pollInterval || 3000,
+});
+monitor.start((snap) => broadcast({ type: 'monitor', ...snap }));
 
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
@@ -533,6 +550,32 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { machine, points: metrics.get(machine, minutes) });
     }
     return sendJson(res, 200, { summary: metrics.summary(), intervalMs: metrics.intervalMs });
+  }
+
+  // ── 监控 ──────────────────────────────────────────────────────────────
+  if (route === '/api/monitor' && req.method === 'GET') {
+    // 全部机器的最新快照
+    return sendJson(res, 200, monitor.snapshot());
+  }
+
+  if (route === '/api/monitor/series' && req.method === 'GET') {
+    // 历史曲线：?machine=名字&minutes=60
+    const url = new URL(req.url, 'http://x');
+    const machine = url.searchParams.get('machine');
+    const minutes = Math.max(1, Math.min(7 * 24 * 60, Number(url.searchParams.get('minutes')) || 60));
+    if (!machine) return sendJson(res, 400, { error: '缺少 machine 参数' });
+    return sendJson(res, 200, { machine, minutes, points: monitor.series(machine, minutes) });
+  }
+
+  if (route === '/api/monitor/workers' && req.method === 'GET') {
+    // worker 清单
+    return sendJson(res, 200, { workers: monitor.machines });
+  }
+
+  if (route === '/api/monitor/refresh' && req.method === 'POST') {
+    // 立刻拉一次，不等轮询
+    await monitor.pollAll();
+    return sendJson(res, 200, monitor.snapshot());
   }
 
   if (route === '/api/zombie') {

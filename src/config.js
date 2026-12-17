@@ -38,6 +38,28 @@ export const COLLECT_DEFAULTS = {
   overwrite: false,
 };
 
+/** 被监控的机器（worker）。监控这块和调度是分开的两套东西。 */
+export const WORKER_DEFAULTS = {
+  label: '',
+  timeout: 8000,
+};
+
+/** 监控相关设置 */
+export const MONITOR_DEFAULTS = {
+  pollInterval: 3000, // ms，服务端拉一次 worker 的间隔
+};
+
+function normalizeWorker(raw, index) {
+  if (!raw || typeof raw !== 'object') throw new ConfigError(`bad worker entry: ${JSON.stringify(raw)}`);
+  if (!raw.url) throw new ConfigError(`worker entry ${index + 1} has no "url"`);
+  return {
+    name: String(raw.name || raw.url),
+    label: raw.label ? String(raw.label) : '',
+    url: String(raw.url).trim(),
+    timeout: Number(raw.timeout ?? WORKER_DEFAULTS.timeout) || WORKER_DEFAULTS.timeout,
+  };
+}
+
 export function baseUrl(machine) {
   return `${machine.scheme || 'http'}://${machine.host}:${machine.port}`;
 }
@@ -72,6 +94,8 @@ export function emptyFleet() {
     fleet: { ...FLEET_DEFAULTS },
     collect: { ...COLLECT_DEFAULTS },
     machines: [],
+    workers: [],
+    monitor: { ...MONITOR_DEFAULTS },
   };
 }
 
@@ -94,10 +118,14 @@ export function normalizeFleet(raw) {
     if (seen.has(key)) throw new ConfigError(`duplicate machine name: ${machine.name}`);
     seen.add(key);
   }
+  const workers = (raw.workers || []).map(normalizeWorker);
   return {
     fleet: { ...FLEET_DEFAULTS, ...(raw.fleet || {}) },
     collect: { ...COLLECT_DEFAULTS, ...(raw.collect || {}) },
     machines,
+    // workers 与 monitor 是监控用的，之前这里没保留，配置里的 worker 会被丢掉
+    workers,
+    monitor: { ...MONITOR_DEFAULTS, ...(raw.monitor || {}) },
   };
 }
 
