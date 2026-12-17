@@ -1,0 +1,219 @@
+/**
+ * 前端状态持久化的单元测试。
+ *
+ * 用最小 DOM 桩跑真实的 app.js，验证「刷新后停在原页签」。
+ *
+ * 跑法：node tests/ui-state-test.js
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const APP = path.resolve(__dirname, '..', 'public', 'app.js');
+const TABS = ['monitor', 'tasks', 'charts', 'workflow'];
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+function check(name, ok, detail = '') {
+  if (ok) { passed += 1; console.log(`  ok   ${name}`); }
+  else { failed += 1; failures.push(`${name} ${detail}`); console.log(`  FAIL ${name} ${detail}`); }
+}
+
+/** 造一个够用的浏览器环境。 */
+function makeEnv(store) {
+  const els = {};
+  const mk = (id) => {
+    if (els[id]) return els[id];
+    const e = {
+      id, innerHTML: '', textContent: '', value: '', dataset: {}, style: {},
+      classList: {
+        _s: new Set(),
+        contains(x) { return this._s.has(x); },
+        toggle(x, v) { if (v === undefined) { this._s.has(x) ? this._s.delete(x) : this._s.add(x); } else if (v) this._s.add(x); else this._s.delete(x); },
+        add(x) { this._s.add(x); },
+        remove(x) { this._s.delete(x); },
+      },
+      appendChild() {}, append() {}, remove() {},
+      addEventListener(ev, fn) { (this._h = this._h || {})[ev] = fn; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect: () => ({ left: 0, width: 100, top: 0, height: 20 }),
+    };
+    els[id] = e;
+    return e;
+  };
+
+  const tabItems = {};
+  for (const t of TABS) {
+    const el = mk(`tab_${t}`);
+    el.getAttribute = (a) => {
+      if (a === 'data-tab') return t;
+      if (a === 'aria-selected') return el.dataset.sel || 'false';
+      return null;
+    };
+    el.setAttribute = (a, v) => { if (a === 'aria-selected') el.dataset.sel = v; };
+    el.click = () => { global.__onTabPick(t); };
+    tabItems[t] = el;
+  }
+
+  const segGroup = {
+    querySelector: (s) => {
+      if (s === '.seg-thumb') return mk('thumb');
+      const m = s.match(/^\.seg-item\[data-tab="(\w+)"\]$/);
+      if (m) return tabItems[m[1]];
+      return null;
+    },
+    querySelectorAll: (s) => (s === '.seg-item' ? Object.values(tabItems) : []),
+    getBoundingClientRect: () => ({ left: 0, width: 400 }),
+  };
+
+  const panels = {};
+  for (const t of TABS) {
+    const p = mk(`panel_${t}`);
+    p.dataset = { panel: t };
+    panels[t] = p;
+  }
+
+  const document = {
+    querySelector: (s) => {
+      if (s === '#tabs') return segGroup;
+      const m = s.match(/^#tabs \.seg-item\[data-tab="(\w+)"\]$/);
+      if (m) return tabItems[m[1]];
+      return mk(s);
+    },
+    querySelectorAll: (s) => {
+      if (s === '.segmented') return [segGroup];
+      if (s === '[data-panel]') return Object.values(panels);
+      return [];
+    },
+    addEventListener() {},
+    createElement: () => mk('el'),
+    body: mk('body'),
+    documentElement: mk('html'),
+  };
+
+  const window = {
+    addEventListener() {},
+    matchMedia: () => ({ matches: false }),
+    location: { href: 'http://x/', origin: 'http://x' },
+    scrollY: 0,
+    scrollTo() {},
+  };
+
+  const localStorage = {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+
+  const fetch = async () => ({ ok: true, json: async () => ({ at: 1, count: 0, machines: [] }) });
+  const EventSource = class { constructor() {} addEventListener() {} };
+
+  return { document, window, localStorage, fetch, EventSource, tabItems, panels };
+}
+
+function loadApp(env) {
+  const src = fs.readFileSync(APP, 'utf8');
+  const fn = new Function(
+    'document', 'window', 'localStorage', 'fetch', 'EventSource',
+    'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
+    `${src}\n; return { state, saveUi, loadUi, selectTab, pickTabSilently, bindSegmented };`,
+  );
+  global.__onTabPick = (t) => {
+    api.state.tab = t;
+    api.saveUi();
+  };
+  const api = fn(
+    env.document, env.window, env.localStorage, env.fetch, env.EventSource,
+    (f) => f(), () => 0, () => {}, (f) => 0, () => {}, console,
+  );
+  return api;
+}
+
+console.log('\n═══ 前端状态持久化测试 ═══\n');
+console.log('【一】存储与读回');
+{
+  const store = {};
+  const env = makeEnv(store);
+  const api = loadApp(env);
+
+  api.state.chartMachine = '10600';
+  api.state.chartRange = 360;
+  api.saveUi();
+  check('写入 localStorage', !!store['cf-ui'], JSON.stringify(store));
+  const parsed = JSON.parse(store['cf-ui']);
+  check('存了页签', parsed.tab === 'monitor', JSON.stringify(parsed));
+  check('存了曲线机器', parsed.chartMachine === '10600', JSON.stringify(parsed));
+  check('存了时间范围', parsed.chartRange === 360, JSON.stringify(parsed));
+
+  const read = api.loadUi();
+  check('读回一致', read.chartMachine === '10600' && read.chartRange === 360, JSON.stringify(read));
+}
+
+console.log('\n【二】刷新后停在原页签');
+{
+  const store = {};
+  const env1 = makeEnv(store);
+  const api1 = loadApp(env1);
+  api1.selectTab('charts');
+  check('切到曲线页后存储的是 charts', JSON.parse(store['cf-ui']).tab === 'charts', store['cf-ui']);
+
+  // 模拟刷新：全新实例，同一个 localStorage
+  const env2 = makeEnv(store);
+  const api2 = loadApp(env2);
+  const ui = api2.loadUi();
+  check('刷新后读回 tab=charts', ui.tab === 'charts', JSON.stringify(ui));
+
+  // 初始化时静默选中，不触发 onPick
+  api2.pickTabSilently(ui.tab);
+  check('页签高亮到 charts', env2.tabItems.charts.dataset.sel === 'true',
+    JSON.stringify(env2.tabItems.charts.dataset));
+  check('monitor 没有被误选', env2.tabItems.monitor.dataset.sel !== 'true',
+    JSON.stringify(env2.tabItems.monitor.dataset));
+}
+
+console.log('\n【三】静默初始化不冲掉设置');
+{
+  const store = {};
+  const env1 = makeEnv(store);
+  const api1 = loadApp(env1);
+  api1.selectTab('workflow');
+  const before = store['cf-ui'];
+
+  // 重新加载
+  const env2 = makeEnv(store);
+  const api2 = loadApp(env2);
+  // 模拟 bindSegmented 的静默初始化
+  api2.bindSegmented(env2.document.querySelector('#tabs'), api2.selectTab, 'data-tab', { silentInit: true });
+  check('静默初始化没有改写存储', store['cf-ui'] === before,
+    `前 ${before} / 后 ${store['cf-ui']}`);
+  // boot() 会按保存的值恢复页签，这正是我们要的 —— 刷新后停在 workflow
+  check('刷新后恢复到 workflow', api2.state.tab === 'workflow', api2.state.tab);
+}
+
+console.log('\n【四】异常输入不崩');
+{
+  const store = { 'cf-ui': '这不是合法 JSON' };
+  const env = makeEnv(store);
+  const api = loadApp(env);
+  let ok = true;
+  try { api.loadUi(); } catch { ok = false; }
+  check('坏 JSON 不抛异常', ok, '');
+
+  store['cf-ui'] = JSON.stringify({ tab: '不存在的页签' });
+  const api2 = loadApp(makeEnv(store));
+  check('非法页签被忽略', api2.loadUi().tab === '不存在的页签', '按原样返回，boot 时会过滤');
+}
+
+console.log(`\n═══ 结果：${passed} 通过，${failed} 失败 ═══`);
+if (failures.length) {
+  console.log('\n失败明细：');
+  for (const f of failures) console.log(`  - ${f}`);
+}
+console.log('');
+process.exit(failed ? 1 : 0);

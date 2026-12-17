@@ -26,6 +26,9 @@ const state = {
   chartMachine: '',
   chartRange: 60,
   expanded: new Set(),
+  archive: [],
+  phaseStats: null,
+  archiveInstance: '',
 };
 
 /**
@@ -138,11 +141,17 @@ function moveThumb(group) {
   thumb.style.transform = `translateX(${rect.left - parent.left}px)`;
 }
 
-function bindSegmented(group, onPick, attribute) {
+/**
+ * 绑定分段控件。
+ *
+ * silentInit 为 true 时，初始化只摆好选中样式，不触发 onPick ——
+ * 否则初始化会强制选中第一项，把「刷新后要停在原页签」的设置冲掉。
+ */
+function bindSegmented(group, onPick, attribute, { silentInit = false } = {}) {
   if (!group) return;
   const items = Array.from(group.querySelectorAll('.seg-item'));
   const thumb = group.querySelector('.seg-thumb');
-  const select = (item) => {
+  const select = (item, silent = false) => {
     items.forEach((i) => i.setAttribute('aria-selected', String(i === item)));
     if (thumb) {
       const parent = group.getBoundingClientRect();
@@ -150,11 +159,29 @@ function bindSegmented(group, onPick, attribute) {
       thumb.style.width = `${rect.width}px`;
       thumb.style.transform = `translateX(${rect.left - parent.left}px)`;
     }
-    onPick(item.getAttribute(attribute));
+    if (!silent) onPick(item.getAttribute(attribute));
   };
   items.forEach((item) => item.addEventListener('click', () => select(item)));
   const first = items.find((i) => i.getAttribute('aria-selected') === 'true') || items[0];
-  if (first) requestAnimationFrame(() => select(first));
+  if (first) requestAnimationFrame(() => select(first, silentInit));
+}
+
+/** 选中指定的页签（不经过 onPick，调用方自己处理）。 */
+function pickTabSilently(tab) {
+  const group = $('#tabs');
+  if (!group) return false;
+  const item = group.querySelector(`.seg-item[data-tab="${tab}"]`);
+  if (!item) return false;
+  const items = Array.from(group.querySelectorAll('.seg-item'));
+  const thumb = group.querySelector('.seg-thumb');
+  items.forEach((i) => i.setAttribute('aria-selected', String(i === item)));
+  if (thumb) {
+    const parent = group.getBoundingClientRect();
+    const rect = item.getBoundingClientRect();
+    thumb.style.width = `${rect.width}px`;
+    thumb.style.transform = `translateX(${rect.left - parent.left}px)`;
+  }
+  return true;
 }
 
 function selectTab(tab) {
@@ -162,6 +189,7 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'charts') loadSeries();
+  if (tab === 'archive') loadArchive();
 }
 
 // ─────────────────────────────────────────────── 总览
@@ -368,6 +396,18 @@ function renderHosts() {
 
 // ─────────────────────────────────────────────── 任务页
 
+/** ETA 的分段明细。 */
+function etaBreakdown(eta) {
+  const parts = eta?.breakdown || [];
+  if (!parts.length) return '';
+  return `<div class="mt-1.5 space-y-0.5 rounded-lg bg-black/4 dark:bg-white/8 p-2">
+    ${parts.map((b) => `<div class="flex items-baseline justify-between gap-2 text-[11px]">
+      <span class="text-ios-gray">${b.kind === 'current' ? '当前' : '后续'} · ${esc(b.phase)}</span>
+      <span class="font-mono">${esc(b.detail || '')}</span>
+    </div>`).join('')}
+  </div>`;
+}
+
 function renderTasks() {
   const live = $('#live-tasks');
   const queue = $('#queue-list');
@@ -411,6 +451,7 @@ function renderTasks() {
         <span class="font-mono font-semibold">${esc(etaText)}
           <span class="text-[11px] font-normal text-ios-gray">${esc(eta.basis || '')}</span></span>
       </div>
+      ${etaBreakdown(eta)}
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
 
@@ -427,6 +468,119 @@ function renderTasks() {
       <span>${esc(r.machine)}</span>
       <span class="text-ios-gray">${esc(r.comfy.name)} · ${r.rec.file_count || 0} 个文件</span>
     </div>`).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
+}
+
+// ─────────────────────────────────────────────── 任务档案
+
+/** 阶段耗时统计表。 */
+function renderPhaseStats() {
+  const box = $('#phase-stats');
+  if (!box) return;
+  const stats = state.phaseStats?.phases || {};
+  const taskCount = state.phaseStats?.task_count || 0;
+  if (!taskCount) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有任务档案。等有任务跑完并归档后，这里会显示各阶段的平均耗时。</p>';
+    return;
+  }
+  const rows = Object.entries(stats).sort((a, b) => (b[1].avg_s || 0) - (a[1].avg_s || 0));
+  const max = Math.max(...rows.map((r) => r[1].avg_s || 0), 1);
+  box.innerHTML = rows.map(([phase, item]) => `
+    <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
+      <div class="flex items-baseline justify-between gap-2 text-[12px]">
+        <span class="font-medium">${esc(phase)}</span>
+        <span class="font-mono">${item.avg_s ?? '—'} 秒</span>
+      </div>
+      <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-black/8 dark:bg-white/12">
+        <div class="h-full rounded-full bg-ios-blue" style="width:${((item.avg_s || 0) / max * 100).toFixed(1)}%"></div>
+      </div>
+      <div class="mt-1 flex flex-wrap gap-x-3 text-[11px] text-ios-gray">
+        <span>${item.tasks} 个任务</span>
+        ${item.nodes ? `<span>${item.nodes} 个节点</span>` : ''}
+        ${item.avg_step_s ? `<span>每步 ${item.avg_step_s} 秒</span>` : ''}
+      </div>
+    </div>`).join('');
+}
+
+/** 一个任务的节点时间线。 */
+function timelineView(record) {
+  const timeline = record.timeline || [];
+  if (!timeline.length) return '';
+  return `<div class="mt-2 space-y-1">${timeline.map((n) => `
+    <div class="flex items-baseline justify-between gap-2 text-[11px]">
+      <span class="text-ios-gray">节点 ${esc(n.node)} · ${esc(n.class_type || '')}</span>
+      <span class="font-mono">${n.duration_s != null ? `${n.duration_s}s` : '进行中'}</span>
+    </div>`).join('')}</div>`;
+}
+
+/** 一个任务的采样步时间。 */
+function stepView(record) {
+  const steps = record.step_times || [];
+  if (steps.length < 2) return '';
+  const first = steps[0];
+  const last = steps[steps.length - 1];
+  const span = last.step - first.step;
+  if (span <= 0) return '';
+  const per = ((last.at - first.at) / 1000) / span;
+  return `<div class="text-[11px] text-ios-gray">采样 ${last.step} 步 · 每步 ${per.toFixed(2)} 秒</div>`;
+}
+
+function renderArchive() {
+  const box = $('#archive-list');
+  if (!box) return;
+  const records = state.archive || [];
+  if (!records.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有任务档案。</p>';
+    return;
+  }
+  box.innerHTML = records.map((r) => {
+    const id = String(r.prompt_id || '').slice(0, 12);
+    const when = r.finished_at ? new Date(r.finished_at).toLocaleString('zh-CN') : '';
+    const phases = Object.entries(r.phases || {})
+      .map(([k, v]) => `${esc(k)} ${v.avg_s ?? '—'}s`).join(' · ');
+    const samples = (r.host_samples || []).length;
+    const isOpen = state.expanded.has(id);
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <span class="font-mono text-[12px]">${esc(id)}</span>
+        <span class="text-[12px] font-semibold">${r.duration_s ?? '—'} 秒</span>
+      </div>
+      <div class="mt-1 flex flex-wrap gap-x-3 text-[11px] text-ios-gray">
+        <span>${esc(r.instance || '')}</span>
+        ${when ? `<span>${esc(when)}</span>` : ''}
+        <span>${(r.timeline || []).length} 个节点</span>
+        ${samples ? `<span>${samples} 帧主机采样</span>` : ''}
+      </div>
+      ${phases ? `<div class="mt-1 text-[11px] text-ios-gray">${phases}</div>` : ''}
+      ${stepView(r)}
+      <button class="btn-tiny mt-1.5" data-archive-toggle="${esc(id)}">${isOpen ? '收起时间线' : '展开时间线'}</button>
+      ${isOpen ? timelineView(r) : ''}
+    </div>`;
+  }).join('');
+}
+
+async function loadArchive() {
+  try {
+    const [tasks, phases] = await Promise.all([
+      api('api/tasks'),
+      api('api/tasks/phases'),
+    ]);
+    state.archive = tasks.records || [];
+    state.phaseStats = phases;
+
+    // 实例下拉
+    const select = $('#archive-instance');
+    if (select) {
+      const instances = [...new Set(state.archive.map((r) => r.instance).filter(Boolean))];
+      const current = state.archiveInstance;
+      select.innerHTML = '<option value="">全部实例</option>'
+        + instances.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join('');
+      select.value = current && instances.includes(current) ? current : '';
+    }
+    renderPhaseStats();
+    renderArchive();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 // ─────────────────────────────────────────────── 曲线图
@@ -620,6 +774,7 @@ async function poll() {
     }));
     renderAll();
     if (state.tab === 'charts') loadSeries();
+    if (state.tab === 'archive') loadArchive();
   } catch (err) {
     // 静默重试，不打断用户
   }
@@ -646,13 +801,16 @@ async function boot() {
   if (typeof ui.auto === 'boolean') state.auto = ui.auto;
 
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
-  $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab');
+  // 静默初始化：不触发 onPick，否则会把保存的页签冲回第一个
+  $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab', { silentInit: true });
   window.addEventListener('resize', () => $$('.segmented').forEach(moveThumb));
 
-  // 恢复页签：bindSegmented 会把第一项设为选中，这里按保存的页签重选
+  // 恢复上次停留的页签
   if (state.tab !== 'monitor') {
-    const target = $(`#tabs .seg-item[data-tab="${state.tab}"]`);
-    if (target) target.click();
+    pickTabSilently(state.tab);
+    $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== state.tab));
+    if (state.tab === 'charts') loadSeries();
+    if (state.tab === 'archive') loadArchive();
   }
   const autoBtn = $('#auto-toggle');
   if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
@@ -661,6 +819,16 @@ async function boot() {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
+    if (action === 'load-archive') loadArchive();
+
+    // 展开/收起任务时间线
+    const toggle = event.target.closest('[data-archive-toggle]');
+    if (toggle) {
+      const id = toggle.dataset.archiveToggle;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      renderArchive();
+    }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
@@ -672,6 +840,15 @@ async function boot() {
         || action === 'browse-destination' || action === 'open-destination') {
       toast('派活调度是第二阶段的功能，还没接入', 'error');
     }
+  });
+
+  $('#archive-instance')?.addEventListener('change', (e) => {
+    state.archiveInstance = e.target.value;
+    const all = state.archive;
+    state.archive = state.archiveInstance
+      ? all.filter((r) => r.instance === state.archiveInstance)
+      : all;
+    renderArchive();
   });
 
   $('#chart-machine')?.addEventListener('change', (e) => {

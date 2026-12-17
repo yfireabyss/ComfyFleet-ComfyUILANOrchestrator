@@ -668,6 +668,68 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { workers: monitor.machines });
   }
 
+  // GET /api/tasks —— 任务档案（永久保存）
+  if (route === '/api/tasks' && req.method === 'GET') {
+    const url = new URL(req.url, 'http://x');
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit')) || 100));
+    const instance = url.searchParams.get('instance') || '';
+    // 找每个 worker 问任务档案
+    const results = await Promise.all(monitor.machines.map(async (m) => {
+      try {
+        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return (data.records || []).map((r) => ({ ...r, worker: m.name }));
+      } catch {
+        return [];
+      }
+    }));
+    const all = results.flat().sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
+    const filtered = instance ? all.filter((r) => r.instance === instance || r.worker === instance) : all;
+    return sendJson(res, 200, { count: filtered.length, records: filtered.slice(0, limit) });
+  }
+
+  // GET /api/tasks/phases —— 各阶段耗时统计
+  if (route === '/api/tasks/phases' && req.method === 'GET') {
+    const results = await Promise.all(monitor.machines.map(async (m) => {
+      try {
+        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks/phases`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) return { phases: {}, task_count: 0 };
+        return await resp.json();
+      } catch {
+        return { phases: {}, task_count: 0 };
+      }
+    }));
+    // 合并各 worker 的阶段统计
+    const merged = {};
+    let total = 0;
+    for (const item of results) {
+      total += item.task_count || 0;
+      for (const [phase, row] of Object.entries(item.phases || {})) {
+        const agg = merged[phase] || { tasks: 0, total_s: 0.0, nodes: 0, step_total: 0.0, step_tasks: 0 };
+        agg.tasks += row.tasks || 0;
+        agg.total_s += (row.avg_s || 0) * (row.tasks || 0);
+        agg.nodes += row.nodes || 0;
+        if (row.avg_step_s) {
+          agg.step_total += row.avg_step_s * (row.tasks || 0);
+          agg.step_tasks += row.tasks || 0;
+        }
+      }
+    }
+    const phases = {};
+    for (const [phase, agg] of Object.entries(merged)) {
+      const row = { tasks: agg.tasks, nodes: agg.nodes };
+      if (agg.tasks) row.avg_s = Number((agg.total_s / agg.tasks).toFixed(2));
+      if (agg.step_tasks) row.avg_step_s = Number((agg.step_total / agg.step_tasks).toFixed(3));
+      phases[phase] = row;
+    }
+    return sendJson(res, 200, { phases, task_count: total });
+  }
+
   // GET /api/health —— 服务自身健康
   if (route === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, {

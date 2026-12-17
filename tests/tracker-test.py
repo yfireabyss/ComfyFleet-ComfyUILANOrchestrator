@@ -266,6 +266,68 @@ def test_fingerprint():
     check('改了类型指纹不同', t._fingerprint(g1) != t._fingerprint(g2), '')
 
 
+def test_queue_change_triggers_archive():
+    print('\n【十】队列变化触发归档')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.graph_nodes = len(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+
+    archived = []
+    t.on_task_done = lambda rec: archived.append(rec)
+
+    # 第一次刷新：队列里有个任务 → 应该开始跟踪
+    fake_queue = {
+        'queue_running': [[0, 'p9', build_graph(), {'client_id': 'someone-else'}, []]],
+        'queue_pending': [],
+    }
+    t._get = lambda path, timeout=6: fake_queue
+    t._refresh_queue()
+    check('任务开始被跟踪', t.task_start > 0, str(t.task_start))
+    check('图已快照', len(t.task_graph) == 7, str(len(t.task_graph)))
+
+    # 模拟任务跑了一会儿
+    t._host_samples = [
+        {'at': 1000 * i, 'gpuMax': 95 if i > 2 else 5, 'cpu': 40, 'mem': 70}
+        for i in range(10)
+    ]
+
+    # 队列空了 → 任务结束，应该归档
+    fake_queue['queue_running'] = []
+    t._refresh_queue()
+    check('任务结束后归档了', len(archived) == 1, f'归档数 {len(archived)}')
+    if archived:
+        rec = archived[0]
+        check('档案有 prompt_id', rec['prompt_id'] == 'p9', str(rec['prompt_id']))
+        check('档案有主机采样', len(rec['host_samples']) == 10, str(len(rec['host_samples'])))
+        check('档案有阶段统计', bool(rec['phases']), str(rec['phases']))
+        check('归档后状态已重置', t.task_start == 0, str(t.task_start))
+        check('归档后时间线已清空', len(t.timeline) == 0, str(t.timeline))
+
+
+def test_history_accumulation():
+    print('\n【十一】历史累积供 ETA 使用')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.fingerprint = t._fingerprint(t.graph)
+    phases = {
+        '加载模型': {'count': 1, 'total_s': 4.0, 'avg_s': 4.0},
+        '采样': {'count': 1, 'total_s': 20.0, 'avg_s': 20.0, 'avg_step_s': 1.0},
+    }
+    for i in range(3):
+        t._record_history(25.0, 0.8, 3.5, phases, 7)
+    records = t._history_for()
+    check('累积了 3 条历史', len(records) == 3, str(len(records)))
+    check('历史里有阶段耗时', '采样' in records[0]['phases'], str(records[0]))
+    stats = t._phase_stats(records)
+    check('阶段统计可用', stats.get('采样', {}).get('avg_s') == 20.0, str(stats))
+    check('采样步速可用', stats.get('采样', {}).get('avg_step_s') == 1.0, str(stats))
+    # 超过 20 条要裁剪
+    for i in range(25):
+        t._record_history(25.0, 0.8, 3.5, phases, 7)
+    check('历史最多留 20 条', len(t._history_for()) == 20, str(len(t._history_for())))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -286,4 +348,6 @@ if __name__ == '__main__':
     test_task_record()
     test_gpu_inference()
     test_fingerprint()
+    test_queue_change_triggers_archive()
+    test_history_accumulation()
     report()

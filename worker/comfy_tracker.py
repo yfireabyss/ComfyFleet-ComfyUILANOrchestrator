@@ -133,6 +133,7 @@ class ComfyTracker:
         self._poll_node_index = 0
         self._poll_phase_start = 0
         self._poll_sampling_start = 0
+        self._tracked_prompt_id = ""   # 当前跟踪的是哪个 prompt
 
         self._thread = None
         self._ws = None
@@ -197,6 +198,8 @@ class ComfyTracker:
             self._host_samples = []
             self._poll_node_index = 0
             self._poll_phase_start = 0
+            self._poll_sampling_start = 0
+            self._tracked_prompt_id = ""
 
         # 运行中的任务，队列里带着完整的 prompt 图 —— 靠它知道总共多少节点、
         # 哪些是采样节点，才能预测还要多久。
@@ -208,23 +211,31 @@ class ComfyTracker:
                 self.first_seen.setdefault(str(entry[1]), now_ms)
         if running_raw and isinstance(running_raw[0], list) and len(running_raw[0]) > 2:
             graph = running_raw[0][2]
-            if isinstance(graph, dict) and graph and graph != self.graph:
+            prompt_id = str(running_raw[0][1]) if len(running_raw[0]) > 1 else ""
+            # 判断是不是新任务：**要靠 prompt_id，不能靠图的内容**。
+            # 同一个工作流跑第二次时图完全一样，dict 比较按内容，
+            # graph != self.graph 会是 False，新任务就被漏掉了。
+            is_new = prompt_id and prompt_id != self._tracked_prompt_id
+            if isinstance(graph, dict) and graph:
                 self.graph = graph
                 self.graph_nodes = len(graph)
                 self.fingerprint = self._fingerprint(graph)
-                if not self.task_start:
-                    # 队列里有任务但我们没看到 execution_start（worker 中途启动的，
-                    # 或者这个任务不是我们提交的，收不到定向推送的事件）
-                    self.task_start = int(time.time() * 1000)
-                    self.task_graph = dict(graph)
-                    self.task_fingerprint = self.fingerprint
-                    self._last_prompt_id = str(running_raw[0][1]) if len(running_raw[0]) > 1 else ""
-                    self.timeline = []
-                    self.step_times = []
-                    self.nodes_done = 0
-                    # 不知道当前在哪个节点，从头开始按节点序估算
-                    self._poll_node_index = 0
-                    self._poll_started = int(time.time() * 1000)
+            if is_new or (not self.task_start and prompt_id):
+                # 新任务开始（或者 worker 中途启动，第一次看到队列里有东西）
+                self._tracked_prompt_id = prompt_id
+                self.task_start = int(time.time() * 1000)
+                self.task_graph = dict(self.graph)
+                self.task_fingerprint = self.fingerprint
+                self._last_prompt_id = prompt_id
+                self.timeline = []
+                self.step_times = []
+                self.nodes_done = 0
+                self._host_samples = []
+                self._last_sample_at = 0
+                # 不知道当前在哪个节点，从头开始按节点序估算
+                self._poll_node_index = 0
+                self._poll_phase_start = 0
+                self._poll_sampling_start = 0
 
     @staticmethod
     def _parse_queue(entries):

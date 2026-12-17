@@ -69,8 +69,11 @@
         <button class="seg-item" data-tab="charts" aria-selected="false">
           <span class="seg-num">3</span>曲线
         </button>
+        <button class="seg-item" data-tab="archive" aria-selected="false">
+          <span class="seg-num">4</span>档案
+        </button>
         <button class="seg-item" data-tab="workflow" aria-selected="false">
-          <span class="seg-num">4</span>调度
+          <span class="seg-num">5</span>调度
         </button>
         <div class="seg-thumb" aria-hidden="true"></div>
       </div>
@@ -152,7 +155,37 @@
     </div>
   </section>
 
-  <!-- ============================ 4. 调度（第二阶段） ============================ -->
+  <!-- ============================ 4. 任务档案 ============================ -->
+  <section data-panel="archive" class="hidden space-y-3 sm:space-y-4">
+    <div class="card">
+      <div class="card-head flex flex-wrap items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">阶段耗时统计</h2>
+          <p class="card-sub">从历史任务档案里汇总。这是 ETA 预测的历史依据，任务越多越准。</p>
+        </div>
+        <button class="btn-secondary shrink-0" data-action="load-archive">刷新</button>
+      </div>
+      <div id="phase-stats" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head flex flex-wrap items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">任务档案</h2>
+          <p class="card-sub">每个任务的完整记录：节点耗时、采样步时间、任务期间的主机状态。<span class="font-medium">永久保存。</span></p>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <select id="archive-instance" class="field !py-1.5 !text-[12px] w-auto">
+            <option value="">全部实例</option>
+          </select>
+          <button class="btn-secondary" data-action="load-archive">刷新</button>
+        </div>
+      </div>
+      <div id="archive-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+  </section>
+
+  <!-- ============================ 5. 调度（第二阶段） ============================ -->
   <section data-panel="workflow" class="hidden space-y-3 sm:space-y-4">
     <div class="card">
       <div class="card-head">
