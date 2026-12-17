@@ -210,6 +210,55 @@ console.log('\n【四】异常输入不崩');
   check('非法页签被忽略', api2.loadUi().tab === '不存在的页签', '按原样返回，boot 时会过滤');
 }
 
+console.log('\n【五】预计完成时间的显示（含跨天）');
+{
+  const store = {};
+  const env = makeEnv(store);
+  const api = loadApp(env);
+  // etaEndText 是纯函数，直接从 app.js 里取出来测
+  const src = fs.readFileSync(APP, 'utf8');
+  const fn = new Function('document', 'window', 'localStorage', 'fetch', 'EventSource',
+    'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
+    `${src}\n; return { etaEndText };`);
+  const mod = fn(env.document, env.window, env.localStorage, env.fetch, env.EventSource,
+    (f) => f(), () => 0, () => {}, (f) => 0, () => {}, console);
+  const etaEndText = mod.etaEndText;
+
+  // 今天 23:50 完成
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 50, 0).getTime();
+  check('今天显示 HH:MM', etaEndText({ eta_end: today }) === '23:50',
+    String(etaEndText({ eta_end: today })));
+
+  // 明天 01:20 完成
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 1, 20, 0).getTime();
+  check('跨天显示「明日 HH:MM」', etaEndText({ eta_end: tomorrow }) === '明日 01:20',
+    String(etaEndText({ eta_end: tomorrow })));
+
+  // 后天
+  const after = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 8, 5, 0).getTime();
+  check('后天显示天数', etaEndText({ eta_end: after }) === '2 天后 08:05',
+    String(etaEndText({ eta_end: after })));
+
+  // 跨月：下个月 1 号 01:00 —— 天数要算对（跨月不能算成 1 天）
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1, 1, 0, 0).getTime();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const expectDays = Math.round((new Date(now.getFullYear(), now.getMonth() + 1, 1) - today0) / 86400000);
+  check('跨月天数算对',
+    etaEndText({ eta_end: nextMonth }) === `${expectDays} 天后 01:00`,
+    `${etaEndText({ eta_end: nextMonth })}（期望 ${expectDays} 天后 01:00）`);
+
+  // 过去的时间不能显示成负数天
+  const past = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 1, 0, 0).getTime() - 86400000;
+  const pastText = etaEndText({ eta_end: past });
+  check('过去的时间不显示负数天', !String(pastText).includes('-'), String(pastText));
+
+  // 没有 eta_end
+  check('没有结束时刻返回 null', etaEndText({ eta_s: 60 }) === null,
+    String(etaEndText({ eta_s: 60 })));
+  check('空对象也返回 null', etaEndText({}) === null, String(etaEndText({})));
+}
+
 console.log(`\n═══ 结果：${passed} 通过，${failed} 失败 ═══`);
 if (failures.length) {
   console.log('\n失败明细：');

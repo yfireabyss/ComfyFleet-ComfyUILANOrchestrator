@@ -304,8 +304,9 @@ function comfyBlock(comfy) {
   const phase = cur ? cur.phase : (comfy.queue_running?.length ? '运行中（阶段未知）' : '空闲');
   const pct = cur?.percent;
 
-  const etaText = eta.eta_s !== null && eta.eta_s !== undefined
-    ? `${fmtDuration(eta.eta_s)}<span class="text-ios-gray"> · ${esc(eta.basis || '')}</span>`
+  const endText = etaEndText(eta);
+  const etaText = endText
+    ? `${esc(endText)}<span class="text-ios-gray"> · ${esc(eta.basis || '')}</span>`
     : '<span class="text-ios-gray">还在估算</span>';
 
   const nodeInfo = cur?.class_type
@@ -322,7 +323,7 @@ function comfyBlock(comfy) {
     ${pct !== null && pct !== undefined ? `<div class="mt-1.5">${bar(pct)}</div>
       <div class="mt-1 text-[11px] text-ios-gray">${cur.step}/${cur.steps} 步 · ${pct}%</div>` : ''}
     <div class="mt-1.5 flex items-baseline justify-between gap-2 text-[11px]">
-      <span class="text-ios-gray">预计还要</span>
+      <span class="text-ios-gray">预计完成</span>
       <span class="font-mono">${etaText}</span>
     </div>
     <div class="mt-1 flex items-baseline justify-between gap-2 text-[11px] text-ios-gray">
@@ -421,58 +422,45 @@ function renderHosts() {
 
 // ─────────────────────────────────────────────── 任务页
 
-// ─────────────────────────────────────────────── ETA 倒计时
-//
-// 服务端给的是「当前这一刻的剩余时间」快照，每 3 秒轮询一次。
-// 如果只是把快照显示出来，数字会三秒一卡，看着像不动。
-// 所以本地每秒自己往下走，两次轮询之间线性递减 —— 到点前一直是活的。
-const etaClock = new Map();
+// ─────────────────────────────────────────────── 预计完成时间
 
 /**
- * 用服务端的值锚定某个任务的倒计时。
+ * 把「预计结束时刻」格式化成给人看的文本。
  *
- * 优先用 eta_end（预计结束时刻）：
- * 剩余时间 = 结束时刻 - 现在，自己会往下走。
- * 每次轮询只是**校准**这个结束时刻，不是把它重置成「还剩 N 秒」——
- * 否则每次轮询都把倒计时按回去，数字永远不动。
+ * 显示绝对完成时刻而不是倒计时 —— 倒计时在每次心跳刷新页面时
+ * 会被重新校准，数字会跳；绝对时刻不会跳。
+ *
+ * 跨天要标出来：今天 23:50 跑完的任务，完成时刻是明天 01:20，
+ * 光写「01:20」会让人以为已经过了。
  */
-function anchorEta(key, eta) {
-  if (!eta || (eta.eta_end === null && eta.eta_end === undefined
-               && (eta.eta_s === null || eta.eta_s === undefined))) {
-    etaClock.delete(key);
-    return null;
-  }
-  if (eta.eta_end !== null && eta.eta_end !== undefined) {
-    etaClock.set(key, { end: Number(eta.eta_end), at: Date.now() });
-  } else {
-    etaClock.set(key, { value: Number(eta.eta_s), at: Date.now() });
-  }
-  return etaClock.get(key);
+function etaEndText(eta) {
+  const end = eta?.eta_end;
+  if (!end) return null;
+  const d = new Date(Number(end));
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+
+  // 按「日期归零」算相差几天，跨月跨年都不会算错
+  const now = new Date();
+  const endDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dayDiff = Math.round((endDay - today) / 86400000);
+
+  if (dayDiff === 0) return `${hh}:${mm}`;
+  if (dayDiff === 1) return `明日 ${hh}:${mm}`;
+  if (dayDiff > 1) return `${dayDiff} 天后 ${hh}:${mm}`;
+  // 已经是过去的时间（估过头了）—— 显示完整日期，
+  // 千万别显示成「-320 天后」这种鬼话
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
 
-/** 当前的剩余秒数（本地实时递减的结果）。 */
-function etaLeft(key) {
-  const c = etaClock.get(key);
-  if (!c) return null;
-  if (c.end !== undefined) return Math.max(0, (c.end - Date.now()) / 1000);
-  return Math.max(0, c.value - (Date.now() - c.at) / 1000);
-}
-
-/** 每秒刷新页面上所有倒计时的文字。 */
-function tickCountdowns() {
-  const now = Date.now();
-  document.querySelectorAll('[data-eta-key]').forEach((el) => {
-    const key = el.dataset.etaKey;
-    const c = etaClock.get(key);
-    if (!c) return;
-    const left = c.end !== undefined
-      ? Math.max(0, (c.end - now) / 1000)
-      : Math.max(0, c.value - (now - c.at) / 1000);
-    el.textContent = left <= 0.5 ? '即将完成' : fmtDuration(Math.round(left));
-  });
-}
-
-setInterval(tickCountdowns, 1000);
+// ─────────────────────────────────────────────── 预计完成时间
+//
+// 服务端给的是「预计结束时刻」（eta_end），界面直接显示这个时刻。
+// 不显示倒计时 —— 倒计时每次心跳刷新都会被重新校准，
+// 数字会来回跳（用户反馈过「刷新一下又从头开始」）。
+// 绝对时刻不会跳，刷新页面看到的也是同一个值。
+// 服务端每次心跳重算 eta_end，所以它反映的是真实进度。
 
 /** 可信度小标签：只用一个色点 + 文字，不再铺开一堆明细。 */
 function confidenceTag(confidence) {
@@ -529,11 +517,11 @@ function renderTasks() {
     const pct = cur?.percent;
     const qRun = (comfy.queue_running || []).length;
     const qPend = (comfy.queue_pending || []).length;
-    // 每个实例一个倒计时键，用机器名 + 实例名区分
-    const etaKey = `${machine.name}:${comfy.name}`;
-    anchorEta(etaKey, eta);
-    const etaNow = etaLeft(etaKey);
-    const etaText = etaNow === null ? '估算中' : (etaNow <= 0.5 ? '即将完成' : fmtDuration(Math.round(etaNow)));
+    // 显示**预计完成时刻**，不是倒计时。
+    // 倒计时每次心跳刷新都会被重新校准，数字会跳；
+    // 绝对时刻不会跳，刷新页面看到的也是同一个值。
+    const endText = etaEndText(eta);
+    const etaText = endText || '估算中';
     return `<div class="task-row">
       <div class="task-top">
         <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
@@ -544,11 +532,14 @@ function renderTasks() {
         <span class="task-meta">运行 ${qRun} · 排队 ${qPend}</span>
       </div>
       ${pct !== null && pct !== undefined ? `<div class="task-bar"><div style="width:${pct}%"></div></div>
-        <div class="text-[11px] text-ios-gray">${cur.step}/${cur.steps} 步 · ${pct}%</div>` : ''}
+        <div class="text-[11px] text-ios-gray">${
+          (cur.step !== null && cur.step !== undefined && cur.steps)
+            ? `${cur.step}/${cur.steps} 步 · ${pct}%`
+            : `${pct}%`
+        }</div>` : ''}
       <div class="flex items-baseline justify-between gap-2 text-[12px]">
-        <span class="text-ios-gray">预计还要</span>
-        <span class="font-mono font-semibold">
-          <span data-eta-key="${esc(etaKey)}">${esc(etaText)}</span>
+        <span class="text-ios-gray">预计完成</span>
+        <span class="font-mono font-semibold">${esc(etaText)}
           ${confidenceTag(eta.confidence)}</span>
       </div>
     </div>`;
@@ -763,10 +754,12 @@ function drawChart(points, metrics, height = 140, range = null) {
   const x = (t) => PAD.l + ((t - tMin) / span) * innerW;
   const y = (v) => PAD.t + innerH - (Math.max(0, Math.min(yMax, v)) / yMax) * innerH;
 
+  // 刻度数量跟着高度走 —— 图高了刻度要多，不然读不出数值
   const grid = [];
-  for (let i = 0; i <= 3; i += 1) {
-    const gy = PAD.t + (innerH / 3) * i;
-    const val = Math.round(yMax - (yMax / 3) * i);
+  const divisions = Math.max(3, Math.min(6, Math.round(innerH / 45)));
+  for (let i = 0; i <= divisions; i += 1) {
+    const gy = PAD.t + (innerH / divisions) * i;
+    const val = Math.round(yMax - (yMax / divisions) * i);
     grid.push(`<line x1="${PAD.l}" y1="${gy}" x2="${W - PAD.r}" y2="${gy}" stroke="currentColor" stroke-opacity="0.12" stroke-width="1" />
       <text x="${PAD.l - 5}" y="${gy + 3}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity="0.5">${val}</text>`);
   }
@@ -836,9 +829,19 @@ async function loadSeries() {
   const area = $('#chart-area');
   if (!area) return;
   const legend = $('#chart-legend');
+  // 高度：显卡图线条多、幅度大，给它更多空间；
+  // 主机图三条线，紧凑一点就够。
   const groups = [
-    { title: '主机', metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)) },
-    { title: '显卡', metrics: CHART_METRICS.filter((m) => m.key.startsWith('g0') || m.key.startsWith('g1')) },
+    {
+      title: '主机',
+      height: 190,
+      metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)),
+    },
+    {
+      title: '显卡',
+      height: 300,
+      metrics: CHART_METRICS.filter((m) => m.key.startsWith('g0') || m.key.startsWith('g1')),
+    },
   ];
 
   try {
@@ -848,7 +851,7 @@ async function loadSeries() {
     area.innerHTML = groups.map((g) => `
       <div>
         <div class="mb-1 text-[12px] font-semibold">${esc(g.title)}</div>
-        <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2">${drawChart(points, g.metrics, 140, range)}</div>
+        <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2">${drawChart(points, g.metrics, g.height, range)}</div>
       </div>`).join('');
 
     if (legend) {
@@ -1036,5 +1039,11 @@ async function boot() {
   window.addEventListener('beforeunload', saveUi);
   window.addEventListener('pagehide', saveUi);
 }
+
+// 把状态挂到 window 上，方便自动化测试读取真实数据。
+// 页面显示的数字都是从这里来的，测试直接读它，
+// 就不用拿「实时接口」去比「页面的轮询快照」——
+// 那两者本来就差一拍，比出来的结果没有意义。
+window.__cfState = state;
 
 boot();

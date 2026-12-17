@@ -240,6 +240,10 @@ class ComfyTracker:
             self.task_start = 0
             self.sampling_start = 0
             self.nodes_done = 0
+            # ⚠ 必须把 current 清掉 —— 不清的话任务明明已经结束，
+            # 看板还挂着「当前任务」，ETA 也还在算，
+            # 会出现「0 运行 0 排队，却说还要 30 分钟」。
+            self.current = None
             self.timeline = []
             self.step_times = []
             self.task_graph = {}

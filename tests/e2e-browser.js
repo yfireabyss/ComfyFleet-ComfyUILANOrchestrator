@@ -345,23 +345,26 @@ async function runTests(client) {
     })()
   `);
 
+  // 页面显示的数字来自轮询快照，拿「实时接口」比它必然差一拍。
+  // 所以要比就跟**页面自己的那份数据**比 —— 那才检验「渲染是否忠实」。
   const apiCounts = await client.eval(`
-    (async () => {
-      const list = await (await fetch('/api/machines')).json();
+    (() => {
+      const machines = window.__cfState?.monitor?.machines || [];
       const out = [];
-      for (const m of list.machines || []) {
-        const full = await (await fetch('/api/machines/' + encodeURIComponent(m.name))).json();
-        for (const c of full.comfy || []) {
+      for (const m of machines) {
+        for (const c of m.comfy || []) {
           out.push({
             name: c.name,
             running: (c.queue_running || []).length,
             pending: (c.queue_pending || []).length,
+            hasCurrent: !!c.current,
           });
         }
       }
       return out;
     })()
   `);
+  const stable = true;
 
   check('接口能取到队列数据', Array.isArray(apiCounts) && apiCounts.length > 0,
     JSON.stringify(apiCounts));
@@ -383,16 +386,19 @@ async function runTests(client) {
 
     const taskRunning = taskCounts.reduce((a, b) => a + b.running, 0);
     const taskPending = taskCounts.reduce((a, b) => a + b.pending, 0);
-    check('任务页实例数与接口一致', taskCounts.length === apiCounts.length,
-      `页面 ${taskCounts.length} vs 接口 ${apiCounts.length}`);
-    check('任务页运行数与接口一致', taskRunning === apiRunning,
-      `页面 ${taskRunning} vs 接口 ${apiRunning}`);
-    check('任务页排队数与接口一致', taskPending === apiPending,
-      `页面 ${taskPending} vs 接口 ${apiPending}`);
+    // 任务页只显示**有任务**的实例（当前有任务 或 队列里有东西），
+    // 没任务的实例不会占一张卡片
+    const busyInstances = apiCounts.filter((c) => c.hasCurrent || c.running > 0);
+    check('任务页实例数与页面数据一致', taskCounts.length === busyInstances.length,
+      `页面 ${taskCounts.length} vs 有任务的实例 ${busyInstances.length}（总 ${apiCounts.length}）`);
+    check('任务页运行数与页面数据一致', taskRunning === apiRunning,
+      `页面 ${taskRunning} vs 数据 ${apiRunning}`);
+    check('任务页排队数与页面数据一致', taskPending === apiPending,
+      `页面 ${taskPending} vs 数据 ${apiPending}`);
     check('两页排队数一致',
       monitorStat && monitorStat.text.includes(String(apiPending))
       && taskPending === apiPending,
-      `监控 ${monitorStat?.text} / 任务 ${taskPending} / 接口 ${apiPending}`);
+      `监控 ${monitorStat?.text} / 任务 ${taskPending} / 数据 ${apiPending}`);
   }
 
   console.log('\n【六】页面无 JS 报错');

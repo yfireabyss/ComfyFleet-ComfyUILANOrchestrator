@@ -404,6 +404,9 @@ def history():
     让服务端重启也不丢历史。
     """
     minutes = min(10080, max(1, int(os.environ.get("CF_HISTORY_MINUTES", "60"))))
+    # 点数上限：曲线用不着每秒一帧，均匀抽样到几百个点就够。
+    # 一小时 3600 帧的 JSON 有几百 KB，服务端拉取容易超时。
+    max_points = min(2000, max(10, int(os.environ.get("CF_HISTORY_POINTS", "360"))))
     since = time.time() * 1000 - minutes * 60 * 1000
     samples = read_host_samples(hours=max(1, minutes // 60 + 1))
     points = []
@@ -436,7 +439,18 @@ def history():
             point[f"g{i}Power"] = gpu.get("power_w")
         points.append(point)
     points.sort(key=lambda p: p["t"])
-    return {"at": int(time.time() * 1000), "minutes": minutes, "points": points}
+
+    # 均匀抽样到上限点数 —— 曲线画的是趋势，不需要每一帧
+    if len(points) > max_points:
+        stride = len(points) / float(max_points)
+        sampled = [points[int(i * stride)] for i in range(max_points)]
+        # 保留最后一个点，保证曲线末端是最新值
+        if sampled and sampled[-1] is not points[-1]:
+            sampled[-1] = points[-1]
+        points = sampled
+
+    return {"at": int(time.time() * 1000), "minutes": minutes,
+            "total": len(points), "points": points}
 
 
 def main():

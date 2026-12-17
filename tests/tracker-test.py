@@ -323,6 +323,9 @@ def test_queue_change_triggers_archive():
         check('档案有阶段统计', bool(rec['phases']), str(rec['phases']))
         check('归档后状态已重置', t.task_start == 0, str(t.task_start))
         check('归档后时间线已清空', len(t.timeline) == 0, str(t.timeline))
+        # 任务结束了 current 必须清掉 —— 不清的话看板还显示「当前任务」，
+        # ETA 也还在算，出现「0 运行 0 排队却说要 30 分钟」
+        check('归档后当前任务已清空', t.current is None, str(t.current))
 
 
 def test_history_accumulation():

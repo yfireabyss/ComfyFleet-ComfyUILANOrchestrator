@@ -641,7 +641,9 @@ async function handleApi(req, res, url) {
     //   ?minutes=60            时间范围
     //   ?metric=cpu,mem        指定指标（不给则返回全部）
     if (sub === 'history' && req.method === 'GET') {
-      const points = monitor.series(name, minutes);
+      // 合并 worker 落盘的历史 —— 服务端内存里的时序重启后会清空，
+      // worker 那边按小时落盘保留 7 天，合并后曲线才有完整的一小时。
+      const points = await mergeWorkerHistory(name, minutes, monitor.series(name, minutes));
       // 带上请求的时间范围 —— 前端要按这个范围画坐标轴，
       // 数据不足的部分留白，而不是把轴缩到数据实际范围。
       const now = Date.now();
@@ -749,7 +751,8 @@ async function handleApi(req, res, url) {
     let diskPoints = [];
     try {
       const url = `${machineInfo.url.replace(/\/$/, '')}/history?minutes=${minutes}`;
-      const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      // 超时给足 —— 历史点多时 JSON 有几百 KB，8 秒容易不够
+      const resp = await fetch(url, { signal: AbortSignal.timeout(20000) });
       if (resp.ok) {
         const data = await resp.json();
         diskPoints = data.points || [];
