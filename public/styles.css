@@ -343,6 +343,23 @@ select.field { appearance: none; background-image: none; }
 }
 .queue-row.zombie { background: rgba(255, 149, 0, 0.12); }
 
+/* 最近完成：两行。
+ * 第一行是产物文件名（可能很长，独占一行），
+ * 第二行是显卡与完成时刻。
+ * 试过压成一行 —— 文件名一长就挤爆，看不清，所以放弃。 */
+.recent-row {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px;
+  border-radius: 10px; padding: 7px 10px; font-size: 12px;
+  background: var(--fill);
+}
+.recent-row > .recent-file {
+  flex: 1 0 100%; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono, monospace); font-size: 11px;
+  color: var(--label);
+}
+.recent-row > .recent-tail { flex: 0 0 auto; white-space: nowrap; }
+
 /* 手机上按钮整行铺开，指头好点 */
 @media (max-width: 639px) {
   .btn-primary, .btn-secondary, .btn-danger {

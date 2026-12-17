@@ -95,6 +95,33 @@ function fmtBytes(n) {
   return `${v.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
+/** 短时间：月-日 时:分。
+ *
+ * 用于「最近完成」那栏显示任务完成时刻。
+ * ComfyUI 给的是**毫秒**时间戳（不是秒）——
+ * 直接 new Date(1797518956315) 才是 2026-12-17，
+ * 当成秒处理会变成 1970 年。
+ */
+function shortTime(ms) {
+  if (!ms) return '—';
+  const d = new Date(Number(ms));
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 「最近完成」那栏左侧显示什么。
+ *
+ * 显示**产物文件名** —— 那一串 prompt_id 对人没意义，
+ * 看的人想知道的是「生成出来的是个什么东西」。
+ * 没有文件名时才退回 prompt_id 前 12 位。
+ */
+function recentLabel(rec) {
+  const file = (rec?.files || [])[0];
+  if (file) return String(file);
+  return String(rec?.prompt_id || '').slice(0, 12) || '—';
+}
+
 function toast(message, kind = '') {
   const box = $('#toasts');
   if (!box) return;
@@ -614,10 +641,9 @@ function renderTasks() {
     </div>`).join('') : '<p class="text-[12px] text-ios-gray">队列为空。</p>';
 
   recent.innerHTML = recents.length ? recents.slice(0, 20).map((r) =>
-    `<div class="queue-row">
-      <span class="task-meta">${esc(String(r.rec.prompt_id || '').slice(0, 12))}</span>
-      <span>${esc(r.machine)}</span>
-      <span class="text-ios-gray">${esc(r.comfy.name)} · ${r.rec.file_count || 0} 个文件</span>
+    `<div class="recent-row">
+      <span class="recent-file" title="${esc(recentLabel(r.rec))}">${esc(recentLabel(r.rec))}</span>
+      <span class="recent-tail text-ios-gray">${esc(r.comfy.name)} · ${shortTime(r.rec.completed)}</span>
     </div>`).join('') : '<p class="text-[12px] text-ios-gray">还没有已完成的任务记录。</p>';
 }
 
