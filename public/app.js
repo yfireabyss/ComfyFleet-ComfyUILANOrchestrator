@@ -28,6 +28,37 @@ const state = {
   expanded: new Set(),
 };
 
+/**
+ * 界面的本地状态。
+ *
+ * 刷新页面要停在原来的位置，不能弹回第一页 —— 尤其曲线页，
+ * 那页往往要看很久。所以页签、曲线页的机器与时间范围、滚动位置都存下来。
+ */
+const UI_KEY = 'cf-ui';
+
+function saveUi() {
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify({
+      tab: state.tab,
+      chartMachine: state.chartMachine,
+      chartRange: state.chartRange,
+      auto: state.auto,
+      scrollY: window.scrollY || 0,
+    }));
+  } catch { /* 无痕模式存不了，忽略 */ }
+}
+
+function loadUi() {
+  try {
+    const raw = localStorage.getItem(UI_KEY);
+    if (!raw) return {};
+    const saved = JSON.parse(raw);
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
 const CHART_METRICS = [
   { key: 'cpu', label: 'CPU 总占用', unit: '%', max: 100, color: '#007aff' },
   { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#af52de' },
@@ -129,6 +160,7 @@ function bindSegmented(group, onPick, attribute) {
 function selectTab(tab) {
   state.tab = tab;
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
+  saveUi();
   if (tab === 'charts') loadSeries();
 }
 
@@ -483,6 +515,7 @@ async function loadSeries() {
   if (!machines.length) return;
   if (!state.chartMachine || !machines.includes(state.chartMachine)) {
     state.chartMachine = machines[0];
+    saveUi();
   }
   const select = $('#chart-machine');
   if (select && select.dataset.ready !== '1') {
@@ -605,9 +638,24 @@ async function boot() {
     applyTheme(saved || (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   } catch { applyTheme('light'); }
 
+  // 先把上次的位置读回来，再绑定页签控件
+  const ui = loadUi();
+  if (ui.tab && ['monitor', 'tasks', 'charts', 'workflow'].includes(ui.tab)) state.tab = ui.tab;
+  if (ui.chartMachine) state.chartMachine = ui.chartMachine;
+  if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
+  if (typeof ui.auto === 'boolean') state.auto = ui.auto;
+
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab');
   window.addEventListener('resize', () => $$('.segmented').forEach(moveThumb));
+
+  // 恢复页签：bindSegmented 会把第一项设为选中，这里按保存的页签重选
+  if (state.tab !== 'monitor') {
+    const target = $(`#tabs .seg-item[data-tab="${state.tab}"]`);
+    if (target) target.click();
+  }
+  const autoBtn = $('#auto-toggle');
+  if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
 
   document.addEventListener('click', (event) => {
     const action = event.target.closest('[data-action]')?.dataset.action;
@@ -616,6 +664,7 @@ async function boot() {
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
+      saveUi();
       if (state.auto) poll();
     }
     // 第二阶段的调度功能还没接
@@ -627,15 +676,31 @@ async function boot() {
 
   $('#chart-machine')?.addEventListener('change', (e) => {
     state.chartMachine = e.target.value;
+    saveUi();
     loadSeries();
   });
   $('#chart-range')?.addEventListener('change', (e) => {
     state.chartRange = Number(e.target.value);
+    saveUi();
     loadSeries();
   });
 
   await poll();
   startPolling();
+
+  // 恢复滚动位置（曲线页看久了，刷新不该弹回顶部）
+  if (ui.scrollY) {
+    requestAnimationFrame(() => window.scrollTo(0, ui.scrollY));
+  }
+
+  // 滚动与关闭前都记一下
+  let scrollTimer = null;
+  window.addEventListener('scroll', () => {
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(saveUi, 400);
+  }, { passive: true });
+  window.addEventListener('beforeunload', saveUi);
+  window.addEventListener('pagehide', saveUi);
 }
 
 boot();
