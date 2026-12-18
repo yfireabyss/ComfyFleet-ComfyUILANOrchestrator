@@ -76,8 +76,8 @@ const CHART_METRICS = [
   { key: 'g0Temp', label: 'GPU0 温度', unit: '°C', max: null, color: '#ff3b30' },
   { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ff9f0a' },
   { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#30b0c7' },
-  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ffd60a' },
-  { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#64d2ff' },
+  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#64d2ff' },
+  { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#ffd60a' },
 ];
 
 // ─────────────────────────────────────────────── 工具
