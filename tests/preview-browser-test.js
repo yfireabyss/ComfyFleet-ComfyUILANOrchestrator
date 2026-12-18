@@ -236,21 +236,26 @@ await evaluate(`document.querySelector('#tabs .seg-item[data-tab="tasks"]')?.cli
 await sleep(400);
 
 // 宽屏下进度条必须可见（之前被 flex 挤扁，几乎看不见）。
-// 任务随时可能跑完，所以轮询等它出现，别用固定 sleep ——
-// 固定等待时如果恰好没任务在跑，会误报「没有进度条」。
-let bar = null;
-for (let i = 0; i < 12; i++) {
-  bar = await evaluate(`(() => {
-    const el = document.querySelector('.task-row .task-bar');
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { w: Math.round(r.width), h: Math.round(r.height) };
-  })()`);
-  if (bar && bar.w > 100) break;
-  await sleep(500);
-}
+// ⚠ 不能依赖真实任务 —— 任务随时可能跑完，界面就没进度条了。
+// 往任务面板注入一个和真实结构一样的假行，量它的计算样式。
+const bar = await evaluate(`(() => {
+  const live = document.querySelector('#live-tasks');
+  if (!live) return null;
+  const probe = document.createElement('div');
+  probe.className = 'task-row';
+  probe.innerHTML = '<div class="task-top"><span class="task-name">探针</span></div>'
+    + '<div class="task-bar"><div style="width:42%"></div></div>'
+    + '<div class="text-[11px] text-ios-gray">42%</div>'
+    + '<div class="task-eta"><span class="task-eta-label">预计完成</span></div>';
+  live.appendChild(probe);
+  const el = probe.querySelector('.task-bar');
+  const r = el.getBoundingClientRect();
+  const out = { w: Math.round(r.width), h: Math.round(r.height) };
+  probe.remove();
+  return out;
+})()`);
 check('宽屏下进度条可见', bar && bar.w > 100 && bar.h >= 8,
-  bar ? `${bar.w}x${bar.h}` : '没有进度条（12 次轮询内始终没有任务在跑）');
+  bar ? `${bar.w}x${bar.h}` : '没有进度条');
 
 await evaluate(`(() => {
   const b = document.querySelector('[data-action="refresh-monitor"]');
