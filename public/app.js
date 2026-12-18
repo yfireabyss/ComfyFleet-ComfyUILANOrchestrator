@@ -235,11 +235,15 @@ function openOutputPreview(machine, instance, file) {
 function toast(message, kind = '') {
   const box = $('#toasts');
   if (!box) return;
+  // 同一时刻只留一条 —— 之前连点几次「刷新」就叠成一列，
+  // 把页面上方的任务卡片全挡住了（实测）。
+  box.replaceChildren();
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = message;
   box.append(el);
-  setTimeout(() => el.remove(), 3600);
+  // 旧定时器只会在旧的（已被移除的）节点上调用 remove，不影响新 toast
+  setTimeout(() => el.remove(), 2000);
 }
 
 async function api(path, { method = 'GET', body } = {}) {

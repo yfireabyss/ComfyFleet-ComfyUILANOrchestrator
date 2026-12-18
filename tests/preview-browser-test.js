@@ -231,6 +231,30 @@ if (links > 0) {
   }
 }
 
+// toast 不堆叠：连点三次刷新，页面上最多只能有一条提示
+await evaluate(`document.querySelector('#tabs .seg-item[data-tab="tasks"]')?.click(); true`);
+await sleep(400);
+
+// 宽屏下进度条必须可见（之前被 flex 挤扁，几乎看不见）
+await sleep(1800);
+const bar = await evaluate(`(() => {
+  const el = document.querySelector('.task-row .task-bar');
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { w: Math.round(r.width), h: Math.round(r.height) };
+})()`);
+check('宽屏下进度条可见', bar && bar.w > 100 && bar.h >= 8,
+  bar ? `${bar.w}x${bar.h}` : '没有进度条');
+
+await evaluate(`(() => {
+  const b = document.querySelector('[data-action="refresh-monitor"]');
+  if (b) { b.click(); b.click(); b.click(); }
+  return true;
+})()`);
+await sleep(1200);
+const toastCount = await evaluate(`document.querySelectorAll('#toasts .toast').length`);
+check('连点刷新不堆叠 toast', toastCount <= 1, `${toastCount} 条`);
+
 console.log(`\n═══ 结果：${pass} 通过，${fail} 失败 ═══`);
 proc.kill('SIGKILL');
 process.exit(fail ? 1 : 0);
