@@ -399,12 +399,13 @@ def _gpus():
                 "name": name,
                 "temp_c": safe(lambda: pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)),
                 "util_pct": safe(lambda: util.gpu),
-                # ⚠ mem_pct 是 NVML 的**显存带宽利用率**（有多少带宽在被读写），
-                # **不是显存占用率**！
-                # 占用率要自己算：mem_used_mb / mem_total_mb。
-                # 以前界面拿 mem_pct 当占用率画条，
-                # 于是文字写着「11688 / 12282 MB」（快满了）、条却只有 30%。
-                "mem_pct": safe(lambda: util.memory),
+                # ⚠ mem_pct 必须是**显存占用率**（已用 ÷ 总量），
+                # 不是 NVML 的显存带宽利用率 —— 后者是「这会儿有多少带宽
+                # 在被读写」，跟占用率完全两回事。
+                # 以前界面拿带宽利用率当占用率画曲线，显存明明快满了
+                # 曲线却只有 30%，看着像没占满。
+                # 带宽利用率单独放 mem_bandwidth_pct，别再混用。
+                "mem_pct": safe(lambda: round(mem.used / mem.total * 100, 1) if mem.total else None),
                 "mem_bandwidth_pct": safe(lambda: util.memory),
                 "mem_used_mb": mem.used // 1024 // 1024,
                 "mem_total_mb": mem.total // 1024 // 1024,

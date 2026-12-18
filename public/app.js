@@ -172,7 +172,8 @@ function outputUrl(machine, instance, file) {
  *
  * 图片直接看，视频与音频用浏览器原生播放器 ——
  * 原生控件自带暂停、拖动时间轴、音量，不用自己写播放器。
- * 弹窗底部固定一个下载按钮。
+ * 「下载」放在标题栏里、关闭按钮左边 ——
+ * 底部再来一整块按钮区太占地方，看着很空。
  */
 function openOutputPreview(machine, instance, file) {
   const root = $('#modal-root');
@@ -205,13 +206,14 @@ function openOutputPreview(machine, instance, file) {
               <h3 class="text-[15px] font-semibold truncate" title="${esc(name)}">${esc(name)}</h3>
               <p class="mt-0.5 text-[11px] text-ios-gray">${where}</p>
             </div>
-            <button class="btn-tiny shrink-0" data-preview-close>关闭</button>
+            <div class="flex shrink-0 items-center gap-2">
+              <a class="btn-tiny" href="${esc(url)}" download="${esc(name)}"
+                title="下载 ${esc(name)}">下载</a>
+              <button class="btn-tiny" data-preview-close>关闭</button>
+            </div>
           </div>
         </div>
         <div class="sheet-body preview-body">${media}</div>
-        <div class="sheet-foot">
-          <a class="btn-primary" href="${esc(url)}" download="${esc(name)}">下载</a>
-        </div>
       </div>
     </div>`;
 
@@ -468,7 +470,7 @@ function gpuBlock(gpu, index) {
     </div>
     <div class="mt-1.5 space-y-1.5">
       ${metricRow('利用率', `${gpu.util_pct ?? 0}%`, bar(gpu.util_pct, 'bg-ios-green'))}
-      ${metricRow('显存', `${memPct.toFixed(1)}%（${gpu.mem_used_mb} / ${gpu.mem_total_mb} MB）`,
+      ${metricRow('显存', `${memPct.toFixed(1)}%`,
                   bar(memPct, 'bg-ios-purple'))}
       ${metricRow('功耗', power, bar(gpu.power_limit_w ? (gpu.power_w / gpu.power_limit_w) * 100 : 0, 'bg-ios-orange'))}
       ${metricRow('核心频率', `${gpu.clock_sm_mhz ?? '—'} MHz`)}
@@ -1220,7 +1222,7 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  const VALID_TABS = ['monitor', 'tasks', 'charts', 'outputs'];
+  const VALID_TABS = ['monitor', 'tasks', 'outputs', 'charts'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;

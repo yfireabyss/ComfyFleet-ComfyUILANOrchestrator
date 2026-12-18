@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const APP = path.resolve(__dirname, '..', 'public', 'app.js');
-const TABS = ['monitor', 'tasks', 'charts', 'outputs'];
+const TABS = ['monitor', 'tasks', 'outputs', 'charts'];
 
 let passed = 0;
 let failed = 0;

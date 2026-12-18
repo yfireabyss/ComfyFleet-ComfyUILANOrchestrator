@@ -66,11 +66,11 @@
         <button class="seg-item" data-tab="tasks" aria-selected="false">
           <span class="seg-num">2</span>任务
         </button>
-        <button class="seg-item" data-tab="charts" aria-selected="false">
-          <span class="seg-num">3</span>曲线
-        </button>
         <button class="seg-item" data-tab="outputs" aria-selected="false">
-          <span class="seg-num">4</span>成品
+          <span class="seg-num">3</span>成品
+        </button>
+        <button class="seg-item" data-tab="charts" aria-selected="false">
+          <span class="seg-num">4</span>曲线
         </button>
         <div class="seg-thumb" aria-hidden="true"></div>
       </div>
@@ -123,7 +123,25 @@
 
   </section>
 
-  <!-- ============================ 3. 曲线 ============================ -->
+  <!-- ============================ 3. 成品 ============================ -->
+  <section data-panel="outputs" class="hidden space-y-3 sm:space-y-4">
+    <div class="card">
+      <div class="card-head flex flex-wrap items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">成品</h2>
+          <p class="card-sub">全部历史产物。点文件名预览，点右边的「下载」直接保存。</p>
+        </div>
+        <button class="btn-secondary shrink-0" data-action="outputs-refresh">刷新</button>
+      </div>
+      <div id="recent-list" class="space-y-2 p-4 pt-0"></div>
+      <div class="px-4 pb-3 flex items-center justify-between gap-2">
+        <button class="btn-tiny" data-action="outputs-prev">上一页</button>
+        <span id="recent-page" class="text-[11px] text-ios-gray">—</span>
+        <button class="btn-tiny" data-action="outputs-next">下一页</button>
+      </div>
+    </div>
+  </section>
+<!-- ============================ 4. 曲线 ============================ -->
   <section data-panel="charts" class="hidden space-y-3 sm:space-y-4">
     <div class="card">
       <div class="card-head flex flex-wrap items-center gap-3">
@@ -144,25 +162,6 @@
       <div class="p-4 pt-0">
         <div id="chart-legend" class="mb-2 flex flex-wrap gap-1.5"></div>
         <div id="chart-area" class="space-y-4"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============================ 4. 任务档案 ============================ -->
-  <section data-panel="outputs" class="hidden space-y-3 sm:space-y-4">
-    <div class="card">
-      <div class="card-head flex flex-wrap items-start gap-3">
-        <div class="min-w-0 flex-1">
-          <h2 class="card-title">成品</h2>
-          <p class="card-sub">全部历史产物。点文件名预览，点右边的「下载」直接保存。</p>
-        </div>
-        <button class="btn-secondary shrink-0" data-action="outputs-refresh">刷新</button>
-      </div>
-      <div id="recent-list" class="space-y-2 p-4 pt-0"></div>
-      <div class="px-4 pb-3 flex items-center justify-between gap-2">
-        <button class="btn-tiny" data-action="outputs-prev">上一页</button>
-        <span id="recent-page" class="text-[11px] text-ios-gray">—</span>
-        <button class="btn-tiny" data-action="outputs-next">下一页</button>
       </div>
     </div>
   </section>
@@ -190,6 +189,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261218-0642"></script>
+<script type="module" src="app.js?v=20261218-0835"></script>
 </body>
 </html>

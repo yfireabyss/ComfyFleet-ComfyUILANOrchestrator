@@ -46,7 +46,11 @@ function flatten(frame, machine) {
     out[`g${i}Util`] = g.util_pct ?? null;
     out[`g${i}Temp`] = g.temp_c ?? null;
     out[`g${i}Power`] = g.power_w ?? null;
-    out[`g${i}Mem`] = g.mem_pct ?? null;
+    // mem_pct 现在是显存占用率（已用 ÷ 总量）；
+    // 旧数据没有这个字段时自己算一遍，别再拿带宽利用率当占用率。
+    out[`g${i}Mem`] = g.mem_pct ?? (g.mem_total_mb
+      ? Math.min(100, Math.max(0, (g.mem_used_mb / g.mem_total_mb) * 100))
+      : null);
   });
   return out;
 }

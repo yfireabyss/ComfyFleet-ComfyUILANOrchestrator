@@ -120,10 +120,12 @@ if (links > 0) {
   }
 
   const dl = await evaluate(`(() => {
-    const a = document.querySelector('.preview-sheet .sheet-foot a[download]');
+    const a = document.querySelector('.preview-sheet .sheet-head a[download]');
     return a ? { text: a.textContent.trim(), href: a.getAttribute('href') } : null;
   })()`);
   check('弹窗里有下载按钮', !!dl && dl.text === '下载', dl ? dl.text : '没有');
+  const noFoot = await evaluate(`!document.querySelector('.preview-sheet .sheet-foot')`);
+  check('弹窗底部不再占一大块空间', noFoot);
 
   // 图片要真的加载出来（naturalWidth > 0）
   const loaded = await evaluate(`new Promise((resolve) => {
