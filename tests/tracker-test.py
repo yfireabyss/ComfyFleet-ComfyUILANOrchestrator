@@ -950,6 +950,59 @@ def test_video_uses_frames():
               f"{cur['step']}/{cur['steps']} = {expect:.1f}% 但显示 {cur['percent']}%")
 
 
+def test_pending_phases_not_multiply_by_global_avg():
+    print('\n【二十九】pending 阶段不能拿整任务平均耗时当每节点耗时')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=2, frames_each=124)
+    t.graph = graph
+    t.task_graph = dict(graph)
+    t.graph_nodes = len(graph)
+    t.fingerprint = t._fingerprint(graph)
+    t.task_fingerprint = t.fingerprint
+    t.task_start = int(time.time() * 1000) - 10000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t._tracked_prompt_id = 'p1'
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    t.current = {
+        'prompt_id': 'p1', 'node': '100', 'class_type': 'UNETLoader',
+        'phase': '采样', 'step': 5, 'steps': 248, 'percent': 2,
+        'unit': '帧', 'since': t.task_start, 'estimated': True,
+    }
+    # 历史里有一个耗时很长的视频任务（采样占 99%），
+    # 还有一堆非采样节点 —— 旧算法会用「总耗时 ÷ 节点数」当每节点耗时，
+    # 造成 pending 段算出几十万秒。
+    t.history[t.fingerprint] = [{
+        'duration': 6146.4,
+        'sampling_share': 0.98,
+        'avg_node': 6146.4 / 12,
+        'nodes': 12,
+        'phases': {
+            '采样': {'count': 1, 'total_s': 6146.4, 'avg_step_s': 7.08},
+            '其他阶段': {'count': 1, 'total_s': 6.0},
+        },
+        'at': int(time.time() * 1000) - 100000,
+    }]
+
+    eta = t.estimate_eta()
+    check('ETA 算出来了', eta and eta['eta_s'] is not None, str(eta))
+    if not eta:
+        return
+    pending = [b for b in eta['breakdown'] if b.get('kind') == 'pending']
+    check('有 pending 阶段', len(pending) > 0, str(len(pending)))
+    # 非采样节点每个最多几秒，全部 pending 加起来不该超过 10 分钟
+    non_sampling = [b for b in pending if b.get('phase') != '采样']
+    subtotal = sum(b.get('seconds', 0) for b in non_sampling)
+    check('pending 非采样阶段合计 < 10 分钟', subtotal < 600,
+          f'合计 {subtotal:.1f} 秒，段数 {len(non_sampling)}')
+    check('没有一段用整任务平均耗时', 
+          not any('全局平均' in (b.get('detail') or '') for b in pending),
+          str([b.get('detail') for b in pending[:3]]))
+    # 整个 ETA 不该跑到「两天后」
+    check('ETA 不超过 6 小时', eta['eta_s'] < 6 * 3600,
+          f"{eta['eta_s']} 秒 = {eta['eta_s'] / 3600:.1f} 小时")
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -989,4 +1042,5 @@ if __name__ == '__main__':
     test_new_task_resets_progress()
     test_percent_matches_step()
     test_video_uses_frames()
+    test_pending_phases_not_multiply_by_global_avg()
     report()

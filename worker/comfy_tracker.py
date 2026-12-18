@@ -1470,12 +1470,15 @@ class ComfyTracker:
         elapsed_s = (now - task_start) / 1000.0
         records = self._history_for()
         phase_stats = self._phase_stats(records)
-        global_avg_node = None
-        if records:
-            total = sum(r.get("duration", 0) for r in records)
-            nodes = sum(r.get("nodes", 0) or 1 for r in records)
-            if nodes:
-                global_avg_node = total / nodes
+
+        # ⚠ 这里原来算了一个 global_avg_node = 总耗时 ÷ 节点数，
+        # 然后拿它去估**每个 pending 节点**的耗时。
+        # 这是错的：总耗时里 99% 是采样，把它摊到每个节点上
+        # 得到「3457 秒/节点」这种荒唐的值 ——
+        # 一个 20 步的视频，采样明明只要 1.6 小时，
+        # 十几类节点乘下来却算出「两天后完成」（实测踩过）。
+        # 非采样节点都是控制项/参数处理，每个也就一秒级别，
+        # 根本不该用整个任务的平均耗时去估。
 
         # 图里还没跑的节点。
         # 当前正在执行的那个节点要排除 —— 它由 current 分支单独算，
@@ -1678,16 +1681,18 @@ class ComfyTracker:
                     continue
             stat = phase_stats.get(phase)
             if stat and stat.get("avg_s"):
-                left = stat["avg_s"] * len(nodes)
-                detail = f"{len(nodes)} 个节点 × 历史平均 {stat['avg_s']:.1f} 秒"
-            elif global_avg_node:
-                left = global_avg_node * len(nodes)
-                detail = f"{len(nodes)} 个节点 × 全局平均 {global_avg_node:.1f} 秒"
+                # avg_s 已经是**整个阶段**的历史平均耗时（见 phase_summary），
+                # 不能再乘节点数 —— 乘了就等于把同一个阶段算了 N 遍。
+                left = stat["avg_s"]
+                detail = f"该阶段历史平均 {stat['avg_s']:.1f} 秒（{len(nodes)} 个节点）"
             elif phase in DEFAULT_PHASE_SECONDS:
-                left = DEFAULT_PHASE_SECONDS[phase] * len(nodes)
-                detail = f"{len(nodes)} 个节点 × 经验值 {DEFAULT_PHASE_SECONDS[phase]:.1f} 秒"
+                # 常量也是「每阶段」的经验值（加载模型 8 秒、VAE 解码 3 秒…），
+                # 同样不能乘节点数。
+                left = DEFAULT_PHASE_SECONDS[phase]
+                detail = f"该阶段经验值 {left:.1f} 秒（{len(nodes)} 个节点）"
             else:
-                # 兜底：没有先验的阶段按每节点 1 秒粗算，不能跳过
+                # 没有先验的阶段（控制项、参数处理等）按每节点 1 秒粗算。
+                # 只有这一类是「每节点」语义 —— 因为它们确实是按节点逐个执行的。
                 left = DEFAULT_OTHER_SECONDS * len(nodes)
                 detail = f"{len(nodes)} 个节点 × 粗算 {DEFAULT_OTHER_SECONDS:.1f} 秒"
             total_left += left
