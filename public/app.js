@@ -735,12 +735,17 @@ function renderTasks() {
     if (pct === null || pct === undefined) {
       const etaS = eta.eta_s;
       const spent = cur?.elapsed_s;
+      // ETA 的采样段里带着总帧数（如「948 帧 × 6.00 秒/帧」）——
+      // 加载模型阶段虽然没有逐帧进度，但至少让人知道这个任务要跑多少帧。
+      const samplePart = (eta.breakdown || []).find((b) => b.phase === '采样');
+      const frameMatch = String(samplePart?.detail || '').match(/(\d+)\s*帧/);
+      const totalFrames = frameMatch ? frameMatch[1] : null;
       if (etaS > 0 && spent !== null && spent !== undefined) {
         pct = Math.max(0, Math.min(100, (spent / (spent + etaS)) * 100));
-        progressText = `${esc(cur?.phase || '执行中')} · 已用 ${fmtDuration(spent)} · 整体约 ${pct.toFixed(0)}%`;
+        progressText = `${esc(cur?.phase || '执行中')} · ${totalFrames ? totalFrames + ' 帧 · ' : ''}已用 ${fmtDuration(spent)} · 整体约 ${pct.toFixed(0)}%`;
       } else {
         pct = 0;
-        progressText = `${esc(cur?.phase || '执行中')} · 准备中`;
+        progressText = `${esc(cur?.phase || '执行中')} · ${totalFrames ? totalFrames + ' 帧 · ' : ''}准备中`;
       }
     } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
       progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
