@@ -84,6 +84,37 @@ body { text-rendering: optimizeLegibility; }
 .segmented-sm .seg-item { padding: 5px 12px; font-size: 12px; }
 
 /* ──────────────────────────────── buttons ──────────────────────────────── */
+
+/* 所有可点击的东西，鼠标移上去都变手型 ——
+ * 之前只有少数几个类设了 cursor:pointer，
+ * 普通 <button> 在浏览器里默认是箭头，
+ * 鼠标停在上面看不出能不能点。
+ *
+ * 这条放在最前面，后面的具体规则可以按需覆盖。 */
+button,
+a[href],
+[role='button'],
+[data-action],
+[data-preview],
+[data-tab],
+[data-archive-toggle],
+.seg-item,
+.recent-link,
+.recent-preview,
+.recent-download,
+.output-chip,
+.choice,
+.switch-row {
+  cursor: pointer;
+}
+
+/* 禁用状态给「禁止」光标，和能点的形成明显区别 */
+button:disabled,
+[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
 .btn-primary, .btn-secondary, .btn-danger, .btn-ghost {
   display: inline-flex;
   align-items: center;
@@ -105,7 +136,6 @@ body { text-rendering: optimizeLegibility; }
 .btn-danger:hover { filter: brightness(1.08); }
 .btn-ghost { background: transparent; color: var(--label2); padding: 8px 10px; }
 .btn-ghost:hover { background: var(--fill); }
-button:disabled { opacity: 0.4; pointer-events: none; }
 
 .btn-tiny {
   border-radius: 8px;

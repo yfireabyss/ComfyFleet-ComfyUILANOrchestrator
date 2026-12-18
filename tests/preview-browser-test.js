@@ -83,6 +83,23 @@ check('每个产物横栏都有下载按钮', dlBtns === links && links > 0, `${
 const previewBtns = await evaluate(`document.querySelectorAll('.recent-preview').length`);
 check('每个产物横栏都有预览按钮', previewBtns === links && links > 0, `${previewBtns}/${links}`);
 
+// 鼠标样式：可点击的元素移上去要是手型
+const cursors = await evaluate(`(() => {
+  const sels = [
+    '#tabs .seg-item',
+    '[data-action="outputs-refresh"]',
+    '[data-action="outputs-prev"]',
+    '.recent-link',
+    '.recent-preview',
+    '.recent-download',
+  ];
+  return sels.map((s) => {
+    const el = document.querySelector(s);
+    return el ? getComputedStyle(el).cursor : 'missing';
+  });
+})()`);
+check('可点击元素都是手型光标', cursors.every((c) => c === 'pointer'), cursors.join(','));
+
 // 翻页：下一页 / 上一页
 const pager1 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
 check('页码指示器存在', /第\s*\d+\s*\/\s*\d+\s*页/.test(pager1), pager1);
