@@ -718,7 +718,6 @@ function renderTasks() {
 
   live.innerHTML = items.length ? items.map(({ machine, comfy, cur }) => {
     const eta = comfy.eta || {};
-    const pct = cur?.percent;
     const qRun = (comfy.queue_running || []).length;
     const qPend = (comfy.queue_pending || []).length;
     // 显示**预计完成时刻**，不是倒计时。
@@ -726,6 +725,29 @@ function renderTasks() {
     // 绝对时刻不会跳，刷新页面看到的也是同一个值。
     const endText = etaEndText(eta);
     const etaText = endText || '估算中';
+
+    // 进度：采样阶段有 step/steps/percent 用真值；
+    // 加载模型/编码这些阶段没有步数，用 ETA 的「已用 ÷ 预计总时长」推一个整体进度。
+    // ⚠ 之前没 percent 时整段跳过，卡片上进度条和帧数直接消失 ——
+    // 用户以为任务没在跑，其实只是处在加载阶段。
+    let pct = cur?.percent;
+    let progressText = '';
+    if (pct === null || pct === undefined) {
+      const etaS = eta.eta_s;
+      const spent = cur?.elapsed_s;
+      if (etaS > 0 && spent !== null && spent !== undefined) {
+        pct = Math.max(0, Math.min(100, (spent / (spent + etaS)) * 100));
+        progressText = `${esc(cur?.phase || '执行中')} · 已用 ${fmtDuration(spent)} · 整体约 ${pct.toFixed(0)}%`;
+      } else {
+        pct = 0;
+        progressText = `${esc(cur?.phase || '执行中')} · 准备中`;
+      }
+    } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
+      progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
+    } else {
+      progressText = `${pct}%`;
+    }
+
     return `<div class="task-row">
       <div class="task-top">
         <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
@@ -735,12 +757,8 @@ function renderTasks() {
         <!-- 队列数要在任务卡片上直接看到，否则只能跑去别处查 -->
         <span class="task-meta">运行 ${qRun} · 排队 ${qPend}</span>
       </div>
-      ${pct !== null && pct !== undefined ? `<div class="task-bar"><div style="width:${pct}%"></div></div>
-        <div class="text-[11px] text-ios-gray">${
-          (cur.step !== null && cur.step !== undefined && cur.steps)
-            ? `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`
-            : `${pct}%`
-        }</div>` : '<div></div><div></div>'}
+      <div class="task-bar"><div style="width:${pct}%"></div></div>
+      <div class="text-[11px] text-ios-gray">${progressText}</div>
       <div class="task-eta">
         <span class="task-eta-label">预计完成</span>
         <span class="font-mono font-semibold">${esc(etaText)}
