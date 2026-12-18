@@ -740,9 +740,9 @@ function renderTasks() {
           (cur.step !== null && cur.step !== undefined && cur.steps)
             ? `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`
             : `${pct}%`
-        }</div>` : ''}
-      <div class="flex items-baseline justify-between gap-2 text-[12px]">
-        <span class="text-ios-gray">预计完成</span>
+        }</div>` : '<div></div><div></div>'}
+      <div class="task-eta">
+        <span class="task-eta-label">预计完成</span>
         <span class="font-mono font-semibold">${esc(etaText)}
           ${confidenceTag(eta.confidence)}</span>
       </div>

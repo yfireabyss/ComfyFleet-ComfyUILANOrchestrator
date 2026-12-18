@@ -451,12 +451,24 @@ select.field { appearance: none; background-image: none; }
 
 /* 平板及以上保持一行 */
 @media (min-width: 640px) {
-  .task-row { flex-direction: row; align-items: center; gap: 12px; }
-  /* 进度条独占一行。
-   * ⚠ 不能用 `flex: 1 0 100%` —— column 方向上 flex-basis:100%
-   * 会被算成高度 0，浏览器实测条直接消失（w=0 h=0）。
-   * 用 width:100% + flex-shrink:0 就行。 */
-  .task-row .task-bar { flex: 0 0 auto; width: 100%; height: 8px; }
+  /* 任务卡片用 Grid 排成紧凑两行 ——
+   * 之前是 flex row + 三个独立块，进度条 width:100% 一加就独占一行，
+   * 把第一行和「预计完成」挤到上下，宽屏上大片空白浪费。
+   * 现在：第 1 行左边身份/阶段、右边预计完成；第 2 行进度条+百分比。 */
+  .task-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 6px 16px;
+  }
+  .task-row .task-top { grid-column: 1; grid-row: 1; }
+  .task-row .task-eta { grid-column: 2; grid-row: 1; justify-self: end; }
+  .task-row .task-bar { grid-column: 1 / -1; grid-row: 2; width: 100%; height: 8px; }
+  /* 百分比那行紧跟进度条，占满第二行 */
+  .task-row > .text-\[11px\] { grid-column: 1 / -1; grid-row: 3; }
+  .task-eta { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+  .task-eta-label { color: var(--label2); }
 }
 
 
@@ -474,7 +486,7 @@ select.field { appearance: none; background-image: none; }
 /* 任务行：手机上纵向排，宽屏横排 */
 .task-row {
   border-radius: 12px; border: 1px solid rgba(0, 0, 0, 0.07);
-  padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
+  padding: 10px 12px; gap: 7px;
 }
 .dark .task-row { border-color: rgba(255, 255, 255, 0.09); }
 .task-row.stalled { border-color: rgba(255, 59, 48, 0.5); background: rgba(255, 59, 48, 0.06); }
