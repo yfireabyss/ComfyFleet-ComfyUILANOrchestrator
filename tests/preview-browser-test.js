@@ -235,16 +235,22 @@ if (links > 0) {
 await evaluate(`document.querySelector('#tabs .seg-item[data-tab="tasks"]')?.click(); true`);
 await sleep(400);
 
-// 宽屏下进度条必须可见（之前被 flex 挤扁，几乎看不见）
-await sleep(1800);
-const bar = await evaluate(`(() => {
-  const el = document.querySelector('.task-row .task-bar');
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return { w: Math.round(r.width), h: Math.round(r.height) };
-})()`);
+// 宽屏下进度条必须可见（之前被 flex 挤扁，几乎看不见）。
+// 任务随时可能跑完，所以轮询等它出现，别用固定 sleep ——
+// 固定等待时如果恰好没任务在跑，会误报「没有进度条」。
+let bar = null;
+for (let i = 0; i < 12; i++) {
+  bar = await evaluate(`(() => {
+    const el = document.querySelector('.task-row .task-bar');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height) };
+  })()`);
+  if (bar && bar.w > 100) break;
+  await sleep(500);
+}
 check('宽屏下进度条可见', bar && bar.w > 100 && bar.h >= 8,
-  bar ? `${bar.w}x${bar.h}` : '没有进度条');
+  bar ? `${bar.w}x${bar.h}` : '没有进度条（12 次轮询内始终没有任务在跑）');
 
 await evaluate(`(() => {
   const b = document.querySelector('[data-action="refresh-monitor"]');
