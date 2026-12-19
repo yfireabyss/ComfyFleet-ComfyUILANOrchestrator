@@ -1068,6 +1068,73 @@ def test_learn_timing_only_completed_and_dedup():
     check('同一任务不重复学', len(t.timing.samples) == 1, str(len(t.timing.samples)))
 
 
+def test_live_sampling_from_logs():
+    print('\n【三十二】用 /internal/logs 的 tqdm 进度行取当前任务实测步速')
+    from datetime import datetime
+
+    def iso(ms):
+        return datetime.fromtimestamp(ms / 1000.0).isoformat()
+
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=2, frames_each=124)   # 248 帧、2 段 × 20 步 = 40 步
+    t.graph = graph
+    t.task_graph = dict(graph)
+    t.graph_nodes = len(graph)
+    t.fingerprint = t._fingerprint(graph)
+    t.task_fingerprint = t.fingerprint
+    t._tracked_prompt_id = 'p1'
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    now = int(time.time() * 1000)
+    t.task_start = now - 20 * 60 * 1000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t.current = {
+        'prompt_id': 'p1', 'node': '102', 'class_type': 'SamplerCustomAdvanced',
+        'phase': '采样', 'step': None, 'steps': None, 'percent': None,
+        'since': t.task_start, 'estimated': True,
+    }
+    # 历史样本假设「飞快」：248 帧 100 秒（0.40 秒/帧）——
+    # 实测却是 10 秒/步（= 250 秒/帧/段 · 40 步 / 248 帧 ≈ 1.61 秒/帧）。
+    t.timing.learn(t.fingerprint, 248, 40, 2, 100.0, video=True)
+
+    t0 = t.task_start + 1000
+    entries = [
+        {'t': iso(t0), 'm': '\r  0%|          | 0/20 [00:00<?, ?it/s]'},
+        {'t': iso(t0 + 60 * 1000), 'm': '\r 30%|███       | 6/20 [01:00<02:20, 10.00s/it]'},
+    ]
+    t._get = lambda path, timeout=6: ({'entries': entries} if path == '/internal/logs/raw' else {})
+    t._refresh_live_sampling()
+    live = t._live_sampling
+    check('解析出实测步进度', live and live.get('done') == 6, str(live))
+    check('解析出实测每步秒数', live and live.get('rate_s') and abs(live['rate_s'] - 10.0) < 0.5, str(live))
+
+    # 进度用实测步数换算成帧：6/40 × 248 ≈ 37 帧
+    cur = {}
+    t._set_sampling_progress(cur, now)
+    check('进度按实测步数换算成帧', cur.get('step') == 37, str(cur))
+
+    eta = t.estimate_eta()
+    check('ETA 依据写明实测', '实测' in (eta.get('basis') or ''), eta.get('basis'))
+    check('ETA 可信度 high', eta.get('confidence') == 'high', str(eta.get('confidence')))
+    sampling = next((b for b in eta.get('breakdown', []) if b.get('phase') == '采样'), None)
+    check('采样段标明实测步速', sampling and '实测步速' in (sampling.get('detail') or ''), str(sampling))
+    # 剩 34 步 × 10 秒 = 340 秒；历史样本的假速率会算出 ~88 秒
+    check('ETA 按实测步速算（约 340 秒）',
+          sampling and 300 <= sampling.get('seconds', 0) <= 400, str(sampling))
+
+    # 多段：进度条走完一段从 0 重新开始，上一段的步数要累加
+    entries2 = [
+        {'t': iso(t0), 'm': '\r  0%|          | 0/20 [00:00<?, ?it/s]'},
+        {'t': iso(t0 + 10 * 60 * 1000), 'm': '\r 50%|█████     | 10/20 [01:40<01:40, 10.00s/it]'},
+        {'t': iso(t0 + 20 * 60 * 1000), 'm': '\r 100%|██████████| 20/20 [03:20<00:00, 10.00s/it]'},
+        {'t': iso(t0 + 30 * 60 * 1000), 'm': '\r  15%|█▌        | 3/20 [00:30<02:50, 10.00s/it]'},
+    ]
+    t._get = lambda path, timeout=6: {'entries': entries2}
+    t._refresh_live_sampling()
+    check('多段进度条重置时累加步数', t._live_sampling and t._live_sampling.get('done') == 23,
+          str(t._live_sampling))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -1110,4 +1177,5 @@ if __name__ == '__main__':
     test_pending_phases_not_multiply_by_global_avg()
     test_offline_snapshot_hides_stale_task()
     test_learn_timing_only_completed_and_dedup()
+    test_live_sampling_from_logs()
     report()

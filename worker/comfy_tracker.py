@@ -18,9 +18,11 @@ ComfyUI 的 class_type 是英文的（KSampler、VAEDecode、LoadImage……）�
 """
 
 import json
+import re
 import threading
 import time
 import urllib.request
+from datetime import datetime
 
 try:
     from . import timing_model
@@ -35,6 +37,20 @@ try:
     import websocket  # websocket-client
 except ImportError:  # pragma: no cover
     websocket = None
+
+
+# ComfyUI /internal/logs 里的 tqdm 进度行，形如
+#   " 1/12 [03:23<37:16, 203.32s/it]" 或 " 12/20 [02:10<00:00,  9.81it/s]"
+_TQDM_STEP_RE = re.compile(r"(\d+)/(\d+)\s*\[")
+_TQDM_RATE_RE = re.compile(r"([\d.]+)\s*(s/it|it/s)")
+
+
+def _parse_log_ts(text):
+    """解析 ComfyUI 日志条目的本地时间戳 → 毫秒（解析失败返回 0）。"""
+    try:
+        return int(datetime.fromisoformat(str(text)).timestamp() * 1000)
+    except Exception:
+        return 0
 
 
 def _log(message, tag="?"):
@@ -179,6 +195,9 @@ class ComfyTracker:
         self._gpu_index = None         # 本实例对应第几张卡
         self._recovered = False        # 这条追踪是不是重启后恢复的
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
+        # 从 /internal/logs 的 tqdm 行解析出的**当前任务实测采样进度与步速**
+        # （外部提交的任务收不到 WS progress，这是唯一的实测入口）
+        self._live_sampling = None
 
         # ── 耗时模型（2026-12-17）──
         # 耗时 ∝ 总帧数，不是 ∝ 总步数。
@@ -295,6 +314,7 @@ class ComfyTracker:
             self._poll_phase_start = 0
             self._poll_sampling_start = 0
             self._tracked_prompt_id = ""
+            self._live_sampling = None
 
         # 运行中的任务，队列里带着完整的 prompt 图 —— 靠它知道总共多少节点、
         # 哪些是采样节点，才能预测还要多久。
@@ -336,6 +356,7 @@ class ComfyTracker:
                 # 不知道当前在哪个节点，从头开始按节点序估算
                 self._poll_node_index = 0
                 self._poll_phase_start = 0
+                self._live_sampling = None
                 # ⚠ 采样进度**不清零** ——
                 # H3 这类分段生成会连续提交好几个 prompt，
                 # 每个 prompt 是一个独立任务但属于同一件作品。
@@ -349,6 +370,8 @@ class ComfyTracker:
                         # （实测：4070 新任务显示 160/160 步 99%，其实是 5060ti 的进度）
                         self.current = None
                         self._poll_phase_start = 0
+
+        self._refresh_live_sampling()
 
     @staticmethod
     def _parse_queue(entries):
@@ -368,6 +391,102 @@ class ComfyTracker:
                 item["graph"] = entry[2]
             out.append(item)
         return out
+
+    def _refresh_live_sampling(self):
+        """从 ComfyUI 的 /internal/logs 里读**当前任务真实的采样步进度与步速**。
+
+        为什么必须这样：ComfyUI 只把 progress 事件推给**提交任务那个 client_id**
+        （服务端 `send_sync(..., server.client_id)`），别的客户端提交的任务，
+        worker 的 WS 一条进度也收不到。所以外部任务一直只能按历史平均速率猜 ——
+        实测出现「看板 763/763 满格，ComfyUI 实际才 2/12 步」。
+
+        ComfyUI 0.46 的 `/internal/logs/raw` 里有 stdout 的 tqdm 进度行
+        （带时间戳，形如 ` 1/12 [03:23<37:16, 203.32s/it]`）——
+        这是能读到外部任务真实步数的唯一只读入口。
+
+        多段生成每个采样节点各有一条进度条，走完一条会从 0 重新开始
+        （`12/12` 之后又出现 `0/12`）—— 检测到步数回落就把上一段的步数累加。
+
+        读不到（旧版 ComfyUI / 离线 / 失败）就静默返回。
+        """
+        if not self.task_start or not self.queue_running:
+            self._live_sampling = None
+            return
+        try:
+            data = self._get("/internal/logs/raw", timeout=4)
+        except Exception:
+            return
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return
+
+        since = self.task_start - 1000
+        rows = []
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            msg = str(e.get("m") or "")
+            if "it/s" not in msg and "s/it" not in msg:
+                continue
+            m = _TQDM_STEP_RE.search(msg)
+            if not m:
+                continue
+            ts = _parse_log_ts(e.get("t"))
+            if not ts or ts < since:
+                continue
+            try:
+                k, mx = int(m.group(1)), int(m.group(2))
+            except ValueError:
+                continue
+            if mx <= 0:
+                continue
+            rows.append((k, mx, ts, msg))
+
+        if not rows:
+            return
+
+        base = 0
+        prev_k = 0
+        prev_max = 0
+        samples = []          # (累计已完成步数, 时间戳ms)
+        for k, mx, ts, _msg in rows:
+            if prev_max and k < prev_k:
+                base += prev_max
+            samples.append((base + k, ts))
+            prev_k, prev_max = k, mx
+
+        gaps = []
+        for i in range(1, len(samples)):
+            d_step = samples[i][0] - samples[i - 1][0]
+            d_s = (samples[i][1] - samples[i - 1][1]) / 1000.0
+            if d_step > 0 and d_s > 0:
+                gaps.append(d_s / d_step)
+
+        rate = None
+        stable = False
+        if gaps:
+            gaps.sort()
+            rate = gaps[len(gaps) // 2]
+            stable = len(gaps) >= 2
+        else:
+            # 只有一个进度点：用 tqdm 行自带的速率（如 203.32s/it）
+            rm = _TQDM_RATE_RE.search(rows[-1][3])
+            if rm:
+                try:
+                    value = float(rm.group(1))
+                except ValueError:
+                    value = 0
+                if value > 0:
+                    rate = value if rm.group(2) == "s/it" else (1.0 / value)
+
+        done_steps, at_ms = samples[-1]
+        self._live_sampling = {
+            "at": at_ms,
+            "done": done_steps,
+            "rate_s": round(rate, 3) if rate else None,
+            "rate_stable": stable,
+            "bar_max": prev_max,
+        }
 
     def _learn_timing(self):
         """从 ComfyUI 的历史任务里学耗时模型。
@@ -1032,7 +1151,19 @@ class ComfyTracker:
             return
         elapsed_s = (now - started) / 1000.0
 
+        live = self._live_sampling or {}
+
         if video_work and frames:
+            # 优先用**实测步数**（来自 /internal/logs 的 tqdm 进度行）——
+            # 历史均值只能猜，实测到哪一步就是哪一步。
+            # 实测步数 → 帧进度：总步数对应总帧数（多段按步均摊）。
+            if steps and live.get("done") is not None:
+                done = min(frames, live["done"] / steps * frames)
+                current["step"] = int(done)
+                current["steps"] = frames
+                current["unit"] = "帧"
+                current["percent"] = min(99, max(0, round(done / frames * 100, 1)))
+                return
             rate = self.timing.seconds_per_frame(
                 self.task_fingerprint or self.fingerprint, video=True)
             factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, segments - 1)
@@ -1050,6 +1181,13 @@ class ComfyTracker:
 
         total = steps or self._total_steps()
         if not total:
+            return
+        if live.get("done") is not None:
+            done = min(total, live["done"])
+            current["step"] = int(done)
+            current["steps"] = total
+            current["unit"] = "步"
+            current["percent"] = min(99, max(1, round((done / total) * 100, 1)))
             return
         per_step = self._fixed_step_rate()
         if per_step <= 0:
@@ -1160,6 +1298,7 @@ class ComfyTracker:
         # 采样进度也从这里接上
         self._poll_sampling_start = start
         self._poll_phase_start = start
+        self._live_sampling = None
         self._recovered = True
         _log(f"已恢复对运行中任务的追踪（起点 {int((now - start) / 1000)} 秒前）", self.name)
         return True
@@ -1552,6 +1691,15 @@ class ComfyTracker:
         # 那个值会随时间变大（采样越久，除出来的平均步速越大），
         # 拿它算剩余时间就会越算越多，倒计时反而往上涨。
         # 步速必须是**固定值**：实测的、历史归纳的、或者经验值。
+        # 实测步速（日志）—— 外部提交的任务收不到 WS progress，
+        # 只能从 /internal/logs 的 tqdm 行解析；比历史平均值准。
+        if step_rate is None:
+            live = self._live_sampling or {}
+            live_rate = live.get("rate_s")
+            if live_rate and live_rate > 0:
+                step_rate = live_rate
+                step_rate_src = "实测步速（日志）"
+                rate_confidence = "high" if live.get("rate_stable") else "medium"
         if step_rate is None:
             hist_rate = (phase_stats.get("采样") or {}).get("avg_step_s")
             if hist_rate:
@@ -1579,25 +1727,45 @@ class ComfyTracker:
         frame_rate = self.timing.seconds_per_frame(self.task_fingerprint or self.fingerprint,
                                                    video=video_work)
 
+        # 本次 ETA 的采样段是否用了实测速率（后面 basis 文案要用）
+        live_sampling_used = False
         if cur_phase == "采样":
             # 采样是大头。
             # 注意：采样段**只在这里算一次** —— 后面 pending 循环里
             # 会跳过采样，否则总步数被算两遍，ETA 翻倍。
             total_steps = steps or graph_steps or self._total_steps()
             if video_work and graph_frames:
-                # 视频：按帧算。已完成帧数按「已采样时长 ÷ 每帧耗时」推。
+                # 视频：按帧算。
+                # 优先用**当前任务实测步速**（从 /internal/logs 的 tqdm 进度行解析）；
+                # 没有实测才退回历史每帧耗时 —— 历史只是平均值，同工作流实测
+                # 能差 2.3 倍（3.38 ~ 7.85 秒/帧），拿平均去估就会快一半。
                 segment_factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, _seg_count - 1)
-                per_frame = frame_rate * segment_factor
-                done_frames = 0
-                if self._poll_sampling_start:
-                    sampled_s = (now - self._poll_sampling_start) / 1000.0
-                    done_frames = min(graph_frames, sampled_s / per_frame)
+                live = self._live_sampling or {}
+                live_done = live.get("done")
+                live_rate = live.get("rate_s")
+                done_frames = None
+                if live_done is not None and graph_steps:
+                    done_frames = min(float(graph_frames),
+                                      live_done / graph_steps * graph_frames)
+                if live_rate and live_rate > 0 and graph_steps:
+                    # 实测每步秒数 → 每帧秒数（总步数对应总帧数）
+                    per_frame = live_rate * graph_steps / graph_frames
+                    source = "实测步速"
+                    live_sampling_used = True
+                else:
+                    per_frame = frame_rate * segment_factor
+                    source = "历史归纳"
+                if done_frames is None:
+                    done_frames = 0.0
+                    if self._poll_sampling_start:
+                        sampled_s = (now - self._poll_sampling_start) / 1000.0
+                        done_frames = min(float(graph_frames), sampled_s / per_frame)
                 left = max(0.0, (graph_frames - done_frames) * per_frame)
                 total_left += left
                 breakdown.append({
                     "phase": "采样", "kind": "current",
                     "detail": (f"剩 {int(graph_frames - done_frames)}/{graph_frames} 帧"
-                               f" × {per_frame:.2f} 秒/帧（历史归纳）"),
+                               f" × {per_frame:.2f} 秒/帧（{source}）"),
                     "seconds": round(left, 1),
                 })
                 rate = round(per_frame, 3)
@@ -1769,8 +1937,12 @@ class ComfyTracker:
         # 出现「采样到最后一帧（剩 0 秒），ETA 却说还要 72 分钟」——
         # 那 72 分钟是后面 2 个排队任务的时间，被错误地算到了当前任务头上。
         if video_work and graph_frames:
-            basis = f"按总帧数推算（{graph_frames} 帧，历史归纳的每帧耗时）"
-            confidence = "medium" if self.timing.samples else "low"
+            if live_sampling_used:
+                basis = f"按实测步速推算（{graph_frames} 帧）"
+                confidence = "high"
+            else:
+                basis = f"按总帧数推算（{graph_frames} 帧，历史归纳的每帧耗时）"
+                confidence = "medium" if self.timing.samples else "low"
         # 预计结束时刻 —— 前端拿它做倒计时，
         # 剩余时间由前端按「结束时刻 - 现在」实时算，
         # 所以数字会自己往下走，而不是每次轮询被重置。
