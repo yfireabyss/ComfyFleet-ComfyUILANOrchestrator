@@ -1128,15 +1128,9 @@ async function loadSeries() {
   // 图表高度统一 —— 主机和每张显卡一样高
   const CHART_HEIGHT = 190;
 
-  const groups = [
-    {
-      title: '主机',
-      titleExtra: '',
-      titleColor: '#8e8e93',
-      height: CHART_HEIGHT,
-      metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)),
-    },
-  ];
+  // 顺序：**显卡在上面，主机在下面**。
+  // 显卡是看监控时最关心的，主机（CPU/内存/温度）放最后。
+  const groups = [];
   for (const gpu of gpus) {
     const prefix = `g${gpu.index}`;
     const metrics = CHART_METRICS.filter((m) => m.key.startsWith(prefix));
@@ -1148,6 +1142,13 @@ async function loadSeries() {
       metrics,
     });
   }
+  groups.push({
+    title: '主机',
+    titleExtra: '',
+    titleColor: '#8e8e93',
+    height: CHART_HEIGHT,
+    metrics: CHART_METRICS.filter((m) => ['cpu', 'mem', 'cpuTemp'].includes(m.key)),
+  });
 
   try {
     const data = await api(`api/machines/${encodeURIComponent(state.chartMachine)}/history?minutes=${state.chartRange}`);
