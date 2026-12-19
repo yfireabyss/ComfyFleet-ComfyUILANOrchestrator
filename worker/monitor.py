@@ -391,12 +391,34 @@ def metrics_comfy():
 
 
 @app.get("/tasks")
-def tasks():
-    """任务档案列表（永久保存的那些）。"""
+def tasks(light: int = 0):
+    """任务档案列表（永久保存的那些）。
+
+    `light=1` 时只返回**产物列表**需要的字段 ——
+    完整档案里带 comfy_history（含整个 prompt 图），几百条就是好几 MB，
+    serv 拉一次要 4~5 秒，页面点「刷新」时看着像没反应。
+    轻量模式响应小一个数量级。
+    """
     limit = min(1000, max(1, int(os.environ.get("CF_TASK_LIMIT", "200"))))
     instance = os.environ.get("CF_TASK_INSTANCE") or None
     records = read_task_records(limit=limit, instance=instance)
+    if light:
+        records = [_light_record(r) for r in records]
     return {"count": len(records), "records": records}
+
+
+def _light_record(rec):
+    """档案的轻量视图：只要产物列表用得到的字段。"""
+    out = {
+        "prompt_id": rec.get("prompt_id"),
+        "instance": rec.get("instance"),
+        "finished_at": rec.get("finished_at"),
+        "duration_s": rec.get("duration_s"),
+    }
+    # 只要 outputs —— 那是产物文件名、subfolder、kind 的来源。
+    outputs = (rec.get("comfy_history") or {}).get("outputs") or {}
+    out["comfy_history"] = {"outputs": outputs} if outputs else {}
+    return out
 
 
 @app.get("/output")

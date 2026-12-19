@@ -723,8 +723,11 @@ async function handleApi(req, res, url) {
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
     const results = await Promise.all(monitor.machines.map(async (m) => {
       try {
-        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000`, {
-          signal: AbortSignal.timeout(8000),
+        // light=1：只要产物列表需要的字段。
+        // 完整档案带 comfy_history（含整个 prompt 图），几百条好几 MB，
+        // 拉一次 4~5 秒 —— 点「刷新」时页面半天不动，看着像没效果。
+        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000&light=1`, {
+          signal: AbortSignal.timeout(15000),
         });
         if (!resp.ok) return [];
         const data = await resp.json();

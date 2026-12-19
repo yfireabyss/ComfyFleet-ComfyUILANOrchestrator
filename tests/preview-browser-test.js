@@ -241,6 +241,32 @@ if (links > 0) {
   }
 }
 
+// 成品页「刷新」必须有反馈：按钮变「刷新中…」并禁用，完成后有提示。
+// 以前点了按钮什么都不变、页面不动（接口要 4~5 秒），像坏了。
+await evaluate(`document.querySelector('#tabs .seg-item[data-tab="outputs"]')?.click(); true`);
+await sleep(800);
+const busyState = await evaluate(`(() => {
+  const b = document.querySelector('[data-action="outputs-refresh"]');
+  if (!b) return null;
+  b.click();
+  return { text: b.textContent, disabled: b.disabled };
+})()`);
+check('点刷新后按钮显示刷新中', busyState && busyState.disabled && /刷新/.test(busyState.text),
+  JSON.stringify(busyState));
+// 等它完成
+let refreshed = false;
+for (let i = 0; i < 20; i++) {
+  await sleep(500);
+  const done = await evaluate(`(() => {
+    const b = document.querySelector('[data-action="outputs-refresh"]');
+    return b && !b.disabled && b.textContent.trim() === '刷新';
+  })()`);
+  if (done) { refreshed = true; break; }
+}
+check('刷新完成后按钮恢复', refreshed);
+const refreshToast = await evaluate(`Array.from(document.querySelectorAll('#toasts .toast')).map(t => t.textContent).join('|')`);
+check('刷新完成有提示', /已刷新/.test(refreshToast), refreshToast);
+
 // 下拉框必须有向下的三角 —— 不然跟普通输入框一模一样，看不出能展开
 await evaluate(`document.querySelector('#tabs .seg-item[data-tab="charts"]')?.click(); true`);
 await sleep(1200);

@@ -814,16 +814,39 @@ function renderTasks() {
   renderOutputsPager();
 }
 
-/** 拉一页历史产物。 */
-async function loadOutputs() {
+/**
+ * 拉一页历史产物。
+ *
+ * ⚠ 这个接口要穿两层：serv → worker 的 /tasks（几百条档案），
+ * 实测要 4~5 秒。所以刷新时**必须有反馈** ——
+ * 以前点了「刷新」按钮不变、页面不动、也没有提示，
+ * 用户以为按钮坏了（实测反馈）。
+ */
+async function loadOutputs(opts = {}) {
+  const btn = document.querySelector('[data-action="outputs-refresh"]');
+  const showBusy = opts.busy !== false && btn;
+  if (showBusy) {
+    btn.disabled = true;
+    btn.textContent = '刷新中…';
+  }
   try {
     const offset = state.outputsPage * state.outputsLimit;
     const data = await api(`api/outputs?limit=${state.outputsLimit}&offset=${offset}`);
     state.outputs = data.items || [];
     state.outputsTotal = data.total || 0;
     renderTasks();
+    if (opts.toast) {
+      toast(`已刷新 · 共 ${state.outputsTotal} 个产物`, 'good');
+    }
+    return true;
   } catch (err) {
-    toast('历史产物加载失败', 'error');
+    toast(`刷新失败：${err.message}`, 'error');
+    return false;
+  } finally {
+    if (showBusy) {
+      btn.disabled = false;
+      btn.textContent = '刷新';
+    }
   }
 }
 
@@ -1302,7 +1325,12 @@ async function boot() {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
-    if (action === 'outputs-refresh') loadOutputs();
+    if (action === 'outputs-refresh') {
+      // 刷新回到**第 1 页** —— 最新产物在最上面。
+      // 停在第 2/3 页时刷新，内容还是老的那几页，看着像「没效果」。
+      state.outputsPage = 0;
+      loadOutputs({ toast: true });
+    }
     // 历史产物翻页
     if (action === 'outputs-prev' && state.outputsPage > 0) {
       state.outputsPage--;
