@@ -344,6 +344,39 @@ def _memory():
     }
 
 
+def _os_string():
+    """操作系统的描述字符串。
+
+    ⚠ **不能每次采集都调 platform.system()**：
+    在 Windows 上它会走 `platform._win32_ver` → `_wmi_query`，
+    也就是一条 WMI 查询（Win32_OperatingSystem）。
+    WMI 一旦挂起，这一行会**永久阻塞** —— 实测把整个采集线程卡死，
+    看板 host 全空、ComfyUI 显示离线，而 worker 进程还活着。
+
+    这个值启动后不会变，缓存一次就行；
+    Windows 下优先用 `sys.getwindowsversion()`（本地 API，不查 WMI）。
+    """
+    if _OS_STRING["value"]:
+        return _OS_STRING["value"]
+    if os.name == "nt":
+        try:
+            import sys as _sys
+            v = _sys.getwindowsversion()
+            _OS_STRING["value"] = f"Windows {v.major}.{v.minor}.{v.build}"
+            return _OS_STRING["value"]
+        except Exception:
+            _OS_STRING["value"] = "Windows"
+            return _OS_STRING["value"]
+    try:
+        _OS_STRING["value"] = f"{platform.system()} {platform.release()}"
+    except Exception:
+        _OS_STRING["value"] = "Unknown"
+    return _OS_STRING["value"]
+
+
+_OS_STRING = {"value": ""}
+
+
 def _disks(paths=("C:/", "E:/", "D:/")):
     if psutil is None:
         return []
@@ -509,7 +542,7 @@ def collect_host():
 
     return {
         "hostname": socket.gethostname(),
-        "os": f"{platform.system()} {platform.release()}",
+        "os": _os_string(),
         "uptime_s": int(time.time() - _BOOT),
         "cpu": _cpu_percent(),
         "memory": _memory(),

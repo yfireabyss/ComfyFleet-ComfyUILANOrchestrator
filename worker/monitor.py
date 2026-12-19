@@ -279,6 +279,24 @@ def _speech_snapshot():
                 "error": str(exc)[:200]}
 
 
+# ── 采集看门狗 ──
+# 主循环可能被 WMI/COM 查询永久卡住（实测：platform.system() 走 WMI 查询，
+# WMI 挂起时整条采集线程卡死，worker 进程活着但 host 全空）。
+# 看门狗线程检测「心跳」多久没更新，超时就 os._exit 自杀 ——
+# 杀不掉卡在 COM 里的线程，但能把整个进程干掉，由 Windows 计划任务拉起。
+_WATCHDOG = {"at": 0.0}
+_WATCHDOG_TIMEOUT = 180  # 秒：采集 3 分钟没动静就认为卡死
+
+
+def _watchdog_loop():
+    while True:
+        time.sleep(10)
+        last = _WATCHDOG["at"]
+        if last and time.time() - last > _WATCHDOG_TIMEOUT:
+            print(f"[worker] 采集心跳超时 {int(time.time() - last)} 秒，判定卡死，退出进程", flush=True)
+            os._exit(1)
+
+
 def _refresh_loop():
     """后台采集循环。
 
@@ -298,6 +316,7 @@ def _refresh_loop():
 
     while True:
         started = time.time()
+        _WATCHDOG["at"] = started
         try:
             HOST_CACHE["value"] = collectors.collect_host()
             # 统一用毫秒时间戳 —— 之前这里存的是秒，
@@ -628,7 +647,9 @@ def main():
 
     _ensure_dirs()
     cleanup_old_logs()
+    _WATCHDOG["at"] = time.time()
     threading.Thread(target=_refresh_loop, daemon=True).start()
+    threading.Thread(target=_watchdog_loop, daemon=True).start()
 
     print(f"[worker] {args.name} 启动，监听 {args.host}:{args.port}", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
