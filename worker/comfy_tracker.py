@@ -429,13 +429,16 @@ class ComfyTracker:
             _log(f"已从 {learned} 条历史任务学到耗时模型", self.name)
 
     def _queue_wait_seconds(self):
-        """估算「当前任务还要等多久轮到」。
+        """估算「队列里某个任务要等多久才轮到它」。
 
         ComfyUI 是**严格串行**的 —— 队列里第 N 个任务，
         要等前面 N-1 个全部跑完。
 
-        以前完全没算这段，导致 7 个任务排队时看板说「20 分钟完成」，
-        实际最后一个要等 2 小时。
+        ⚠ 这个函数的结果是给**排队中的任务**用的，
+        **绝不能**加到 estimate_eta() 里那个「正在运行任务」的 ETA 上 ——
+        正在跑的任务不需要等后面的任务。
+        之前加错了地方，出现「采样到最后一帧（剩 0 秒），
+        ETA 却说还要 72 分钟」——那 72 分钟是后面 2 个排队任务的时间。
         """
         wait = 0.0
         details = []
@@ -1728,20 +1731,6 @@ class ComfyTracker:
                 "elapsed_s": int(elapsed_s), "breakdown": [],
             }
 
-        # ── 排队等待 ──
-        # ComfyUI 严格串行：队列里第 N 个要等前面 N-1 个全跑完。
-        # 以前完全没算这段 —— 7 个任务排队时看板说「20 分钟完成」，
-        # 实际最后一个要等 2 小时。
-        wait_seconds, wait_details = self._queue_wait_seconds()
-        if wait_seconds > 0:
-            total_left += wait_seconds
-            breakdown.append({
-                "phase": "排队等待", "kind": "queue",
-                "detail": (f"队列里还有 {len(wait_details)} 个任务，"
-                           f"按串行执行估算 {wait_seconds / 60.0:.0f} 分钟"),
-                "seconds": round(wait_seconds, 1),
-            })
-
         # 可信度：采样步速的来源定基调（采样是大头），
         # 当前若不在采样阶段，就看当前阶段的依据。
         sampling_live = any(b.get("kind") == "current" and b["phase"] == "采样" for b in breakdown)
@@ -1758,13 +1747,15 @@ class ComfyTracker:
                      else "按经验值粗略估算")
 
         # 视频任务用帧模型 —— 依据要说清楚
+        #
+        # ⚠ 这里**不含排队等待**：estimate_eta() 算的是「当前正在跑的任务」
+        # 还要多久完成，它已经在执行了，不需要等后面排队的任务。
+        # 之前把 queue_pending 里所有任务的时间全加进来，
+        # 出现「采样到最后一帧（剩 0 秒），ETA 却说还要 72 分钟」——
+        # 那 72 分钟是后面 2 个排队任务的时间，被错误地算到了当前任务头上。
         if video_work and graph_frames:
             basis = f"按总帧数推算（{graph_frames} 帧，历史归纳的每帧耗时）"
-            if wait_seconds > 0:
-                basis += "，含排队等待"
             confidence = "medium" if self.timing.samples else "low"
-        elif wait_seconds > 0:
-            basis += "，含排队等待"
         # 预计结束时刻 —— 前端拿它做倒计时，
         # 剩余时间由前端按「结束时刻 - 现在」实时算，
         # 所以数字会自己往下走，而不是每次轮询被重置。
@@ -1823,6 +1814,29 @@ class ComfyTracker:
         if current:
             current["elapsed_s"] = int((time.time() * 1000 - current["since"]) / 1000)
             current["class_type"] = current.get("class_type") or ""
+
+        # ⚠ ComfyUI 连不上时，current / queue 是**上次连上时缓存的旧数据**。
+        # 不能对外报成「正在执行」—— 实测 4070 的 ComfyUI 进程挂了
+        # （8188 无监听），看板却还显示「采样 100/362 帧、执行中、还要 4 小时」。
+        # 内存里的状态**保留**（恢复后能接上、档案也能正常落），
+        # 只是这一份对外快照不暴露旧任务。
+        if not self.online:
+            return {
+                "name": self.name,
+                "url": self.base_url,
+                "online": False,
+                "error": self.error,
+                "version": self.version,
+                "gpu": self.gpu,
+                "current": None,
+                "eta": None,
+                "total_nodes": self.graph_nodes,
+                "nodes_done": self.nodes_done,
+                "queue_running": [],
+                "queue_pending": [],
+                "recent": list(self.recent),
+            }
+
         return {
             "name": self.name,
             "url": self.base_url,

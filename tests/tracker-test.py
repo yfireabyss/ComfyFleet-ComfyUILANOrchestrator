@@ -796,16 +796,19 @@ def test_queue_wait_in_eta():
 
     eta = t.estimate_eta()
     check('ETA 里有值', eta and eta.get('eta_s') is not None, str(eta))
-    check('ETA 大于排队等待时间', eta['eta_s'] > wait, f"{eta['eta_s']} vs {wait}")
-    check('ETA 里含排队等待这一项',
-          any(b.get('phase') == '排队等待' for b in eta.get('breakdown', [])),
+    # ⚠ 当前**正在运行**的任务，ETA 不该含排队等待 ——
+    # 它已经在执行了，不用等后面排队的任务。
+    # 之前把 queue_pending 的时间全加进来，出现过
+    # 「采样到最后一帧（剩 0 秒），ETA 却说还要 72 分钟」。
+    check('当前任务 ETA 不含排队等待这一项',
+          not any(b.get('phase') == '排队等待' for b in eta.get('breakdown', [])),
           str([b.get('phase') for b in eta.get('breakdown', [])]))
-    check('依据里提到排队', '排队' in (eta.get('basis') or ''), eta.get('basis'))
+    check('依据里不提排队', '排队' not in (eta.get('basis') or ''), eta.get('basis'))
 
-    # 没有排队时，ETA 应该明显更小
+    # 排队任务的数量不影响当前任务的 ETA
     t.queue_pending = []
     eta2 = t.estimate_eta()
-    check('没有排队时 ETA 明显更小', eta2['eta_s'] < eta['eta_s'] * 0.7,
+    check('有没有排队，当前任务 ETA 都一样', eta2['eta_s'] == eta['eta_s'],
           f"{eta2['eta_s']} vs {eta['eta_s']}")
 
 
@@ -1003,6 +1006,41 @@ def test_pending_phases_not_multiply_by_global_avg():
           f"{eta['eta_s']} 秒 = {eta['eta_s'] / 3600:.1f} 小时")
 
 
+def test_offline_snapshot_hides_stale_task():
+    print('\n【三十】ComfyUI 离线时不把缓存任务报成执行中')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    t.graph = build_graph()
+    t.task_graph = dict(t.graph)
+    t.fingerprint = t._fingerprint(t.graph)
+    t.current = {
+        'prompt_id': 'p1', 'node': '5', 'class_type': 'KSampler',
+        'phase': '采样', 'step': 10, 'steps': 20, 'percent': 50,
+        'since': int(time.time() * 1000) - 10000, 'estimated': True,
+    }
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    t.queue_pending = [{'prompt_id': 'p2', 'number': 1}]
+    t.task_start = int(time.time() * 1000) - 10000
+
+    # 在线时正常报任务
+    t.online = True
+    snap = t.snapshot()
+    check('在线时仍报当前任务', snap['current'] is not None, str(snap['current']))
+    check('在线时报队列', len(snap['queue_running']) == 1, str(snap['queue_running']))
+
+    # 离线：不能把缓存的旧任务当成执行中
+    t.online = False
+    t.error = 'connection refused'
+    snap2 = t.snapshot()
+    check('离线时不报当前任务', snap2['current'] is None, str(snap2['current']))
+    check('离线时不报 ETA', snap2['eta'] is None, str(snap2['eta']))
+    check('离线时不报队列', snap2['queue_running'] == [] and snap2['queue_pending'] == [],
+          str(snap2['queue_running']))
+    check('离线时仍报 online=False', snap2['online'] is False, str(snap2['online']))
+    # 内存状态保留 —— 恢复后能接上
+    check('内存里的任务还在', t.current is not None and t.task_start > 0,
+          str(t.current is not None))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -1043,4 +1081,5 @@ if __name__ == '__main__':
     test_percent_matches_step()
     test_video_uses_frames()
     test_pending_phases_not_multiply_by_global_avg()
+    test_offline_snapshot_hides_stale_task()
     report()

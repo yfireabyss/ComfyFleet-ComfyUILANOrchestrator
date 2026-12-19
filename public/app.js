@@ -770,6 +770,7 @@ function renderTasks() {
       <div class="task-top">
         <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
         <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
+        ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
         <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
         ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
         <!-- 队列数要在任务卡片上直接看到，否则只能跑去别处查 -->
