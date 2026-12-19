@@ -61,6 +61,35 @@ def light_record(rec):
     return out
 
 
+def load_dismissed(path):
+    """读取「已放弃」的 prompt_id 集合（看板「最近失败」里被点掉的）。
+
+    存在单独的小 JSON 文件里，**不动任务档案本身** ——
+    档案是永久记录（还带 prompt 图，用于重跑），改它有并发写风险也没必要。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, list):
+            return {str(x) for x in raw if x}
+        if isinstance(raw, dict):
+            return {str(k) for k in raw}
+    except Exception:
+        pass
+    return set()
+
+
+def save_dismissed(path, ids):
+    """原子写回「已放弃」集合（先写临时文件再 replace，避免写一半）。"""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(sorted(ids), fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def find_task_record(prompt_id, task_dir):
     """按 prompt_id 在任务档案里找一条完整记录（最近优先）。
 

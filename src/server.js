@@ -730,6 +730,29 @@ async function handleApi(req, res, url) {
         return sendJson(res, 502, { error: `重跑失败：${String(err)}` });
       }
     }
+
+    // POST /api/machines/:name/dismiss —— 把一条失败任务标成「放弃」，
+    // 之后不再出现在「最近失败」列表里（不改任务档案，只记在 worker 的小文件里）。
+    if (sub === 'dismiss' && req.method === 'POST') {
+      const body = await readBody(req);
+      const promptId = String(body?.prompt_id || '').trim();
+      if (!promptId) return sendJson(res, 400, { error: '缺少 prompt_id' });
+      try {
+        const resp = await fetch(`${machine.url.replace(/\/$/, '')}/dismiss`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt_id: promptId }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return sendJson(res, resp.status, { error: data.error || `放弃失败：HTTP ${resp.status}` });
+        }
+        return sendJson(res, 200, data);
+      } catch (err) {
+        return sendJson(res, 502, { error: `放弃失败：${String(err)}` });
+      }
+    }
   }
 
   // GET /api/workers —— worker 清单
@@ -806,7 +829,8 @@ async function handleApi(req, res, url) {
       }
     }));
     const failed = results.flat()
-      .filter((r) => r.status === 'error')
+      // 用户点过「放弃」的失败不再列出（worker 记在 dismissed.json 里）
+      .filter((r) => r.status === 'error' && r.dismissed !== true)
       .sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
     const items = failed.slice(0, limit).map((r) => ({
       prompt_id: r.prompt_id,

@@ -122,7 +122,7 @@ function loadApp(env) {
   const fn = new Function(
     'document', 'window', 'localStorage', 'fetch', 'EventSource',
     'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
-    `${src}\n; return { state, saveUi, loadUi, selectTab, pickTabSilently, bindSegmented, loadFailures, renderFailures, rerunTask, renderFooter };`,
+    `${src}\n; return { state, saveUi, loadUi, selectTab, pickTabSilently, bindSegmented, loadFailures, renderFailures, rerunTask, dismissFailure, renderFooter };`,
   );
   global.__onTabPick = (t) => {
     api.state.tab = t;
@@ -284,6 +284,8 @@ console.log('\n【六】失败任务的显示与重跑标记');
   check('渲染了失败原因', box.innerHTML.includes('hostbuf_file_reader_read failed'));
   check('渲染了重跑按钮',
     box.innerHTML.includes('data-action="rerun-task"') && box.innerHTML.includes('be61f66a'));
+  check('渲染了放弃按钮',
+    box.innerHTML.includes('data-action="dismiss-failure"') && box.innerHTML.includes('放弃'));
 
   // 已提交过的不再给重跑按钮，避免重复提交
   api.state.rerunSent.add('be61f66a-1234');

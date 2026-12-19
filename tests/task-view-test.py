@@ -89,5 +89,21 @@ class TestFindTaskRecord(unittest.TestCase):
         self.assertIsNone(task_view.find_task_record("abc", ""))
 
 
+class TestDismissedStore(unittest.TestCase):
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dismissed.json")
+            self.assertEqual(task_view.load_dismissed(path), set())
+            task_view.save_dismissed(path, {"a", "b"})
+            self.assertEqual(task_view.load_dismissed(path), {"a", "b"})
+
+    def test_corrupt_file_returns_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dismissed.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{不是 JSON")
+            self.assertEqual(task_view.load_dismissed(path), set())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -56,6 +56,8 @@ DATA_DIR = os.environ.get("CF_WORKER_DATA", r"E:\06-Python\worker\data")
 TASK_DIR = os.path.join(DATA_DIR, "tasks")
 HOST_DIR = os.path.join(DATA_DIR, "host")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
+# 看板「最近失败」里被点「放弃」的 prompt_id 集合（单独存，不动任务档案）
+DISMISS_FILE = os.path.join(DATA_DIR, "dismissed.json")
 LOG_RETENTION_DAYS = 7
 
 # 当前正在写的那个小时文件
@@ -423,8 +425,35 @@ def tasks(light: int = 0):
     instance = os.environ.get("CF_TASK_INSTANCE") or None
     records = read_task_records(limit=limit, instance=instance)
     if light:
-        records = [task_view.light_record(r) for r in records]
+        dismissed = task_view.load_dismissed(DISMISS_FILE)
+        records = [
+            {**task_view.light_record(r), "dismissed": str(r.get("prompt_id")) in dismissed}
+            for r in records
+        ]
     return {"count": len(records), "records": records}
+
+
+@app.post("/dismiss")
+async def dismiss(request: Request):
+    """把一条失败任务标成「放弃」—— 之后不再出现在看板「最近失败」里。
+
+    存在单独的小 JSON 文件（data/dismissed.json），不动任务档案。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "请求体需要 JSON"})
+    prompt_id = str((body or {}).get("prompt_id") or "").strip()
+    if not prompt_id:
+        return JSONResponse(status_code=400, content={"error": "缺少 prompt_id"})
+    ids = task_view.load_dismissed(DISMISS_FILE)
+    ids.add(prompt_id)
+    try:
+        task_view.save_dismissed(DISMISS_FILE, ids)
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"保存失败：{exc}"})
+    print(f"[worker] 放弃失败任务 {prompt_id[:8]}", flush=True)
+    return {"ok": True, "prompt_id": prompt_id}
 
 
 @app.post("/rerun")

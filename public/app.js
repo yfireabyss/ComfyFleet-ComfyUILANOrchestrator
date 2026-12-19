@@ -868,13 +868,43 @@ function renderFailures() {
         </div>
         <div class="failed-error">${esc(it.error || '失败（无错误信息）')}</div>
       </div>
-      ${sent
-        ? '<span class="shrink-0 text-[11px] text-ios-gray">已提交</span>'
-        : `<button class="btn-tiny shrink-0" data-action="rerun-task"
-            data-rerun-machine="${esc(it.machine)}" data-rerun-prompt="${esc(pid)}"
-            ${it.has_graph ? '' : 'disabled title="档案里没有工作流图，无法重跑"'}>重跑</button>`}
+      <div class="flex shrink-0 items-center gap-1.5">
+        ${sent
+          ? '<span class="text-[11px] text-ios-gray">已提交</span>'
+          : `<button class="btn-tiny shrink-0" data-action="rerun-task"
+              data-rerun-machine="${esc(it.machine)}" data-rerun-prompt="${esc(pid)}"
+              ${it.has_graph ? '' : 'disabled title="档案里没有工作流图，无法重跑"'}>重跑</button>`}
+        <button class="btn-tiny shrink-0" data-action="dismiss-failure"
+          data-dismiss-machine="${esc(it.machine)}" data-dismiss-prompt="${esc(pid)}"
+          title="忽略这条失败，不再显示">放弃</button>
+      </div>
     </div>`;
   }).join('');
+}
+
+/**
+ * 放弃一条失败任务 —— 只在看板「最近失败」里隐藏它，不改任务档案，
+ * 之后仍可通过 /api/failures 以外的途径（档案）找到它。
+ */
+async function dismissFailure(btn) {
+  if (!btn || btn.disabled) return;
+  const machine = btn.dataset.dismissMachine;
+  const promptId = btn.dataset.dismissPrompt;
+  if (!machine || !promptId) return;
+  btn.disabled = true;
+  btn.textContent = '…';
+  try {
+    await api(`api/machines/${encodeURIComponent(machine)}/dismiss`, {
+      method: 'POST',
+      body: { prompt_id: promptId },
+    });
+    toast('已放弃这条失败，不再显示', 'good');
+    await loadFailures();
+  } catch (err) {
+    toast(`放弃失败：${err.message}`, 'error');
+    btn.disabled = false;
+    btn.textContent = '放弃';
+  }
 }
 
 /**
@@ -1425,6 +1455,10 @@ async function boot() {
     if (action === 'rerun-task') {
       const runBtn = event.target.closest('[data-action="rerun-task"]');
       rerunTask(runBtn);
+    }
+    if (action === 'dismiss-failure') {
+      const disBtn = event.target.closest('[data-action="dismiss-failure"]');
+      dismissFailure(disBtn);
     }
     if (action === 'outputs-refresh') {
       // 刷新回到**第 1 页** —— 最新产物在最上面。
