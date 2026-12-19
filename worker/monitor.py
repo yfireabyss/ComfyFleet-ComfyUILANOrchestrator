@@ -380,6 +380,12 @@ def _refresh_loop():
                 tracker._refresh_object_info()
                 tracker._refresh_stats()
                 tracker._refresh_queue()
+                # 启动后首轮看到队列里已在跑的任务 → 用落盘 GPU 日志找起点，
+                # 把追踪接回来（不能当新任务从 0 开始，进度会回撤）
+                if tracker._deferred_recover:
+                    busy_start = find_recent_busy_start(hours=2)
+                    tracker.recover_running_task(busy_start)
+                    tracker._deferred_recover = ""
                 # 从历史任务学耗时模型（内部有 10 分钟节流，不会每轮都拉）
                 tracker._learn_timing()
                 tracker._refresh_history()

@@ -194,6 +194,8 @@ class ComfyTracker:
         self._device_name = ""         # 本实例的 GPU 型号（来自 /system_stats）
         self._gpu_index = None         # 本实例对应第几张卡
         self._recovered = False        # 这条追踪是不是重启后恢复的
+        self._boot_pending = True      # 启动后还没做过一次队列刷新
+        self._deferred_recover = ""    # 首轮就看到在跑的任务 → 交给外层恢复起点
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
         # 从 /internal/logs 的 tqdm 行解析出的**当前任务实测采样进度与步速**
         # （外部提交的任务收不到 WS progress，这是唯一的实测入口）
@@ -343,8 +345,16 @@ class ComfyTracker:
                 # 如果先覆盖了 task_fingerprint，Comparison 永远相等，
                 # 采样进度就永远清不掉 —— 于是新任务会顶着上一个任务的步数显示。
                 prev_fingerprint = self.task_fingerprint
+                # 启动后第一次刷新就看到队列里有任务：它很可能在 worker 启动前
+                # 就已经在跑了（重启恢复）。不能把 task_start 当成「现在」——
+                # 那样进度会从 211/724 回撤到 0（实测踩过）。
+                # 先记下来，交给外层 recover_running_task 用落盘 GPU 日志算起点。
+                defer_recover = (not self.task_start and not prev_tracked
+                                 and self._boot_pending)
                 self._tracked_prompt_id = prompt_id
-                self.task_start = int(time.time() * 1000)
+                self.task_start = 0 if defer_recover else int(time.time() * 1000)
+                if defer_recover:
+                    self._deferred_recover = prompt_id
                 self.task_graph = dict(self.graph)
                 self.task_fingerprint = self.fingerprint
                 self._last_prompt_id = prompt_id
@@ -372,6 +382,7 @@ class ComfyTracker:
                         self._poll_phase_start = 0
 
         self._refresh_live_sampling()
+        self._boot_pending = False
 
     @staticmethod
     def _parse_queue(entries):
