@@ -105,14 +105,24 @@ const pager1 = await evaluate(`document.querySelector('#recent-page')?.textConte
 check('页码指示器存在', /第\s*\d+\s*\/\s*\d+\s*页/.test(pager1), pager1);
 const firstFile = await evaluate(`document.querySelector('.recent-link')?.textContent || ''`);
 await evaluate(`document.querySelector('[data-action="outputs-next"]')?.click(); true`);
-await sleep(1300);
-const pager2 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
+// 轮询等页码变化 —— 产物多了以后接口要 1~2 秒，
+// 固定 sleep(1300) 会误报「没翻页」
+let pager2 = pager1;
+for (let i = 0; i < 15; i++) {
+  await sleep(400);
+  pager2 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
+  if (pager2 !== pager1) break;
+}
 check('下一页生效', pager2 !== pager1, pager2);
 const secondFile = await evaluate(`document.querySelector('.recent-link')?.textContent || ''`);
 check('翻页后产物确实换了', secondFile !== firstFile);
 await evaluate(`document.querySelector('[data-action="outputs-prev"]')?.click(); true`);
-await sleep(1300);
-const pager3 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
+let pager3 = pager2;
+for (let i = 0; i < 15; i++) {
+  await sleep(400);
+  pager3 = await evaluate(`document.querySelector('#recent-page')?.textContent || ''`);
+  if (pager3 === pager1) break;
+}
 check('上一页回到第一页', pager3 === pager1, pager3);
 
 if (links > 0) {
@@ -230,6 +240,22 @@ if (links > 0) {
     await sleep(300);
   }
 }
+
+// 下拉框必须有向下的三角 —— 不然跟普通输入框一模一样，看不出能展开
+await evaluate(`document.querySelector('#tabs .seg-item[data-tab="charts"]')?.click(); true`);
+await sleep(1200);
+const selectArrow = await evaluate(`(() => {
+  const el = document.querySelector('select.field');
+  if (!el) return null;
+  const cs = getComputedStyle(el);
+  return {
+    img: cs.backgroundImage && cs.backgroundImage !== 'none',
+    pad: cs.paddingRight,
+  };
+})()`);
+check('下拉框有向下三角', selectArrow && selectArrow.img, JSON.stringify(selectArrow));
+check('下拉框右侧留了三角位置', selectArrow && parseFloat(selectArrow.pad) >= 24,
+  selectArrow ? selectArrow.pad : 'none');
 
 // toast 不堆叠：连点三次刷新，页面上最多只能有一条提示
 await evaluate(`document.querySelector('#tabs .seg-item[data-tab="tasks"]')?.click(); true`);
