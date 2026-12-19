@@ -927,6 +927,8 @@ async function rerunTask(btn) {
     state.rerunSent.add(promptId);
     toast(`已重新提交：${String(data.prompt_id || '').slice(0, 8)}`, 'good');
     renderFailures();
+    // worker 已把原失败记录标成「已处理」—— 重新拉失败列表让它从卡片里消失
+    await loadFailures();
     await poll();
   } catch (err) {
     toast(`重跑失败：${err.message}`, 'error');

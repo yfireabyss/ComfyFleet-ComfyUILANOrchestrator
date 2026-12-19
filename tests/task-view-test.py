@@ -97,6 +97,13 @@ class TestDismissedStore(unittest.TestCase):
             task_view.save_dismissed(path, {"a", "b"})
             self.assertEqual(task_view.load_dismissed(path), {"a", "b"})
 
+    def test_mark_dismissed(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dismissed.json")
+            task_view.mark_dismissed(path, "p1")
+            task_view.mark_dismissed(path, "p2")
+            self.assertEqual(task_view.load_dismissed(path), {"p1", "p2"})
+
     def test_corrupt_file_returns_empty(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "dismissed.json")

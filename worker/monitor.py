@@ -504,6 +504,12 @@ async def rerun(request: Request):
         return JSONResponse(status_code=502, content={"error": f"提交失败：{exc}"})
 
     new_id = data.get("prompt_id") or ""
+    # 重跑成功后把原失败记录标成「已处理」（同放弃）——
+    # 否则它还会挂在「最近失败」里，用户点了重跑却看不到变化。
+    try:
+        task_view.mark_dismissed(DISMISS_FILE, prompt_id)
+    except Exception as exc:
+        print(f"[worker] 标记重跑已处理失败: {exc}", flush=True)
     print(f"[worker] 重跑 {prompt_id[:8]} → {str(new_id)[:8]}（{instance}）", flush=True)
     return {"ok": True, "prompt_id": new_id, "instance": instance, "source_prompt_id": prompt_id}
 

@@ -90,6 +90,18 @@ def save_dismissed(path, ids):
     os.replace(tmp, path)
 
 
+def mark_dismissed(path, prompt_id):
+    """把一条失败任务记为已处理（加入 dismissed 集合），返回最新集合。
+
+    「放弃」按钮直接调它；「重跑」提交成功后也调它 ——
+    否则重跑完原来的失败记录还挂在「最近失败」里，用户点了却看不到变化。
+    """
+    ids = load_dismissed(path)
+    ids.add(str(prompt_id))
+    save_dismissed(path, ids)
+    return ids
+
+
 def find_task_record(prompt_id, task_dir):
     """按 prompt_id 在任务档案里找一条完整记录（最近优先）。
 
