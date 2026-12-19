@@ -245,10 +245,36 @@ def read_task_records(limit=100, instance=None):
         return []
 
 
+def report_record_to_serv(record):
+    """任务完成后把完整档案上报给 serv 入库（任务管理在 serv，不在 worker）。
+
+    失败不影响本地：worker 仍会把档案落在 data/tasks，上报失败只打日志。
+    没配 --serv 时什么都不做（兼容旧启动方式）。
+    """
+    url = (STATE.get("serv_url") or "").rstrip("/")
+    if not url or not isinstance(record, dict):
+        return
+    try:
+        body = json.dumps(
+            {"worker": STATE.get("name", ""), "record": record},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url + "/api/task-records", data=body,
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            resp.read()
+    except Exception as exc:
+        print(f"[worker] 档案上报 serv 失败: {exc}", flush=True)
+
+
 STATE = {
     "name": "",
     "started_at": int(time.time() * 1000),
     "collect_interval": 2.0,
+    # serv 地址：任务管理在 serv —— 任务完成后把完整档案上报给它入库（MySQL）
+    "serv_url": "",
 }
 TRACKERS = []
 SPEECH_URL = ""
@@ -695,10 +721,13 @@ def main():
                         help="ComfyUI 实例，格式 名称=地址，可重复")
     parser.add_argument("--speech", default="", help="speech 服务的地址")
     parser.add_argument("--interval", type=float, default=2.0, help="采集间隔秒数")
+    parser.add_argument("--serv", default=os.environ.get("CF_SERV_URL", ""),
+                        help="serv 地址（任务管理在 serv；完成后档案上报给它入库）")
     args = parser.parse_args()
 
     STATE["name"] = args.name
     STATE["collect_interval"] = max(0.5, args.interval)
+    STATE["serv_url"] = (args.serv or "").strip()
     SPEECH_URL = args.speech
 
     def on_task_done(record):
@@ -709,6 +738,8 @@ def main():
                               for k, v in (record.get("phases") or {}).items())
             print(f"[worker] 任务档案已存 {record.get('prompt_id', '')[:8]} "
                   f"总耗时 {record.get('duration_s', 0):.1f}s | {phases}", flush=True)
+        # 任务管理在 serv：把档案上报入库（失败只打日志，本地有落盘兜底）
+        report_record_to_serv(record)
 
     for spec in args.comfy:
         name, _, url = spec.partition("=")

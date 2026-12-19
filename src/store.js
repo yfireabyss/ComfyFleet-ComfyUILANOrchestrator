@@ -1,0 +1,199 @@
+/**
+ * 任务记录存储 —— t430 的 MySQL（库 comfyfleet）。
+ *
+ * 2026-12-20 架构调整（智能任务调度管理系统）：
+ *   任务管理（任务记录 / 产物列表 / 失败列表 / 放弃标记）统一放 serv，
+ *   不再依赖 worker 本地档案 —— 将来多个 worker 时它俩无法互相同步。
+ *   worker 仍负责采集并把档案在本地落盘，但任务完成后会上报给 serv 入库
+ *   （worker → POST /api/task-records）。
+ *
+ * 表 tasks：一行 = 一个历史任务档案（prompt_id 为主键）
+ *   record    完整档案 JSON（graph、comfy_history、耗时…，重跑/回溯用）
+ *   outputs   产物数组 JSON（列表查询不用解析大 record）
+ *   status    ComfyUI 状态（success / error）
+ *   error     失败原因摘要（status=error 时）
+ *   dismissed 「放弃 / 已处理」标记（1 不再进失败列表）
+ */
+import fs from 'node:fs';
+import mysql from 'mysql2/promise';
+
+/** 数据库凭据：**不入库** —— 环境变量优先，其次 config/mysql.json（gitignore）。 */
+function loadCreds() {
+  const cfg = {
+    host: process.env.CF_MYSQL_HOST || '127.0.0.1',
+    port: Number(process.env.CF_MYSQL_PORT) || 3306,
+    user: process.env.CF_MYSQL_USER || 'comfyfleet',
+    password: '',
+    database: process.env.CF_MYSQL_DB || 'comfyfleet',
+  };
+  try {
+    const raw = JSON.parse(fs.readFileSync(new URL('../config/mysql.json', import.meta.url), 'utf8'));
+    if (raw && typeof raw === 'object') Object.assign(cfg, raw);
+  } catch { /* 没配置文件就走环境变量 / 默认值 */ }
+  if (process.env.CF_MYSQL_PASSWORD) cfg.password = process.env.CF_MYSQL_PASSWORD;
+  return cfg;
+}
+
+const CFG = {
+  ...loadCreds(),
+  waitForConnections: true,
+  connectionLimit: 6,
+  charset: 'utf8mb4',
+};
+
+let pool = null;
+
+export function ready() {
+  return !!pool;
+}
+
+export async function ensureSchema() {
+  if (!pool) pool = mysql.createPool(CFG);
+  await pool.query(`CREATE TABLE IF NOT EXISTS tasks (
+    prompt_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    instance VARCHAR(32) NULL,
+    status VARCHAR(16) NULL,
+    error VARCHAR(800) NULL,
+    finished_at BIGINT NULL,
+    duration_s DOUBLE NULL,
+    outputs LONGTEXT NULL,
+    has_graph TINYINT(1) NOT NULL DEFAULT 0,
+    record LONGTEXT NOT NULL,
+    dismissed TINYINT(1) NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    KEY idx_status_finished (status, finished_at),
+    KEY idx_finished (finished_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+}
+
+function extractOutputs(rec) {
+  const items = [];
+  const groups = rec?.comfy_history?.outputs || {};
+  for (const nodeOut of Object.values(groups)) {
+    for (const kind of ['images', 'gifs', 'videos', 'audio']) {
+      for (const it of nodeOut?.[kind] || []) {
+        if (!it?.filename) continue;
+        items.push({
+          filename: it.filename,
+          subfolder: it.subfolder || '',
+          type: it.type || 'output',
+          kind,
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function errorSummary(rec) {
+  const messages = rec?.comfy_history?.status?.messages || [];
+  for (const ev of messages) {
+    if (Array.isArray(ev) && ev.length >= 2 && ev[0] === 'execution_error') {
+      const info = ev[1] || {};
+      const msg = String(info.exception_message || '').trim();
+      const node = String(info.node_type || info.node_id || '').trim();
+      return (node && msg ? `${node}：${msg}` : msg || node).slice(0, 600);
+    }
+  }
+  for (const ev of messages) {
+    if (Array.isArray(ev) && ev.length >= 2 && ev[0] === 'execution_interrupted') {
+      const info = ev[1] || {};
+      const node = String(info.node_type || '').trim();
+      return ('被中断' + (node ? `（${node}）` : '')).slice(0, 600);
+    }
+  }
+  return '';
+}
+
+/** 插入或更新一条任务档案（worker 上报 / 迁移都走这里）。 */
+export async function upsertRecord(worker, rec, dismissed) {
+  const pid = String(rec?.prompt_id || '').trim();
+  if (!pid) return false;
+  const status = String(rec?.comfy_history?.status?.status_str || '');
+  const err = status === 'error' ? errorSummary(rec) : '';
+  const outs = extractOutputs(rec);
+  const hasGraph = rec?.graph && Object.keys(rec.graph).length ? 1 : 0;
+  const diss = dismissed === true ? 1 : 0;
+  await pool.query(
+    `INSERT INTO tasks (prompt_id, worker, instance, status, error, finished_at,
+                        duration_s, outputs, has_graph, record, dismissed, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE
+       worker=VALUES(worker), instance=VALUES(instance), status=VALUES(status),
+       error=VALUES(error), finished_at=VALUES(finished_at),
+       duration_s=VALUES(duration_s), outputs=VALUES(outputs),
+       has_graph=VALUES(has_graph), record=VALUES(record),
+       dismissed=GREATEST(dismissed, VALUES(dismissed))`,
+    [
+      pid, worker || null, rec?.instance || null, status, err || null,
+      Number(rec?.finished_at) || 0, Number(rec?.duration_s) || 0,
+      JSON.stringify(outs), hasGraph, JSON.stringify(rec), diss, Date.now(),
+    ],
+  );
+  return true;
+}
+
+/** 产物列表（分页）—— 读 outputs 列，按任务完成时间倒序。 */
+export async function queryOutputs(limit, offset) {
+  const [rows] = await pool.query(
+    `SELECT worker, instance, finished_at, outputs FROM tasks
+     WHERE outputs IS NOT NULL AND outputs <> '[]'
+     ORDER BY finished_at DESC`,
+  );
+  const items = [];
+  for (const r of rows) {
+    let outs = [];
+    try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
+    for (const o of outs) {
+      items.push({
+        ...o,
+        machine: r.worker || '',
+        instance: r.instance || '',
+        completed: Number(r.finished_at) || 0,
+      });
+    }
+  }
+  return { total: items.length, items: items.slice(offset, offset + limit) };
+}
+
+/** 失败列表（dismissed=0 的 error 记录）。 */
+export async function queryFailures(limit) {
+  const [countRows] = await pool.query(
+    "SELECT COUNT(*) AS n FROM tasks WHERE status = 'error' AND dismissed = 0",
+  );
+  const [rows] = await pool.query(
+    `SELECT prompt_id, worker, instance, finished_at, duration_s, error, has_graph
+     FROM tasks WHERE status = 'error' AND dismissed = 0
+     ORDER BY finished_at DESC LIMIT ?`, [limit],
+  );
+  return {
+    total: Number(countRows?.[0]?.n) || 0,
+    items: rows.map((r) => ({
+      prompt_id: r.prompt_id,
+      machine: r.worker || '',
+      instance: r.instance || '',
+      finished_at: Number(r.finished_at) || 0,
+      duration_s: Number(r.duration_s) || 0,
+      error: r.error || '',
+      has_graph: !!r.has_graph,
+    })),
+  };
+}
+
+/** 标记「放弃 / 已处理」—— 不再进失败列表。 */
+export async function dismiss(promptId) {
+  const [res] = await pool.query(
+    'UPDATE tasks SET dismissed = 1 WHERE prompt_id = ?', [String(promptId)],
+  );
+  return Number(res?.affectedRows) || 0;
+}
+
+/** 档案里查一条记录（给重跑/回溯用；返回完整 record JSON）。 */
+export async function getRecord(promptId) {
+  const [rows] = await pool.query(
+    'SELECT record FROM tasks WHERE prompt_id = ?', [String(promptId)],
+  );
+  if (!rows.length) return null;
+  try { return JSON.parse(rows[0].record); } catch { return null; }
+}

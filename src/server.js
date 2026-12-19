@@ -15,6 +15,7 @@ import {
 } from './config.js';
 import { DEFAULT_PORTS, scan } from './discover.js';
 import { FleetSupervisor } from './fleet.js';
+import * as taskStore from './store.js';
 import { APP_ROOT, FLEET_PATH, JOBS_DIR, PUBLIC_DIR, UI_STATE_PATH, UPLOAD_DIR, WORKFLOW_DIR } from './paths.js';
 import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
@@ -725,32 +726,25 @@ async function handleApi(req, res, url) {
         if (!resp.ok) {
           return sendJson(res, resp.status, { error: data.error || `重跑失败：HTTP ${resp.status}` });
         }
+        // 重跑成功后把原失败记录在数据库里标成已处理（不再进失败列表）
+        try { await taskStore.dismiss(promptId); } catch { /* 库暂不可用时前端仍可用 */ }
         return sendJson(res, 200, data);
       } catch (err) {
         return sendJson(res, 502, { error: `重跑失败：${String(err)}` });
       }
     }
 
-    // POST /api/machines/:name/dismiss —— 把一条失败任务标成「放弃」，
-    // 之后不再出现在「最近失败」列表里（不改任务档案，只记在 worker 的小文件里）。
+    // POST /api/machines/:name/dismiss —— 把一条失败任务标成「放弃」。
+    // 任务管理在 serv：直接改 MySQL 的 dismissed 标记（不再问 worker）。
     if (sub === 'dismiss' && req.method === 'POST') {
       const body = await readBody(req);
       const promptId = String(body?.prompt_id || '').trim();
       if (!promptId) return sendJson(res, 400, { error: '缺少 prompt_id' });
       try {
-        const resp = await fetch(`${machine.url.replace(/\/$/, '')}/dismiss`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt_id: promptId }),
-          signal: AbortSignal.timeout(15000),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          return sendJson(res, resp.status, { error: data.error || `放弃失败：HTTP ${resp.status}` });
-        }
-        return sendJson(res, 200, data);
+        await taskStore.dismiss(promptId);
+        return sendJson(res, 200, { ok: true, prompt_id: promptId });
       } catch (err) {
-        return sendJson(res, 502, { error: `放弃失败：${String(err)}` });
+        return sendJson(res, 500, { error: `放弃失败：${String(err)}` });
       }
     }
   }
@@ -764,50 +758,34 @@ async function handleApi(req, res, url) {
   // 「最近完成」只显示最近 20 条，更早的产物靠这个接口翻页看。
   // 数据源是任务档案里的 comfy_history.outputs —— 档案永久保存，
   // 所以这里能翻到 worker 重启之前、几个月前的产物。
+  // POST /api/task-records —— worker 上报任务完成档案（入库 MySQL）。
+  // 任务管理在 serv：所有任务记录统一在这里留存，多个 worker 也能汇总。
+  if (route === '/api/task-records' && req.method === 'POST') {
+    const body = await readBody(req, 64 * 1024 * 1024);
+    const worker = String(body?.worker || '').trim() || '?';
+    const rec = body?.record;
+    if (!rec || typeof rec !== 'object' || !rec.prompt_id) {
+      return sendJson(res, 400, { error: '缺少 record（含 prompt_id）' });
+    }
+    try {
+      await taskStore.upsertRecord(worker, rec, body?.dismissed === true);
+      return sendJson(res, 200, { ok: true, prompt_id: rec.prompt_id });
+    } catch (err) {
+      return sendJson(res, 500, { error: `任务入库失败：${String(err)}` });
+    }
+  }
+
+  // GET /api/outputs —— 历史产物列表（分页）。读 serv 的 MySQL（任务管理在 serv）。
   if (route === '/api/outputs' && req.method === 'GET') {
     const url = new URL(req.url, 'http://x');
     const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 20));
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-    const results = await Promise.all(monitor.machines.map(async (m) => {
-      try {
-        // light=1：只要产物列表需要的字段。
-        // 完整档案带 comfy_history（含整个 prompt 图），几百条好几 MB，
-        // 拉一次 4~5 秒 —— 点「刷新」时页面半天不动，看着像没效果。
-        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000&light=1`, {
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!resp.ok) return [];
-        const data = await resp.json();
-        return (data.records || []).map((r) => ({ ...r, worker: m.name }));
-      } catch {
-        return [];
-      }
-    }));
-    const records = results.flat().sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
-    const items = [];
-    for (const r of records) {
-      const groups = r.comfy_history?.outputs || {};
-      for (const nodeOut of Object.values(groups)) {
-        for (const kind of ['images', 'gifs', 'videos', 'audio']) {
-          for (const it of (nodeOut?.[kind] || [])) {
-            if (!it?.filename) continue;
-            items.push({
-              filename: it.filename,
-              subfolder: it.subfolder || '',
-              type: it.type || 'output',
-              kind,
-              machine: r.worker,
-              instance: r.instance || '',
-              completed: r.finished_at || r.completed_at || 0,
-            });
-          }
-        }
-      }
+    try {
+      const { total, items } = await taskStore.queryOutputs(limit, offset);
+      return sendJson(res, 200, { total, limit, offset, items });
+    } catch (err) {
+      return sendJson(res, 500, { error: `产物列表读取失败：${String(err)}` });
     }
-    return sendJson(res, 200, {
-      total: items.length, limit, offset,
-      items: items.slice(offset, offset + limit),
-    });
   }
 
   // GET /api/failures —— 最近失败的任务。
@@ -816,32 +794,12 @@ async function handleApi(req, res, url) {
   // 前端在「任务」页显示，并可一键重跑（POST .../rerun）。
   if (route === '/api/failures' && req.method === 'GET') {
     const limit = Math.max(1, Math.min(100, Number(new URL(req.url, 'http://x').searchParams.get('limit')) || 20));
-    const results = await Promise.all(monitor.machines.map(async (m) => {
-      try {
-        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000&light=1`, {
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!resp.ok) return [];
-        const data = await resp.json();
-        return (data.records || []).map((r) => ({ ...r, worker: m.name }));
-      } catch {
-        return [];
-      }
-    }));
-    const failed = results.flat()
-      // 用户点过「放弃」的失败不再列出（worker 记在 dismissed.json 里）
-      .filter((r) => r.status === 'error' && r.dismissed !== true)
-      .sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
-    const items = failed.slice(0, limit).map((r) => ({
-      prompt_id: r.prompt_id,
-      machine: r.worker,
-      instance: r.instance || '',
-      finished_at: r.finished_at || 0,
-      duration_s: r.duration_s || 0,
-      error: r.error || '',
-      has_graph: !!r.has_graph,
-    }));
-    return sendJson(res, 200, { total: failed.length, items });
+    try {
+      const { total, items } = await taskStore.queryFailures(limit);
+      return sendJson(res, 200, { total, items });
+    } catch (err) {
+      return sendJson(res, 500, { error: `失败列表读取失败：${String(err)}` });
+    }
   }
 
   // GET /api/tasks —— 任务档案（永久保存）
@@ -1127,6 +1085,8 @@ function serveStatic(req, res, url) {
 }
 
 export function createServer() {
+  // 任务记录统一存 t430 的 MySQL —— 任务管理在 serv，不在 worker
+  taskStore.ensureSchema().catch((err) => console.error('任务库初始化失败:', err.message));
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     try {
