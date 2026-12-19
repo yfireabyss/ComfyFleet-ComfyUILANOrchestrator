@@ -185,6 +185,8 @@ class ComfyTracker:
         # 图片与视频的每帧成本差 100 多倍，用同一个步速估必然错得离谱。
         self.timing = timing_model.TimingModel()
         self._timing_learned_at = 0.0
+        # 已经学过的 job id —— 防止每 10 分钟重复学同一批任务
+        self._timing_job_ids = set()
         # 队列里每个任务的 prompt 图（算排队耗时要用）
         self.queue_graphs = {}       # prompt_id → 图
 
@@ -398,10 +400,22 @@ class ComfyTracker:
         except Exception:
             return
 
+        # 按结束时间排序 —— 样本按时间顺序落进模型，
+        # 「最近几次」才有意义
+        jobs = sorted(jobs, key=lambda j: (j.get("execution_end_time") or 0))
         learned = 0
         for job in jobs:
             job_id = job.get("id")
             if not job_id:
+                continue
+            # **只学成功完成的任务**。
+            # failed / cancelled 是中途被打断的，耗时不代表正常任务 ——
+            # 实测 7 个 failed 任务混进来，把每帧耗时从 ~7 秒拉低到 4.8 秒。
+            if job.get("status") != "completed":
+                continue
+            # 同一个 job 别重复学 —— 每 10 分钟会重新拉一遍全量 jobs，
+            # 不去重的话样本里全是同一批任务的重复
+            if job_id in self._timing_job_ids:
                 continue
             start = job.get("execution_start_time")
             end = job.get("execution_end_time")
@@ -423,7 +437,8 @@ class ComfyTracker:
             if not frames and not steps:
                 continue
             self.timing.learn(self._fingerprint(graph), frames, steps, segments,
-                               seconds, video)
+                               seconds, video, at=end)
+            self._timing_job_ids.add(job_id)
             learned += 1
         if learned:
             _log(f"已从 {learned} 条历史任务学到耗时模型", self.name)

@@ -214,17 +214,29 @@ class TimingModel:
 
     # ---------------------------------------------------------------- 学习
 
-    def learn(self, fingerprint, frames, steps, segments, seconds, video):
-        """记一条历史观测。"""
+    # 只取最近这么多次实测来估速率。
+    # 机器状态会变（显存压力、别的任务抢占），老样本会把速率拉偏 ——
+    # 同一个 3 段 763 帧工作流，实测每帧在 3.38 ~ 7.85 秒之间波动。
+    RECENT_SAMPLES = 5
+
+    def learn(self, fingerprint, frames, steps, segments, seconds, video, at=None):
+        """记一条历史观测。
+
+        `at` 是这条观测的结束时刻（毫秒时间戳），用来判断「最近几次」；
+        没有就按写入顺序算（后写的算更新）。
+        """
         if not seconds or seconds <= 0:
             return
-        self.samples.append({
+        sample = {
             "frames": frames or 0,
             "steps": steps or 0,
             "segments": segments or 0,
             "seconds": float(seconds),
             "video": bool(video),
-        })
+        }
+        if at is not None:
+            sample["at"] = float(at)
+        self.samples.append(dict(sample))
         # 只保留最近 200 条，防止无限增长
         if len(self.samples) > 200:
             self.samples = self.samples[-200:]
@@ -232,13 +244,7 @@ class TimingModel:
             return
         entry = self.by_fingerprint.setdefault(
             fingerprint, {"samples": [], "at": 0})
-        entry["samples"].append({
-            "frames": frames or 0,
-            "steps": steps or 0,
-            "segments": segments or 0,
-            "seconds": float(seconds),
-            "video": bool(video),
-        })
+        entry["samples"].append(dict(sample))
         if len(entry["samples"]) > 20:
             entry["samples"] = entry["samples"][-20:]
         entry["at"] = max(entry["at"], int(seconds))
@@ -249,11 +255,33 @@ class TimingModel:
         values = [v for v in values if v and v > 0]
         return statistics.median(values) if values else None
 
+    def _robust_median(self, rates):
+        """中位数 + 离群剔除。
+
+        同一个 3 段 763 帧工作流，实测每帧在 3.38 ~ 7.85 秒之间
+        （机器负载不同），偶尔还有失败/中断任务给出的离谱值
+        （实测 0.80 秒/帧）。直接取全量中位数会被这些样本拖偏。
+
+        规则：样本不少于 3 条时，先算中位数，把偏离中位数 2.5 倍
+        以上的丢掉，再对剩下的取中位数。
+        """
+        values = [v for v in rates if v and v > 0]
+        if not values:
+            return None
+        m = statistics.median(values)
+        if len(values) < 3 or not m or m <= 0:
+            return m
+        kept = [v for v in values if m / 2.5 <= v <= m * 2.5]
+        return statistics.median(kept) if kept else m
+
     def seconds_per_frame(self, fingerprint=None, video=True):
         """估计「每帧多少秒」。
 
-        优先用**同类历史**（同指纹），没有就用同类型的全局中位数，
+        优先用**同类历史**（同指纹），没有就用同类型的全局样本，
         再没有就用兜底常数。
+
+        **只取最近几次实测**（`RECENT_SAMPLES` 条，按结束时刻排序）——
+        机器状态（显存压力、别的任务抢占）会变，太老的样本不反映现在。
 
         多段生成的每帧更贵（要重建上下文），所以这里按段数修正：
         段数 1 的基准，段数 N 乘一个系数。
@@ -264,6 +292,12 @@ class TimingModel:
                     if s["frames"] and s["video"] == video]
         if not pool:
             pool = [s for s in self.samples if s["frames"] and s["video"] == video]
+
+        # 按观测时刻取最近的几条；没有时间戳的按写入顺序（后写的更新）
+        pool = sorted(enumerate(pool),
+                      key=lambda it: (it[1].get("at") or 0, it[0]))
+        pool = [s for _i, s in pool][-self.RECENT_SAMPLES:]
+
         rates = []
         for s in pool:
             if not s["frames"]:
@@ -274,7 +308,7 @@ class TimingModel:
             if s["segments"] > 1:
                 per_frame /= (1 + FALLBACK_VIDEO_SEGMENT_FACTOR * (s["segments"] - 1))
             rates.append(per_frame)
-        rate = self._median(rates)
+        rate = self._robust_median(rates)
         if rate is None:
             rate = (FALLBACK_VIDEO_SECONDS_PER_FRAME if video
                     else FALLBACK_IMAGE_SECONDS_PER_FRAME)

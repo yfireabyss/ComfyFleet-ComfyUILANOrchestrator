@@ -1041,6 +1041,33 @@ def test_offline_snapshot_hides_stale_task():
           str(t.current is not None))
 
 
+def test_learn_timing_only_completed_and_dedup():
+    print('\n【三十一】耗时模型只学成功任务、同一任务不重复学')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=2, frames_each=124)
+    job_id = 'job-1'
+    jobs = [
+        {'id': job_id, 'status': 'completed',
+         'execution_start_time': 1000, 'execution_end_time': 61000},
+        {'id': 'job-2', 'status': 'failed',
+         'execution_start_time': 1000, 'execution_end_time': 61000},
+    ]
+    history = {
+        job_id: {'prompt': [0, 'p', graph, {}, {}]},
+        'job-2': {'prompt': [0, 'p', graph, {}, {}]},
+    }
+    t._get = lambda path, timeout=6: (
+        {'jobs': jobs} if path == '/api/jobs' else history)
+    t._learn_timing()
+    check('只学了成功那一条', len(t.timing.samples) == 1, str(len(t.timing.samples)))
+    check('样本带了时间戳', t.timing.samples[0].get('at') == 61000,
+          str(t.timing.samples[0]))
+    # 再学一次：同一个 job 不该重复进样本
+    t._timing_learned_at = 0
+    t._learn_timing()
+    check('同一任务不重复学', len(t.timing.samples) == 1, str(len(t.timing.samples)))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -1082,4 +1109,5 @@ if __name__ == '__main__':
     test_video_uses_frames()
     test_pending_phases_not_multiply_by_global_avg()
     test_offline_snapshot_hides_stale_task()
+    test_learn_timing_only_completed_and_dedup()
     report()

@@ -205,5 +205,25 @@ new_steps = elapsed_s / 44.0
 check("旧经验值会把进度算成满格", old_steps >= 160, f"{old_steps:.0f} 步")
 check("新经验值算出的进度合理", 5 < new_steps < 30, f"{new_steps:.0f} 步")
 
+print("\n【八】速率取最近几次实测，不用全历史中位数（回归）")
+model = tm.TimingModel()
+# 老样本：每帧 10 秒（3 条，时间早）
+for i in range(3):
+    model.learn("fp", 1000, 12, 1, 10000, video=True, at=1000 + i)
+# 最近样本：每帧 2 秒（3 条，时间晚）
+for i in range(3):
+    model.learn("fp", 1000, 12, 1, 2000, video=True, at=1_000_000 + i)
+rate = model.seconds_per_frame("fp", video=True)
+check("速率跟随最近实测（不是全历史中位数 6 秒）", rate < 5, f"{rate:.2f}")
+
+print("\n【九】异常样本被剔除（回归）")
+model = tm.TimingModel()
+model.learn("fp2", 1000, 12, 1, 5000, video=True, at=1)
+model.learn("fp2", 1000, 12, 1, 5000, video=True, at=2)
+model.learn("fp2", 1000, 12, 1, 500, video=True, at=3)
+model.learn("fp2", 1000, 12, 1, 500, video=True, at=4)
+rate = model.seconds_per_frame("fp2", video=True)
+check("异常样本不把速率拖偏（旧算法算 2.75 秒）", rate > 3, f"{rate:.2f}")
+
 print(f"\n═══ 结果：{passed} 通过，{failed} 失败 ═══")
 sys.exit(1 if failed else 0)
