@@ -71,15 +71,26 @@ const CHART_METRICS = [
   // 一套颜色全图通用 —— 每张卡/主机都是独立图表，不会互相混淆：
   //   占用 = 蓝、温度 = 红、显存/内存占用 = 黄
   // 这样在每张图里，不管看的是哪张卡，颜色含义都一样，不用重新认。
-  { key: 'cpu', label: 'CPU 总占用', unit: '%', max: 100, color: '#007aff' },
-  { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#ffd60a' },
-  { key: 'cpuTemp', label: 'CPU 温度', unit: '°C', max: null, color: '#ff3b30' },
-  { key: 'g0Util', label: 'GPU0 利用率', unit: '%', max: 100, color: '#007aff' },
-  { key: 'g0Temp', label: 'GPU0 温度', unit: '°C', max: null, color: '#ff3b30' },
-  { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ffd60a' },
-  { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#007aff' },
-  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ff3b30' },
-  { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#ffd60a' },
+  { key: 'cpu', label: 'CPU 总占用', unit: '%', max: 100, color: '#007aff', group: '占用率' },
+  { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#ffd60a', group: '显存 / 内存' },
+  { key: 'cpuTemp', label: 'CPU 温度', unit: '°C', max: null, color: '#ff3b30', group: '温度' },
+  { key: 'g0Util', label: 'GPU0 利用率', unit: '%', max: 100, color: '#007aff', group: '占用率' },
+  { key: 'g0Temp', label: 'GPU0 温度', unit: '°C', max: null, color: '#ff3b30', group: '温度' },
+  { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ffd60a', group: '显存 / 内存' },
+  { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#007aff', group: '占用率' },
+  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ff3b30', group: '温度' },
+  { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#ffd60a', group: '显存 / 内存' },
+];
+
+// 图例按**语义**合并，不再一个指标一个标签。
+// 之前 9 个指标排成 3 行、9 个圆角块，手机上占掉一大块地方，
+// 而且颜色已经统一了，逐条列出来没有意义。
+// 现在只有 3 个标签：占用率（蓝）、温度（红）、显存/内存（黄），
+// 具体包含哪些指标放在 title 悬停提示里。
+const CHART_LEGEND = [
+  { name: '占用率', color: '#007aff', hint: 'CPU 总占用、GPU0/GPU1 利用率' },
+  { name: '温度', color: '#ff3b30', hint: 'CPU 温度、GPU0/GPU1 温度' },
+  { name: '显存 / 内存', color: '#ffd60a', hint: '内存占用、GPU0/GPU1 显存' },
 ];
 
 // ─────────────────────────────────────────────── 工具
@@ -1156,9 +1167,13 @@ async function loadSeries() {
       // 图例只列出**这次真正画了**的指标 ——
       // 没有的卡就别在图例里占位，看着像有数据其实没有。
       const used = new Set(groups.flatMap((g) => g.metrics.map((m) => m.key)));
-      legend.innerHTML = CHART_METRICS.filter((m) => used.has(m.key)).map((m) =>
-        `<span class="flex items-center gap-1 rounded-full bg-black/5 dark:bg-white/10 px-2 py-0.5 text-[11px]">
-          <span class="size-2 rounded-full" style="background:${m.color}"></span>${esc(m.label)}</span>`).join('');
+      // 图例按语义合并成 3 个标签（颜色即含义）。
+      // 只列出这次真画出来的语义组 —— 没数据的不占位。
+      const usedGroups = new Set(CHART_METRICS.filter((m) => used.has(m.key)).map((m) => m.group));
+      legend.innerHTML = CHART_LEGEND.filter((g) => usedGroups.has(g.name)).map((g) =>
+        `<span class="flex items-center gap-1 rounded-full bg-black/5 dark:bg-white/10 px-2 py-0.5 text-[11px]"
+              title="${esc(g.hint)}">
+          <span class="size-2 rounded-full" style="background:${g.color}"></span>${esc(g.name)}</span>`).join('');
     }
   } catch (err) {
     area.innerHTML = `<p class="py-8 text-center text-[12px] text-ios-red">${esc(err.message)}</p>`;
