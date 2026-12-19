@@ -752,20 +752,18 @@ function renderTasks() {
     let pct = cur?.percent;
     let progressText = '';
     if (pct === null || pct === undefined) {
-      const etaS = eta.eta_s;
+      // ⚠ 进度只认**定时检测到的实测数据**（worker 从 ComfyUI 的 tqdm 进度行解析
+      // 出的真实步数，换算成帧）。没有检测到就不显示数字 ——
+      // 以前拿 ETA 反推百分比是数据拟合/猜（「整体约 X%」），实测会对不上。
       const spent = cur?.elapsed_s;
-      // ETA 的采样段里带着总帧数（如「948 帧 × 6.00 秒/帧」）——
-      // 加载模型阶段虽然没有逐帧进度，但至少让人知道这个任务要跑多少帧。
+      const phase = cur?.phase || '执行中';
       const samplePart = (eta.breakdown || []).find((b) => b.phase === '采样');
       const frameMatch = String(samplePart?.detail || '').match(/(\d+)\s*帧/);
       const totalFrames = frameMatch ? frameMatch[1] : null;
-      if (etaS > 0 && spent !== null && spent !== undefined) {
-        pct = Math.max(0, Math.min(100, (spent / (spent + etaS)) * 100));
-        progressText = `${esc(cur?.phase || '执行中')} · ${totalFrames ? totalFrames + ' 帧 · ' : ''}已用 ${fmtDuration(spent)} · 整体约 ${pct.toFixed(0)}%`;
-      } else {
-        pct = 0;
-        progressText = `${esc(cur?.phase || '执行中')} · ${totalFrames ? totalFrames + ' 帧 · ' : ''}准备中`;
-      }
+      progressText = phase === '采样'
+        ? `采样中 · 等待进度检测${totalFrames ? `（共 ${totalFrames} 帧）` : ''} · 已用 ${fmtDuration(spent)}`
+        : `${esc(phase)} · 已用 ${fmtDuration(spent)}${totalFrames ? ` · 共 ${totalFrames} 帧` : ''}`;
+      pct = 0;
     } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
       progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
     } else {

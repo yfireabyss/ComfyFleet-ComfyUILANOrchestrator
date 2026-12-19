@@ -885,35 +885,31 @@ def test_percent_matches_step():
     t.poll_advance()
 
     cur = t.current
-    check('current 有 step', cur.get('step') is not None, str(cur.get('step')))
-    check('current 有 steps', cur.get('steps') is not None, str(cur.get('steps')))
-    check('percent 有值', cur.get('percent') is not None, str(cur.get('percent')))
+    # 没有实测步数时**不猜**（以前拿已用时间 ÷ 历史步速 推帧数，是数据拟合）：
+    # step/percent 留空，前端显示「等待进度检测」；单位/总数照给。
+    check('没检测到进度时不给 step', cur.get('step') is None, str(cur.get('step')))
+    check('没检测到进度时不给 percent', cur.get('percent') is None, str(cur.get('percent')))
     check('单位是步', cur.get('unit') == '步', str(cur.get('unit')))
 
-    # ⚠ 关键断言：百分比必须由 step/steps 直接推出。
-    # 以前步数用 _fixed_step_rate()、百分比用 _default_step_seconds()，
-    # 两套速率 → 界面出现「1/20 步 · 7.5%」这种自相矛盾的数字。
-    # 这里用「历史步速 1.0 秒/步 vs 经验步速 0.4 秒/步」拉开差距，
-    # 旧代码下两者算出的百分比会差好几倍，测试才抓得住。
+    # 定时检测到真实步数（/internal/logs 的 tqdm 进度行 → _live_sampling）
+    # 之后：百分比必须由 step/steps 同一份数据推出，不能两套速率打架。
+    t._live_sampling = {'at': int(time.time() * 1000), 'done': 7, 'rate_s': 1.0,
+                        'rate_stable': True, 'bar_max': 20}
     probe = {}
     t._set_sampling_progress(probe, int(time.time() * 1000))
-    check('进度计算器给出 percent', probe.get('percent') is not None, str(probe))
+    check('有实测步数时给出 step', probe.get('step') == 7, str(probe))
+    check('有实测步数时给出 percent', probe.get('percent') is not None, str(probe))
     if probe.get('step') is not None and probe.get('steps'):
         expect = probe['step'] / probe['steps'] * 100
         check('百分比就是 step/steps 推出的',
               abs(probe['percent'] - expect) <= 1.0,
               f"{probe['step']}/{probe['steps']} = {expect:.1f}% 但算出 {probe['percent']}%")
 
-    # ⚠ 最关键的一条：百分比必须用**历史步速**（_fixed_step_rate）算，
-        # 不能用经验步速 —— 步数用的是历史步速，百分比必须同一个。
-    total = 20
-    per_step = t._fixed_step_rate()
-    elapsed_s = (int(time.time() * 1000) - t._poll_sampling_start) / 1000.0
-    expect_with_history = min(99, max(1, round(
-        (min(total, elapsed_s / per_step) / total) * 100, 1)))
-    check('百分比用的是历史步速（与步数同源）',
-          abs(probe['percent'] - expect_with_history) <= 1.0,
-          f"历史步速算出 {expect_with_history}% 但实际 {probe['percent']}%")
+    t.poll_advance()
+    check('poll_advance 后 current 用上实测步数', t.current.get('step') == 7,
+          str(t.current.get('step')))
+    check('poll_advance 后 percent 有值', t.current.get('percent') is not None,
+          str(t.current.get('percent')))
 
 
 def test_video_uses_frames():
@@ -1135,6 +1131,69 @@ def test_live_sampling_from_logs():
           str(t._live_sampling))
 
 
+def test_restart_recovers_progress():
+    print('\n【三十三】worker 重启后接回运行中任务，进度不能清零')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=1, frames_each=124)
+    busy = int(time.time() * 1000) - 3600 * 1000
+    t.graph = graph
+    t.graph_nodes = len(graph)
+    # 落盘 GPU 日志给出的「本次开始忙」时刻（一小时前，早于 worker 启动）
+    t.recover_start_provider = lambda: busy
+    t._get = lambda path, timeout=6: (
+        {'queue_running': [[0, 'p-run', graph, {}, []]], 'queue_pending': []}
+        if path == '/queue' else {})
+    t._refresh_queue()
+    check('起点用实际开工时刻（不是现在）', t.task_start == busy, str(t.task_start))
+    check('采样起点接上', t._poll_sampling_start == busy, str(t._poll_sampling_start))
+    check('标记为恢复', t._recovered is True, str(t._recovered))
+
+    # 之后的新任务（启动之后才出现的）正常从当前时刻计时
+    graph2 = build_video_graph(segments=1, frames_each=124)
+    t._get = lambda path, timeout=6: (
+        {'queue_running': [[1, 'p-next', graph2, {}, []]], 'queue_pending': []}
+        if path == '/queue' else {})
+    before = int(time.time() * 1000)
+    t._refresh_queue()
+    check('后续新任务正常开始计时', t.task_start >= before, str(t.task_start))
+
+
+def test_progress_requires_measurement():
+    print('\n【三十四】没有实测进度时不显示数字（不拟合、不猜）')
+    t = FakeTracker('test', 'http://127.0.0.1:1')
+    graph = build_video_graph(segments=1, frames_each=124)
+    t.graph = graph
+    t.task_graph = dict(graph)
+    t.fingerprint = t._fingerprint(graph)
+    t.task_fingerprint = t.fingerprint
+    t.task_start = int(time.time() * 1000) - 60000
+    t._poll_sampling_start = t.task_start
+    t._poll_phase_start = t.task_start
+    t._tracked_prompt_id = 'p1'
+    t.queue_running = [{'prompt_id': 'p1', 'number': 0}]
+    t._host_samples = [
+        {'at': t.task_start, 'gpuMax': 95, 'g0Util': 95},
+        {'at': t.task_start + 1000, 'gpuMax': 95, 'g0Util': 95},
+    ]
+    t.current = {'prompt_id': 'p1', 'node': '100', 'class_type': 'SamplerCustomAdvanced',
+                 'phase': '采样', 'step': None, 'steps': None, 'percent': None,
+                 'since': t.task_start, 'estimated': True}
+    t.poll_advance()
+    check('无实测数据时 step 为空', t.current.get('step') is None, str(t.current.get('step')))
+    check('无实测数据时 percent 为空', t.current.get('percent') is None, str(t.current.get('percent')))
+    check('仍给出总帧数（单位帧）', t.current.get('steps') == 124 and t.current.get('unit') == '帧',
+          str(t.current))
+
+    # 定时检测到进度（tqdm 行解析）后才有数字
+    t._live_sampling = {'at': int(time.time() * 1000), 'done': 6, 'rate_s': 9.0,
+                        'rate_stable': True, 'bar_max': 20}
+    t.poll_advance()
+    check('有实测后 step 有值', t.current.get('step') == int(6 / 20 * 124),
+          str(t.current.get('step')))
+    check('有实测后 percent 有值', t.current.get('percent') is not None,
+          str(t.current.get('percent')))
+
+
 def report():
     print(f'\n═══ 结果：{passed} 通过，{failed} 失败 ═══')
     if failures:
@@ -1178,4 +1237,6 @@ if __name__ == '__main__':
     test_offline_snapshot_hides_stale_task()
     test_learn_timing_only_completed_and_dedup()
     test_live_sampling_from_logs()
+    test_restart_recovers_progress()
+    test_progress_requires_measurement()
     report()

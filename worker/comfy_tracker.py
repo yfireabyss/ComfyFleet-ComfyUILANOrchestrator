@@ -194,8 +194,11 @@ class ComfyTracker:
         self._device_name = ""         # 本实例的 GPU 型号（来自 /system_stats）
         self._gpu_index = None         # 本实例对应第几张卡
         self._recovered = False        # 这条追踪是不是重启后恢复的
-        self._boot_pending = True      # 启动后还没做过一次队列刷新
-        self._deferred_recover = ""    # 首轮就看到在跑的任务 → 交给外层恢复起点
+        self._boot_at = int(time.time() * 1000)
+        self._boot_pending = True      # 启动后还没做过一次队列刷新（恢复只认首轮）
+        # 启动后第一次看到队列有任务时，用这个回调判断它是不是 worker 启动前
+        # 就在跑了（返回落盘 GPU 日志里「本次开始忙」的时刻，或 None）
+        self.recover_start_provider = None
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
         # 从 /internal/logs 的 tqdm 行解析出的**当前任务实测采样进度与步速**
         # （外部提交的任务收不到 WS progress，这是唯一的实测入口）
@@ -345,16 +348,22 @@ class ComfyTracker:
                 # 如果先覆盖了 task_fingerprint，Comparison 永远相等，
                 # 采样进度就永远清不掉 —— 于是新任务会顶着上一个任务的步数显示。
                 prev_fingerprint = self.task_fingerprint
-                # 启动后第一次刷新就看到队列里有任务：它很可能在 worker 启动前
-                # 就已经在跑了（重启恢复）。不能把 task_start 当成「现在」——
+                # 启动后第一次刷新就看到队列里有任务：它可能是 worker 启动前
+                # 就在跑的（重启恢复）。不能把 task_start 当成「现在」——
                 # 那样进度会从 211/724 回撤到 0（实测踩过）。
-                # 先记下来，交给外层 recover_running_task 用落盘 GPU 日志算起点。
-                defer_recover = (not self.task_start and not prev_tracked
-                                 and self._boot_pending)
+                # 用落盘 GPU 日志的「本次开始忙」时刻判断：早于 worker 启动时间
+                # 才当恢复起点（用 recover_running_task 同样的口径）。
+                recover_from = None
+                if (not self.task_start and not prev_tracked and self._boot_pending
+                        and self.recover_start_provider):
+                    try:
+                        cand = self.recover_start_provider()
+                    except Exception:
+                        cand = None
+                    if cand and int(cand) < self._boot_at - 5000:
+                        recover_from = int(cand)
                 self._tracked_prompt_id = prompt_id
-                self.task_start = 0 if defer_recover else int(time.time() * 1000)
-                if defer_recover:
-                    self._deferred_recover = prompt_id
+                self.task_start = recover_from or int(time.time() * 1000)
                 self.task_graph = dict(self.graph)
                 self.task_fingerprint = self.fingerprint
                 self._last_prompt_id = prompt_id
@@ -380,6 +389,12 @@ class ComfyTracker:
                         # （实测：4070 新任务显示 160/160 步 99%，其实是 5060ti 的进度）
                         self.current = None
                         self._poll_phase_start = 0
+                if recover_from:
+                    # 重启恢复：起点接回落盘日志里的开工时刻（不能从 0 重来）
+                    self._poll_phase_start = recover_from
+                    self._poll_sampling_start = recover_from
+                    self._recovered = True
+                    _log(f"已恢复对运行中任务的追踪（起点 {int((time.time() * 1000 - recover_from) / 1000)} 秒前）", self.name)
 
         self._refresh_live_sampling()
         self._boot_pending = False
@@ -1140,34 +1155,33 @@ class ComfyTracker:
         elif percent is not None:
             self.current["percent"] = percent
             self.current["phase"] = shown_phase
-            # 采样阶段同步更新估算进度
+            # 采样阶段同步更新进度（来自实测）
             if sampling:
                 self._set_sampling_progress(self.current, now)
+        elif sampling and self.current is not None:
+            # 还没检测到实测步数：percent/step 保持为空，但 steps/unit 要填上
+            # （界面要显示「共 N 帧」，并标明在等进度检测）
+            self._set_sampling_progress(self.current, now)
 
     def _set_sampling_progress(self, current, now):
         """给 current 填上采样进度（step / steps / unit）。
 
-        **视频用帧，图片用步** —— 单位必须和百分比的算法一致，
-        否则会出现「1/20 步 · 7.5%」这种自相矛盾的显示。
+        ⚠ **只填实测数据**（来自定时检测）：
+          - /internal/logs 的 tqdm 进度行解析出的步数（self._live_sampling）
+          - WS progress 事件（WS 路径本来就直接写 current.step，不走这里）
+        没检测到真实进度就不填数字（step/percent 留空）——
+        以前拿「已用时间 ÷ 历史均值」推算帧数，那是数据拟合/猜
+        （实测出现看板 211/724 而真实只走了几步）。没数据就显示「等待进度检测」。
 
-        视频任务：一个 141 帧的任务只有 20 步，用「步」看不出真实进度；
-        8 段生成是 992 帧、160 步，两者的「步」完全不是一回事。
+        视频用帧、图片用步 —— 单位跟百分比用同一份 done/total 算，不会自相矛盾。
         """
         graph = self.task_graph or self.graph
         _count, steps = timing_model.sampler_steps(graph)
-        segments, frames = timing_model.segment_frames(graph)
+        _segments, frames = timing_model.segment_frames(graph)
         video_work = timing_model.is_video_workflow(graph)
-        started = self._poll_sampling_start or self._poll_phase_start
-        if not started:
-            return
-        elapsed_s = (now - started) / 1000.0
-
         live = self._live_sampling or {}
 
         if video_work and frames:
-            # 优先用**实测步数**（来自 /internal/logs 的 tqdm 进度行）——
-            # 历史均值只能猜，实测到哪一步就是哪一步。
-            # 实测步数 → 帧进度：总步数对应总帧数（多段按步均摊）。
             if steps and live.get("done") is not None:
                 done = min(frames, live["done"] / steps * frames)
                 current["step"] = int(done)
@@ -1175,19 +1189,10 @@ class ComfyTracker:
                 current["unit"] = "帧"
                 current["percent"] = min(99, max(0, round(done / frames * 100, 1)))
                 return
-            rate = self.timing.seconds_per_frame(
-                self.task_fingerprint or self.fingerprint, video=True)
-            factor = 1 + timing_model.FALLBACK_VIDEO_SEGMENT_FACTOR * max(0, segments - 1)
-            per_frame = rate * factor
-            if per_frame <= 0:
-                return
-            done = min(frames, elapsed_s / per_frame)
-            current["step"] = int(done)
+            current["step"] = None
             current["steps"] = frames
             current["unit"] = "帧"
-            # ⚠ 百分比必须由**同一个** done/total 算出来，
-            # 不能另外用一套速率 —— 否则界面会出现「1/20 步 · 7.5%」这种矛盾
-            current["percent"] = min(99, max(0, round(done / frames * 100, 1)))
+            current["percent"] = None
             return
 
         total = steps or self._total_steps()
@@ -1200,14 +1205,10 @@ class ComfyTracker:
             current["unit"] = "步"
             current["percent"] = min(99, max(1, round((done / total) * 100, 1)))
             return
-        per_step = self._fixed_step_rate()
-        if per_step <= 0:
-            return
-        done = min(total, elapsed_s / per_step)
-        current["step"] = int(done)
+        current["step"] = None
         current["steps"] = total
         current["unit"] = "步"
-        current["percent"] = min(99, max(1, round((done / total) * 100, 1)))
+        current["percent"] = None
 
     def _gpu_index_for_instance(self):
         """这个 ComfyUI 实例用的是第几张卡。
