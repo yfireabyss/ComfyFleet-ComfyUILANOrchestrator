@@ -33,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import collectors  # noqa: E402
+import host_history  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
 import task_view  # noqa: E402
 
@@ -113,34 +114,19 @@ def close_host_file():
     _HOST_FILE["hour"] = None
 
 
-def find_recent_busy_start(hours=2, busy_threshold=30):
-    """从落盘日志里找出「最近一次 GPU 开始忙」的时刻。
+def find_recent_busy_start(hours=4, busy_threshold=30):
+    """从落盘日志里找出「当前这段 GPU 连续忙」的起点时刻。
 
     用途：worker 重启后，靠这个把正在跑的任务的进度接上。
-    没有它，worker 一重启，正在跑的任务就变成「刚开始」，
-    ETA 归零重来，档案里的耗时也记错。
+    实际扫描逻辑在 host_history.find_busy_start（纯函数，可单测）。
 
-    返回毫秒时间戳，找不到就返回 None。
+    返回毫秒时间戳；当前 GPU 不忙（或没有日志）时返回 None。
     """
     try:
         samples = read_host_samples(hours=hours)
     except Exception:
         return None
-    if len(samples) < 3:
-        return None
-    last_idle_at = None
-    for sample in samples:
-        at = sample.get("at")
-        if at is None:
-            continue
-        if at < 1e11:
-            at = at * 1000
-        util = sample.get("gpuMax") or 0
-        if util >= busy_threshold:
-            # GPU 在忙 —— 它开始忙之前那一刻就是任务起点
-            return int(last_idle_at if last_idle_at else at)
-        last_idle_at = at
-    return None
+    return host_history.find_busy_start(samples, busy_threshold)
 
 
 def read_host_samples(hours=24):
@@ -748,7 +734,7 @@ def main():
         tracker = ComfyTracker(name, url, on_task_done=on_task_done)
         # worker 重启时若队列里已有任务在跑，用落盘 GPU 日志的「本次开始忙」
         # 时刻接回进度（task_start 不能从 0 重来，否则进度回撤）
-        tracker.recover_start_provider = lambda: find_recent_busy_start(hours=2)
+        tracker.recover_start_provider = lambda: find_recent_busy_start(hours=4)
         tracker.start()
         TRACKERS.append(tracker)
         print(f"[worker] ComfyUI {name} -> {url}", flush=True)
