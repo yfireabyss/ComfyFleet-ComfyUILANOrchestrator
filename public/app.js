@@ -34,6 +34,11 @@ const state = {
   outputsTotal: 0,
   outputsPage: 0,
   outputsLimit: 20,
+  // 最近失败的任务（任务页「最近失败」卡片）
+  failures: [],
+  failuresTotal: 0,
+  // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
+  rerunSent: new Set(),
 };
 
 /**
@@ -357,6 +362,7 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'charts') loadSeries();
+  if (tab === 'tasks') loadFailures();
 }
 
 // ─────────────────────────────────────────────── 总览
@@ -814,6 +820,91 @@ function renderTasks() {
   renderOutputsPager();
 }
 
+/** 拉最近失败的任务（任务页「最近失败」卡片）。 */
+async function loadFailures() {
+  state._failuresAt = Date.now();
+  try {
+    const data = await api('api/failures?limit=8');
+    state.failures = data.items || [];
+    state.failuresTotal = data.total || 0;
+    renderFailures();
+    renderFooter();
+  } catch {
+    // 拉不到就保持原样，别把别的渲染打断
+  }
+}
+
+function fmtFailTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 最近失败卡片：不显示空白卡片，没失败就隐藏。 */
+function renderFailures() {
+  const card = $('#failures-card');
+  const box = $('#failed-list');
+  if (!card || !box) return;
+  const items = state.failures || [];
+  if (!items.length) {
+    card.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  card.hidden = false;
+  const summary = $('#failed-summary');
+  if (summary) summary.textContent = `共 ${state.failuresTotal} 条`;
+  box.innerHTML = items.map((it) => {
+    const pid = String(it.prompt_id || '');
+    const sent = state.rerunSent.has(pid);
+    return `<div class="failed-row">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[12px]">
+          <span class="font-mono font-medium">${esc(pid.slice(0, 8))}</span>
+          <span class="text-ios-gray">${esc(it.instance || '')}</span>
+          <span class="text-ios-gray">${esc(fmtFailTime(it.finished_at))}</span>
+          <span class="text-ios-gray">${esc(fmtDuration(it.duration_s))}</span>
+        </div>
+        <div class="failed-error">${esc(it.error || '失败（无错误信息）')}</div>
+      </div>
+      ${sent
+        ? '<span class="shrink-0 text-[11px] text-ios-gray">已提交</span>'
+        : `<button class="btn-tiny shrink-0" data-action="rerun-task"
+            data-rerun-machine="${esc(it.machine)}" data-rerun-prompt="${esc(pid)}"
+            ${it.has_graph ? '' : 'disabled title="档案里没有工作流图，无法重跑"'}>重跑</button>`}
+    </div>`;
+  }).join('');
+}
+
+/**
+ * 一键重跑失败任务。
+ * ⚠ 只有用户点了「重跑」这一下才会 POST /prompt（经 serv → worker 转发），
+ * 不会自动重试。提交后标记「已提交」，避免重复点。
+ */
+async function rerunTask(btn) {
+  if (!btn || btn.disabled) return;
+  const machine = btn.dataset.rerunMachine;
+  const promptId = btn.dataset.rerunPrompt;
+  if (!machine || !promptId) return;
+  btn.disabled = true;
+  btn.textContent = '提交中…';
+  try {
+    const data = await api(`api/machines/${encodeURIComponent(machine)}/rerun`, {
+      method: 'POST',
+      body: { prompt_id: promptId },
+    });
+    state.rerunSent.add(promptId);
+    toast(`已重新提交：${String(data.prompt_id || '').slice(0, 8)}`, 'good');
+    renderFailures();
+    await poll();
+  } catch (err) {
+    toast(`重跑失败：${err.message}`, 'error');
+    btn.disabled = false;
+    btn.textContent = '重跑';
+  }
+}
+
 /**
  * 拉一页历史产物。
  *
@@ -1216,8 +1307,9 @@ function renderFooter() {
 
   if (dot) dot.className = `size-2 shrink-0 rounded-full ${online ? 'bg-ios-green' : 'bg-ios-red'}`;
   if (text) {
+    const failed = state.failuresTotal || 0;
     text.textContent = machines.length
-      ? `API 正常 · ${online}/${machines.length} 个 worker 在线`
+      ? `API 正常 · ${online}/${machines.length} 个 worker 在线${failed ? ` · ${failed} 个任务失败` : ''}`
       : 'API 正常 · 暂无 worker';
   }
   if (url) {
@@ -1244,6 +1336,7 @@ async function refreshMonitor() {
     await Promise.all((workers.workers || []).map((w) =>
       api(`api/machines/${encodeURIComponent(w.name)}/refresh`, { method: 'POST' })));
     await poll();
+    await loadFailures();
     toast('已刷新', 'good');
   } catch (err) {
     toast(err.message, 'error');
@@ -1271,6 +1364,10 @@ async function poll() {
     }));
     renderAll();
     if (state.tab === 'charts') loadSeries();
+    // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
+    if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
+      loadFailures();
+    }
   } catch (err) {
     // 静默重试，不打断用户
   }
@@ -1325,6 +1422,10 @@ async function boot() {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
+    if (action === 'rerun-task') {
+      const runBtn = event.target.closest('[data-action="rerun-task"]');
+      rerunTask(runBtn);
+    }
     if (action === 'outputs-refresh') {
       // 刷新回到**第 1 页** —— 最新产物在最上面。
       // 停在第 2/3 页时刷新，内容还是老的那几页，看着像「没效果」。
@@ -1382,6 +1483,7 @@ async function boot() {
   // 历史产物单独拉一页 —— 它走档案，不随 3 秒心跳刷新，
   // 否则用户翻到第 5 页时会被心跳打回第一页。
   await loadOutputs();
+  loadFailures();
   startPolling();
 
   // 恢复滚动位置（曲线页看久了，刷新不该弹回顶部）

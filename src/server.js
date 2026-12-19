@@ -706,6 +706,30 @@ async function handleApi(req, res, url) {
       const data = await monitor.pollOne(machine);
       return sendJson(res, 200, data);
     }
+
+    // POST /api/machines/:name/rerun —— 重跑一条失败的任务。
+    // ⚠ 这是 serv 唯一会往 ComfyUI 队列写东西的接口（经 worker 转发 POST /prompt），
+    // 只在用户在看板上点了「重跑」按钮时调用，不会自动重试。
+    if (sub === 'rerun' && req.method === 'POST') {
+      const body = await readBody(req);
+      const promptId = String(body?.prompt_id || '').trim();
+      if (!promptId) return sendJson(res, 400, { error: '缺少 prompt_id' });
+      try {
+        const resp = await fetch(`${machine.url.replace(/\/$/, '')}/rerun`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt_id: promptId }),
+          signal: AbortSignal.timeout(60000),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return sendJson(res, resp.status, { error: data.error || `重跑失败：HTTP ${resp.status}` });
+        }
+        return sendJson(res, 200, data);
+      } catch (err) {
+        return sendJson(res, 502, { error: `重跑失败：${String(err)}` });
+      }
+    }
   }
 
   // GET /api/workers —— worker 清单
@@ -761,6 +785,39 @@ async function handleApi(req, res, url) {
       total: items.length, limit, offset,
       items: items.slice(offset, offset + limit),
     });
+  }
+
+  // GET /api/failures —— 最近失败的任务。
+  // 之前失败是「无声无息」的：档案里有 error 记录，但看板只看 outputs，
+  // 用户既看不到失败、也不知道原因。这里把 error 记录列出来，
+  // 前端在「任务」页显示，并可一键重跑（POST .../rerun）。
+  if (route === '/api/failures' && req.method === 'GET') {
+    const limit = Math.max(1, Math.min(100, Number(new URL(req.url, 'http://x').searchParams.get('limit')) || 20));
+    const results = await Promise.all(monitor.machines.map(async (m) => {
+      try {
+        const resp = await fetch(`${m.url.replace(/\/$/, '')}/tasks?limit=1000&light=1`, {
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return (data.records || []).map((r) => ({ ...r, worker: m.name }));
+      } catch {
+        return [];
+      }
+    }));
+    const failed = results.flat()
+      .filter((r) => r.status === 'error')
+      .sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
+    const items = failed.slice(0, limit).map((r) => ({
+      prompt_id: r.prompt_id,
+      machine: r.worker,
+      instance: r.instance || '',
+      finished_at: r.finished_at || 0,
+      duration_s: r.duration_s || 0,
+      error: r.error || '',
+      has_graph: !!r.has_graph,
+    }));
+    return sendJson(res, 200, { total: failed.length, items });
   }
 
   // GET /api/tasks —— 任务档案（永久保存）

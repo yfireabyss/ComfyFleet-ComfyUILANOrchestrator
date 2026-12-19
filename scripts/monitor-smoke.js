@@ -147,6 +147,29 @@ async function run() {
       JSON.stringify(pts[0] || {}));
   }
 
+  // ── 四·二、产物与失败列表 ──
+  console.log('\n【四·二】产物与失败列表');
+  {
+    const outputs = await get('/api/outputs?limit=5&offset=0');
+    check('GET /api/outputs 返回 200', outputs.status === 200, `status=${outputs.status}`);
+    check('产物列表含 total', isNum(outputs.body?.total), JSON.stringify(outputs.body).slice(0, 120));
+    check('产物条目带 machine 与文件名',
+      (outputs.body?.items || []).every((it) => it.machine && typeof it.filename === 'string'),
+      JSON.stringify((outputs.body?.items || [])[0] || {}));
+
+    const failures = await get('/api/failures?limit=5');
+    check('GET /api/failures 返回 200', failures.status === 200, `status=${failures.status}`);
+    check('失败列表含 total 与 items',
+      isNum(failures.body?.total) && Array.isArray(failures.body?.items),
+      JSON.stringify(failures.body).slice(0, 120));
+    const fitems = failures.body?.items || [];
+    check('失败条目带 prompt_id 与错误说明',
+      fitems.every((it) => it.prompt_id && it.machine && typeof it.error === 'string'),
+      JSON.stringify(fitems[0] || {}));
+    check('失败条目带 has_graph 标记（重跑需要）',
+      fitems.every((it) => typeof it.has_graph === 'boolean'), JSON.stringify(fitems[0] || {}));
+  }
+
   // ── 五、错误处理 ──
   console.log('\n【五】错误处理');
   {
@@ -169,6 +192,7 @@ async function run() {
     check('页面有任务页签', html.includes('data-tab="tasks"'), '缺少 tasks 页签');
     check('页面有曲线页签', html.includes('data-tab="charts"'), '缺少 charts 页签');
     check('页面没有底部固定栏', !html.includes('fixed inset-x-0 bottom-0'), '底部固定栏还在');
+    check('页面有最近失败卡片', html.includes('id="failures-card"'), '缺少 failures-card');
 
     for (const asset of ['/app.js', '/styles.css', '/vendor/tailwind.js']) {
       const r = await fetch(BASE + asset);

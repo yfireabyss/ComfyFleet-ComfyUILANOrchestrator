@@ -34,6 +34,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 import collectors  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
+import task_view  # noqa: E402
 
 try:
     from fastapi import FastAPI, HTTPException, Query, Request
@@ -422,22 +423,60 @@ def tasks(light: int = 0):
     instance = os.environ.get("CF_TASK_INSTANCE") or None
     records = read_task_records(limit=limit, instance=instance)
     if light:
-        records = [_light_record(r) for r in records]
+        records = [task_view.light_record(r) for r in records]
     return {"count": len(records), "records": records}
 
 
-def _light_record(rec):
-    """档案的轻量视图：只要产物列表用得到的字段。"""
-    out = {
-        "prompt_id": rec.get("prompt_id"),
-        "instance": rec.get("instance"),
-        "finished_at": rec.get("finished_at"),
-        "duration_s": rec.get("duration_s"),
-    }
-    # 只要 outputs —— 那是产物文件名、subfolder、kind 的来源。
-    outputs = (rec.get("comfy_history") or {}).get("outputs") or {}
-    out["comfy_history"] = {"outputs": outputs} if outputs else {}
-    return out
+@app.post("/rerun")
+async def rerun(request: Request):
+    """按 prompt_id 重新提交一条失败的任务。
+
+    ⚠ 这是 worker **唯一**会往 ComfyUI 队列写东西的接口 ——
+    POST /prompt 只在用户在看板上点了「重跑」时由它代发，**不会自动重试**。
+    提交时带上 tracker 的 client_id，这样这个任务的事件会推给 worker 的 WS，
+    进度就是实测的，不再是估算。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "请求体需要 JSON"})
+    prompt_id = str((body or {}).get("prompt_id") or "").strip()
+    if not prompt_id:
+        return JSONResponse(status_code=400, content={"error": "缺少 prompt_id"})
+
+    rec = task_view.find_task_record(prompt_id, TASK_DIR)
+    if not rec:
+        return JSONResponse(status_code=404, content={"error": f"档案里找不到任务 {prompt_id}"})
+    graph = rec.get("graph")
+    if not isinstance(graph, dict) or not graph:
+        return JSONResponse(status_code=400, content={"error": "这条档案没有工作流图，没法重跑"})
+    instance = str(rec.get("instance") or "")
+    tracker = next((t for t in TRACKERS if t.name == instance), None)
+    if tracker is None:
+        return JSONResponse(status_code=400, content={"error": f"没有实例「{instance}」"})
+
+    payload = json.dumps({
+        "prompt": graph,
+        "client_id": tracker.client_id,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        tracker.base_url.rstrip("/") + "/prompt",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        return JSONResponse(status_code=502, content={"error": f"ComfyUI 拒绝提交：{detail}"})
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"error": f"提交失败：{exc}"})
+
+    new_id = data.get("prompt_id") or ""
+    print(f"[worker] 重跑 {prompt_id[:8]} → {str(new_id)[:8]}（{instance}）", flush=True)
+    return {"ok": True, "prompt_id": new_id, "instance": instance, "source_prompt_id": prompt_id}
 
 
 @app.get("/output")

@@ -25,7 +25,7 @@
     --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "Consolas", monospace;
   }
 </style>
-<link rel="stylesheet" href="styles.css?v=20261219-1030" />
+<link rel="stylesheet" href="styles.css?v=20261220-0635" />
 </head>
 
 <body class="h-full bg-[#f2f2f7] text-[#1c1c1e] dark:bg-black dark:text-[#f2f2f7] font-sans antialiased">
@@ -121,6 +121,18 @@
       <div id="queue-list" class="space-y-2 p-4 pt-0"></div>
     </div>
 
+    <!-- 失败任务以前是无声无息的：档案里有 error，但看板不显示 -->
+    <div class="card" id="failures-card" hidden>
+      <div class="card-head">
+        <div class="flex flex-wrap items-baseline gap-2">
+          <h2 class="card-title">最近失败</h2>
+          <span id="failed-summary" class="text-[11px] font-normal text-ios-gray"></span>
+        </div>
+        <p class="card-sub">失败的任务不会进成品。确认原因后可点「重跑」原样重新提交。</p>
+      </div>
+      <div id="failed-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
   </section>
 
   <!-- ============================ 3. 成品 ============================ -->
@@ -188,6 +200,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-0305"></script>
+<script type="module" src="app.js?v=20261220-0645"></script>
 </body>
 </html>

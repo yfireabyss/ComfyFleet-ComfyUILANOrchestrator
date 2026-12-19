@@ -389,6 +389,17 @@ select.field {
 }
 .queue-row.zombie { background: rgba(255, 149, 0, 0.12); }
 
+/* 失败任务行：原因一行 + 右边「重跑」按钮 */
+.failed-row {
+  display: flex; align-items: center; gap: 10px;
+  border-radius: 10px; padding: 8px 10px; font-size: 12px;
+  background: rgba(255, 59, 48, 0.08);
+}
+.failed-error {
+  color: #ff3b30; font-size: 11px; line-height: 1.45;
+  word-break: break-word; margin-top: 2px;
+}
+
 /* 最近完成的产物名可点开预览 —— 看着像链接，别吓人 */
 .recent-link {
   border: 0; background: transparent; padding: 0; margin: 0;

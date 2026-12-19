@@ -122,7 +122,7 @@ function loadApp(env) {
   const fn = new Function(
     'document', 'window', 'localStorage', 'fetch', 'EventSource',
     'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
-    `${src}\n; return { state, saveUi, loadUi, selectTab, pickTabSilently, bindSegmented };`,
+    `${src}\n; return { state, saveUi, loadUi, selectTab, pickTabSilently, bindSegmented, loadFailures, renderFailures, rerunTask, renderFooter };`,
   );
   global.__onTabPick = (t) => {
     api.state.tab = t;
@@ -257,6 +257,45 @@ console.log('\n【五】预计完成时间的显示（含跨天）');
   check('没有结束时刻返回 null', etaEndText({ eta_s: 60 }) === null,
     String(etaEndText({ eta_s: 60 })));
   check('空对象也返回 null', etaEndText({}) === null, String(etaEndText({})));
+}
+
+console.log('\n【六】失败任务的显示与重跑标记');
+{
+  const store = {};
+  const env = makeEnv(store);
+  const api = loadApp(env);
+  // 没有失败时卡片隐藏
+  api.state.failures = [];
+  api.state.failuresTotal = 0;
+  api.renderFailures();
+  const card = env.document.querySelector('#failures-card');
+  const box = env.document.querySelector('#failed-list');
+  check('没有失败时卡片隐藏', card.hidden === true, String(card.hidden));
+
+  // 有失败时显示原因和重跑按钮
+  api.state.failures = [{
+    prompt_id: 'be61f66a-1234', machine: '10600', instance: '5060ti',
+    finished_at: 1797706520260, duration_s: 793,
+    error: 'SamplerCustomAdvanced：hostbuf_file_reader_read failed', has_graph: true,
+  }];
+  api.state.failuresTotal = 1;
+  api.renderFailures();
+  check('有失败时卡片显示', card.hidden === false, String(card.hidden));
+  check('渲染了失败原因', box.innerHTML.includes('hostbuf_file_reader_read failed'));
+  check('渲染了重跑按钮',
+    box.innerHTML.includes('data-action="rerun-task"') && box.innerHTML.includes('be61f66a'));
+
+  // 已提交过的不再给重跑按钮，避免重复提交
+  api.state.rerunSent.add('be61f66a-1234');
+  api.renderFailures();
+  check('已提交后不再显示重跑按钮',
+    !box.innerHTML.includes('data-action="rerun-task"') && box.innerHTML.includes('已提交'));
+
+  // 没有图的任务按钮禁用
+  api.state.rerunSent.clear();
+  api.state.failures[0].has_graph = false;
+  api.renderFailures();
+  check('没有工作流图的记录按钮禁用', box.innerHTML.includes('disabled'));
 }
 
 console.log(`\n═══ 结果：${passed} 通过，${failed} 失败 ═══`);
