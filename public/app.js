@@ -68,15 +68,17 @@ function loadUi() {
 }
 
 const CHART_METRICS = [
+  // 一套颜色全图通用 —— 每张卡/主机都是独立图表，不会互相混淆：
+  //   占用 = 蓝、温度 = 红、显存/内存占用 = 黄
+  // 这样在每张图里，不管看的是哪张卡，颜色含义都一样，不用重新认。
   { key: 'cpu', label: 'CPU 总占用', unit: '%', max: 100, color: '#007aff' },
-  { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#af52de' },
-  // 颜色要能一眼分开：GPU0 红、GPU1 黄，主板温度用灰（它本来就不关键）
-  { key: 'cpuTemp', label: 'CPU 温度', unit: '°C', max: null, color: '#8e8e93' },
-  { key: 'g0Util', label: 'GPU0 利用率', unit: '%', max: 100, color: '#34c759' },
+  { key: 'mem', label: '内存占用', unit: '%', max: 100, color: '#ffd60a' },
+  { key: 'cpuTemp', label: 'CPU 温度', unit: '°C', max: null, color: '#ff3b30' },
+  { key: 'g0Util', label: 'GPU0 利用率', unit: '%', max: 100, color: '#007aff' },
   { key: 'g0Temp', label: 'GPU0 温度', unit: '°C', max: null, color: '#ff3b30' },
-  { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ff9f0a' },
-  { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#30b0c7' },
-  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#64d2ff' },
+  { key: 'g0Mem', label: 'GPU0 显存', unit: '%', max: 100, color: '#ffd60a' },
+  { key: 'g1Util', label: 'GPU1 利用率', unit: '%', max: 100, color: '#007aff' },
+  { key: 'g1Temp', label: 'GPU1 温度', unit: '°C', max: null, color: '#ff3b30' },
   { key: 'g1Mem', label: 'GPU1 显存', unit: '%', max: 100, color: '#ffd60a' },
 ];
 
