@@ -1940,13 +1940,12 @@ function openArtifactModal(task) {
       const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(fn) || a.kind === 'images' || a.kind === 'gifs';
       const isAud = /\.(mp3|wav|m4a|flac)$/i.test(fn) || a.kind === 'audio';
       let media = '';
-      if (isVid) media = `<video src="${esc(url)}" controls playsinline preload="metadata" class="max-h-[55vh] w-full rounded-xl bg-black"></video>`;
+      if (isVid) media = `<div class="relative"><video src="${esc(url)}" controls playsinline preload="metadata" class="max-h-[55vh] w-full rounded-xl bg-black"></video><span data-video-dur="${esc(url)}" class="pointer-events-none absolute left-2 top-2 hidden rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white"></span></div>`;
       else if (isImg) media = `<img src="${esc(url)}" alt="${esc(fn)}" class="max-h-[55vh] w-full rounded-xl object-contain bg-black/10" />`;
       else if (isAud) media = `<audio src="${esc(url)}" controls class="w-full"></audio>`;
       return `<div class="space-y-1"><div>${media}</div>
         <div class="flex items-center gap-2 text-[11px]"><span class="min-w-0 flex-1 truncate">${esc(fn)}</span>
-        ${isVid && url ? `<span data-video-dur="${esc(url)}" class="hidden shrink-0 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>` : ''}
-        ${url ? `<a class="underline shrink-0" href="${esc(url)}" target="_blank" rel="noopener">下载 / 打开</a>` : ''}</div></div>`;
+        ${url ? `<a class="shrink-0 font-medium text-ios-blue underline" href="${esc(url)}" download rel="noopener">下载</a>` : ''}</div></div>`;
     }).join('');
     hydrateVideoDurations(body);
   }
