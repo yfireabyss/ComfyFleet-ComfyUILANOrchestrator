@@ -146,6 +146,21 @@ def _error_text(status):
     return ""
 
 
+def on_instance_down(inst, serv, reason="ComfyUI 服务异常/重启，任务退回重排"):
+    """ComfyUI 实例端口掉了 / 重启了：把该实例正在跑的队列任务上报失败 → serv 自动退回 pending 重试。"""
+    with _LOCK:
+        info = _ACTIVE.pop(inst, None)
+        if info:
+            _PROMPT_MAP.pop(str(info.get("comfy_prompt_id") or ""), None)
+    if not info or not serv:
+        return
+    try:
+        _http(serv, f"/api/queue-tasks/{info.get('task_id')}/result",
+              {"ok": False, "error": reason, "comfy_prompt_id": info.get("comfy_prompt_id") or ""})
+    except Exception:
+        pass
+
+
 def recover_on_start(serv, worker_name):
     """worker 启动时让 serv 把本 worker 名下 running 的任务退回队列（worker 重启/崩溃不丢任务）。"""
     if not serv:

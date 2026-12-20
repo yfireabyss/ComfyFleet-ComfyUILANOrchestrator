@@ -99,8 +99,9 @@ def _slots_save():
 
 
 def _session_dirs(sid):
+    name = str(sid) if str(sid).startswith("session-") else f"session-{sid}"
     try:
-        return [d for d in glob.glob(os.path.expanduser(f"~/.dsh/sessions/*/session-{sid}")) if os.path.isdir(d)]
+        return [d for d in glob.glob(os.path.expanduser(f"~/.dsh/sessions/*/{name}")) if os.path.isdir(d)]
     except Exception:
         return []
 
@@ -212,6 +213,11 @@ def _ensure_slots(serv=None):
         sid = old.get(name, "")
         if not _session_exists(sid):
             sid = _new_slot_session(name)
+        else:
+            try:
+                _set_session_title(sid, name)   # 已有会话：确保标题就是规定名字
+            except Exception:
+                pass
         slots.append({"name": name, "session_id": sid, "busy": False, "job_id": None})
         print(f"[job-mcp] 执行对话 {name} → {sid or '创建失败'}", flush=True)
     with _SLOT_COND:
@@ -547,6 +553,10 @@ def _run_job(job, callback):
                         ok=ok, summary=summary[-800:])
         _report_result(callback, ok, summary, session)
         _release_slot(slot)
+        try:
+            _set_session_title(session, slot.get("name") or "")   # 任务结束后确保标题未被自动标题覆盖
+        except Exception:
+            pass
     # 完成后唤醒提交该 job 的对话（结果写回 serv 后重新取最新 job，拿 conversation_id/result/status）
     try:
         latest = _serv_json(f"/api/jobs/{jid}")

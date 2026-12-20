@@ -294,6 +294,11 @@ def execute(serv, worker_name, cmd):
               {"id": cid, "status": status, "message": str(msg)[:400]})
 
     report("running", f"开始重启 {inst}")
+    try:
+        import task_queue
+        task_queue.on_instance_down(inst, serv, f"ComfyUI 实例 {inst} 手动重启，任务退回重排")
+    except Exception:
+        pass
     ok, msg = restart_service(inst, args_str)
     report("done" if ok else "failed", msg)
 

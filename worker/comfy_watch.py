@@ -73,6 +73,11 @@ def _handle_down(serv, worker_name, host, inst, cfg, st):
         args = comfy_restart.args_for(inst, serv)
         base = {"worker": worker_name, "instance": inst, "host": host,
                 "ip": ip, "port": port, "args": args}
+        try:
+            import task_queue
+            task_queue.on_instance_down(inst, serv, f"ComfyUI 实例 {inst} 端口 {port} 未监听（服务挂了/重启），任务退回重排")
+        except Exception:
+            pass
         if not st.get("reported_down"):
             _post(serv, {**base, "event": "down", "error": f"ComfyUI 端口 {port} 未监听"})
             st["reported_down"] = True
