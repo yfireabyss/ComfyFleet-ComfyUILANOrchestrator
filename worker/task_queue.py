@@ -256,6 +256,52 @@ def scan_gpu_queues(serv, worker_name):
                     print(f"[task_queue] {inst} 删除排队任务 {pid[:8]}（serv {'未登记（直提）' if info is None else info.get('status')}）", flush=True)
                 except Exception:
                     pass
+        # 正在跑的（queue_running）：serv 没登记的直提任务 → 自动接管成队列任务（running）；已撤回的 → 现场中断
+        run_items = []
+        for it in (q.get("queue_running") or []):
+            if isinstance(it, list) and len(it) >= 2:
+                run_items.append((str(it[1]), it[2] if len(it) > 2 else None))
+            elif isinstance(it, dict) and it.get("prompt_id"):
+                run_items.append((str(it["prompt_id"]), it.get("prompt")))
+        if run_items:
+            try:
+                url = serv.rstrip("/") + "/api/worker/queue-known?ids=" + urllib.parse.quote(",".join(p for p, _ in run_items))
+                with urllib.request.urlopen(url, timeout=8) as r:
+                    known_r = (json.loads(r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
+            except Exception:
+                known_r = {}
+            for pid, prompt in run_items:
+                info = known_r.get(pid)
+                if info is None and isinstance(prompt, dict):
+                    title = ""
+                    try:
+                        for n in prompt.values():
+                            fp = ((n or {}).get("inputs") or {}).get("filename_prefix")
+                            if isinstance(fp, str) and fp.strip():
+                                title = fp.strip().split("/")[-1][:150]; break
+                    except Exception:
+                        pass
+                    try:
+                        req = urllib.request.Request(serv.rstrip("/") + "/api/queue-tasks/adopt",
+                            data=json.dumps({"worker": worker_name, "instance": inst, "comfy_prompt_id": pid,
+                                             "prompt": prompt, "title": title or "运行中任务（自动接管）",
+                                             "message": "自动接管运行中直提任务"}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"}, method="POST")
+                        with urllib.request.urlopen(req, timeout=15) as r:
+                            res = json.loads(r.read().decode("utf-8", "replace") or "{}")
+                        print(f"[task_queue] {inst} 自动接管运行中任务 {pid[:8]} → 队列任务 #{res.get('id')}", flush=True)
+                    except Exception:
+                        pass
+                elif info and info.get("status") in ("withdrawn", "cancelled", "failed", "error", "deleted"):
+                    try:
+                        req = urllib.request.Request(f"http://127.0.0.1:{port}/interrupt",
+                            data=json.dumps({"prompt_id": pid}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"}, method="POST")
+                        with urllib.request.urlopen(req, timeout=8) as r:
+                            r.read()
+                        print(f"[task_queue] {inst} 中断已撤回任务 {pid[:8]}", flush=True)
+                    except Exception:
+                        pass
 
 
 def _find_port_for_prompt(pid, timeout=6):
