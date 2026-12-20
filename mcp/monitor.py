@@ -754,13 +754,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "name": SERVER_NAME, "version": _version(),
                                     "mcp": "/mcp", "dsh": DSH_BIN, "project": PROJECT_DIR,
                                     "serv": SERV, "running": running})
-        if path == "/notify":
-            try:
-                data = json.loads(self._body() or "{}")
-            except Exception:
-                data = {}
-            ok, msg = _notify_text(data.get("conversation_id"), data.get("text") or data.get("message") or "")
-            return self._json(200 if ok else 500, {"ok": ok, "message": msg})
         if path == "/jobs":
             with _LOCK:
                 running = list(_RUNNING.keys())
@@ -828,7 +821,14 @@ class Handler(BaseHTTPRequestHandler):
                 data = {}
             ok, msg = tc.recover_service(str(data.get("target") or ""), str(data.get("name") or data.get("worker") or ""))
             return self._json(200 if ok else 500, {"ok": ok, "target": data.get("target"), "message": msg})
-        return self._json(404, {"error": "not found"})
+                if path == "/notify":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception:
+                data = {}
+            ok, msg = _notify_text(data.get("conversation_id"), data.get("text") or data.get("message") or "")
+            return self._json(200 if ok else 500, {"ok": ok, "message": msg})
+return self._json(404, {"error": "not found"})
 
     def log_message(self, *args):
         return
