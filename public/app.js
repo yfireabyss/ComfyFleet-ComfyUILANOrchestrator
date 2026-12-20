@@ -602,6 +602,7 @@ function hostCard(machine) {
         <div class="mb-2 text-[12px] font-semibold">主机</div>
         <div class="space-y-1.5">
           ${metricRow(`CPU 占用（${cpu.core_count || 0} 核）`, `${cpu.total ?? 0}%`, bar(cpu.total, 'bg-ios-blue'))}
+          ${(host.cpu_clock_mhz || host.cpu_power_w) ? metricRow('CPU 频率 / 功耗', `${host.cpu_clock_mhz ? Math.round(host.cpu_clock_mhz) + ' MHz' : '—'}${host.cpu_power_w ? ' · ' + Number(host.cpu_power_w).toFixed(1) + ' W' : ''}`) : ''}
           <div class="mt-1.5">${cpuCores(cpu.cores)}</div>
           <div class="flex justify-between text-[10px] text-ios-gray"><span>0%</span><span>逐核占用</span><span>100%</span></div>
           ${metricRow('内存', `${mem.used_gb ?? '—'} / ${mem.total_gb ?? '—'} GB (${mem.percent ?? 0}%)`, bar(mem.percent, 'bg-ios-purple'))}
