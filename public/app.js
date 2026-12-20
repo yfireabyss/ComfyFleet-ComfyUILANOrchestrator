@@ -745,6 +745,10 @@ function comfyProgressBlock(machine, comfy) {
   } else {
     progressText = `${pct}%${frameNote}`;
   }
+  // 「第 k/N 次采样」标注（工作流里有多个采样节点时）
+  if (cur && cur.sampler_total) {
+    progressText = `第 ${cur.sampler_index || 1}/${cur.sampler_total} 次采样 · ${progressText}`;
+  }
   return `<div class="task-row">
     <div class="task-top">
       <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>

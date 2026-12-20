@@ -266,13 +266,32 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 
 ### job-mcp（dev 本机 8799，MCP Streamable HTTP `/mcp`）—— 已合并原 task-mcp 的生成任务工具
 
-工具：`submit_job`/`list_jobs`/`get_job`/`cancel_job`（DSH job） + `submit_task`（提交生成任务到 serv 队列）/`list_tasks`/`get_task`/`cancel_task`（capability 内校验唤醒循环也在此服务中）。
+工具（10 个）：
+- job：`submit_job`/`list_jobs`/`get_job`/`cancel_job`（DSH goal job）
+- task：`submit_task`（提交生成任务到 serv 队列）/`list_tasks`/`get_task`/`cancel_task`（capability 内校验唤醒循环也在此服务中）
+- 本机语音辅助（原 10600 speech 服务其余工具迁回 dev 本机）：`extract_audio`/`list_deliverables`
 后台循环：拉 `produced` 任务 → 下载产物校验（非空 + 文件头 + ffprobe 可解码）→ `verify` →
 若带 `conversation_id` 则用 `dsh --profile headless --json --session-id <conv>` 唤醒该对话 → `wake` 上报。
 
+#### 本机语音辅助工具（extract_audio / list_deliverables）
+
+背景：原 10600 的 speech 服务（FastAPI `:8090`）下线后，**TTS/ASR 走 ComfyUI 队列工作流**（经 `submit_task` 提交）；
+其余能脱离 speech 服务的工具并入 dev 本机唯一 MCP（job-mcp）。数据目录默认 `/home/fireabyss/speech-data/`
+（可用环境变量 `CF_SPEECH_DATA_DIR` 覆盖）。
+
+| 工具 | 参数 | 返回 |
+|---|---|---|
+| `extract_audio` | `file_path`（必填，dev 本机可访问的视频/音频本地路径）、`out_name`（可选，输出文件名，重名自动追加时间戳） | `{"ok":true,"file":"xxx.wav","path":"/home/fireabyss/speech-data/audio/xxx.wav","bytes":...,"duration_s":...,"sample_rate":16000,"channels":1,"source":"..."}` |
+| `list_deliverables` | `kind`（可选：`audio`/`tts`/`transcript` 等子目录，不传列全部）、`limit`（可选，默认 100） | `{"ok":true,"root":"...","kind":"audio","count":N,"total":N,"truncated":false,"files":[{"kind","name","path","bytes","mtime","mtime_iso"}]}` |
+
+- `extract_audio`：调用 dev 本机 `ffmpeg`（`/usr/bin/ffmpeg`）把音轨抽成 16kHz 单声道 16bit PCM wav，落到 `speech-data/audio/`（自动创建目录）。
+  失败时 MCP result `isError=true`，文本以 `error:` 开头。
+- `list_deliverables`：递归列出数据目录下文件（跳过隐藏文件），按 mtime 倒序；只允许单层目录名作 `kind`，拒绝路径穿越。
+- `video_to_text`（抽音频 + ASR）：暂不提供；ASR 由 ComfyUI 的语音 ASR 工作流承担，可先用 `extract_audio` 抽音轨再提交工作流。
+
 ### job-mcp（dev 本机 8799，MCP `/mcp`）
 
-工具：`list_jobs`、`get_job`、`cancel_job`（**不暴露提交**；job 只由 serv 发起）。
+工具：见上（含 `list_jobs`、`get_job`、`cancel_job`；job 只由 serv 发起）。
 
 ### ComfyUI 服务事件/修复（worker 端口守护）
 
@@ -301,7 +320,7 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 |---|---|---|
 | serv | t430 docker `comfyfleet-dev` :8787 | 队列/任务/产物/看门狗（reaper + 10 分钟无心跳调 /recover） |
 | worker | dsh-host WSL `comfyfleet-worker` :9760 | 采集、领任务、提交 ComfyUI、上传产物、取消指令、显卡队列对账、智能重启恢复 |
-| job-mcp（合并后唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 8 个：`submit_job/list_jobs/get_job/cancel_job` + `submit_task/list_tasks/get_task/cancel_task`；含产物校验唤醒循环、`/notify`、`/recover` |
+| job-mcp（合并后唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 10 个：`submit_job/list_jobs/get_job/cancel_job` + `submit_task/list_tasks/get_task/cancel_task` + `extract_audio/list_deliverables`；含产物校验唤醒循环、`/notify`、`/recover` |
 | task-mcp | dev :8800 | **已停用**（功能合并进 job-mcp） |
 | legacy-sync | dsh-host WSL `legacy-sync.service` | rsync 每 30 秒把 `01-comfyui-output/` 同步到 t430 `artifacts/legacy/` |
 | comfyfleet-thumbs | t430 `comfyfleet-thumbs.service` | 每 8 秒扫描产物，生成缩略图 `thumbs/<rel>.jpg` 与时长 `thumbs/<rel>.duration` |

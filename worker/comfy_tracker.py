@@ -816,6 +816,7 @@ class ComfyTracker:
                     self.current["node"] = node
                     self.current["class_type"] = class_type
                     self.current["phase"] = phase_for(class_type)
+                    self._mark_sampler()
                     # 第一次进入采样节点，记下采样开始的时刻
                     if not self.sampling_start and any(
                             class_type.startswith(s) for s in SAMPLER_CLASSES):
@@ -852,6 +853,7 @@ class ComfyTracker:
                     if class_type:
                         self.current["class_type"] = class_type
                         self.current["phase"] = phase_for(class_type)
+                        self._mark_sampler()
 
         elif kind == "execution_error":
             with self.lock:
@@ -1543,6 +1545,29 @@ class ComfyTracker:
                 if pair not in meta["size"]:
                     meta["size"].append(pair)
         return meta
+
+    def _sampler_total(self):
+        g = getattr(self, "task_graph", None) or getattr(self, "graph", None) or {}
+        return sum(1 for n in (g or {}).values()
+                   if isinstance(n, dict) and any(str(n.get("class_type") or "").startswith(s) for s in SAMPLER_CLASSES))
+
+    def _sampler_index(self):
+        n = 0
+        for t in (self.timeline or []):
+            if any(str(t.get("class_type") or "").startswith(s) for s in SAMPLER_CLASSES):
+                n += 1
+        return n
+
+    def _mark_sampler(self):
+        """给 current 打上「共几次采样 / 当前第几次采样」标注。"""
+        if not self.current:
+            return
+        ct = str(self.current.get("class_type") or "")
+        if ct and any(ct.startswith(s) for s in SAMPLER_CLASSES):
+            total = self._sampler_total()
+            if total:
+                self.current["sampler_total"] = total
+                self.current["sampler_index"] = max(1, self._sampler_index())
 
     def _graph_steps(self):
         """从任务图里取采样步数（BasicScheduler/KSampler 的 inputs.steps）。"""

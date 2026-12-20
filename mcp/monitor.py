@@ -8,6 +8,10 @@
       list_jobs(limit?, status?)
       get_job(id)
       cancel_job(id)
+      extract_audio(file_path, out_name?)
+          → 本机 ffmpeg 抽 16kHz 单声道 wav 到 /home/fireabyss/speech-data/audio/
+      list_deliverables(kind?, limit?)
+          → 列出 /home/fireabyss/speech-data/ 下的产物（路径/大小/mtime）
 二、内部任务执行入口：
     POST /job {job, callback} → 后台线程运行 `dsh --profile headless`（goal 模式）
        开始时 POST /api/jobs/<id>/status {status:'running'}
@@ -28,6 +32,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import task_core as tc
+import speech_tools as st
 
 PROJECT_DIR = os.environ.get("CF_PROJECT_DIR", "/home/fireabyss/31-Projects/comfyfleet-dev")
 SERV = os.environ.get("CF_SERV_URL", "http://127.0.0.1:8787")
@@ -292,7 +297,10 @@ def _local_task_set(jid, **kw):
 def _dsh_cmd(prompt, sid):
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write"]
-    if sid:
+    # DSH 0.3.0-rc.3 复用已存在的 session 会话时，可能读自己的 session.v4.jsonl.zstd 失败
+    # （报 corrupt Zstandard session log，尽管文件本身完好）。为稳定起见，
+    # 一律用全新会话执行（不传 --session-id）；slot 仅用于登记与命名。
+    if os.environ.get("CF_JOB_MCP_REUSE_SESSION") == "1" and sid:
         cmd += ["--session-id", sid]
     cmd.append(prompt)
     return cmd
@@ -647,6 +655,8 @@ def _call_tool(name, args):
     try:
         if name in ('submit_task', 'list_tasks', 'get_task', 'cancel_task'):
             return tc._call_tool(name, args)
+        if name in ('extract_audio', 'list_deliverables'):
+            return st._call_tool(name, args)
         if name == "submit_job":
             desc = str(args.get("description") or "").strip()
             if not desc:
@@ -709,7 +719,7 @@ def _rpc(msg):
         elif method in ("ping",):
             result = {}
         elif method == "tools/list":
-            result = {"tools": (TOOLS + tc.TOOLS)}
+            result = {"tools": (TOOLS + tc.TOOLS + st.TOOLS)}
         elif method == "tools/call":
             result = _call_tool(params.get("name"), params.get("arguments") or {})
         elif method == "resources/list":

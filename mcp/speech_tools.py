@@ -103,7 +103,7 @@ def extract_audio(file_path, out_name=None):
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         "-i", src, "-vn",
         "-ac", "1", "-ar", str(SAMPLE_RATE),
-        "-c:a", "pcm_s16le", tmp,
+        "-c:a", "pcm_s16le", "-f", "wav", tmp,
     ]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
