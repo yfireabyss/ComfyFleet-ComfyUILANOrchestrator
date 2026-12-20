@@ -34,8 +34,77 @@ TIME_LIMIT = int(os.environ.get("CF_DSH_TIME_LIMIT", "1800"))
 DSH_BIN = os.environ.get("CF_DSH_BIN") or shutil.which("dsh") or "dsh"
 SERVER_NAME = os.environ.get("CF_MCP_NAME", "job-mcp")
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _job_root():
+    if os.path.basename(os.path.dirname(HERE)) == "releases":
+        return os.path.dirname(os.path.dirname(HERE))
+    return HERE
+
+
+SESSION_FILE = os.environ.get("CF_JOB_MCP_SESSION_FILE") or os.path.join(_job_root(), "dsh_session.json")
 _RUNNING = {}  # job id → {"proc": Popen}
 _LOCK = threading.Lock()
+_JOB_LOCK = threading.Lock()  # 固定会话：同一时刻只跑一个 DSH 会话（任务串行）
+
+
+def _load_session_id():
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+            return str((d or {}).get("session_id") or "")
+    except Exception:
+        return ""
+
+
+def _save_session_id(sid):
+    try:
+        tmp = SESSION_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"session_id": str(sid), "updated_at": int(time.time() * 1000)}, fh)
+        os.replace(tmp, SESSION_FILE)
+    except Exception:
+        pass
+
+
+def _dsh_cmd(prompt, sid):
+    cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
+           "--permission-mode", "workspace-write"]
+    if sid:
+        cmd += ["--session-id", sid]
+    cmd.append(prompt)
+    return cmd
+
+
+def _parse_events(out):
+    """解析 `dsh --json` 的 NDJSON 事件，返回 (session_id, final_text, reason_kind)。"""
+    texts = []
+    final_text = ""
+    sid = ""
+    kind = ""
+    for line in str(out or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        t = ev.get("type")
+        if t == "session" and ev.get("sessionId"):
+            sid = str(ev["sessionId"])
+        elif t == "text" and ev.get("text") is not None:
+            texts.append(str(ev["text"]))
+        elif t == "final":
+            if ev.get("sessionId"):
+                sid = str(ev["sessionId"])
+            final_text = str(ev.get("text") or "")
+            kind = str((ev.get("reason") or {}).get("kind") or "")
+    summary = final_text if final_text else "\n".join(texts)
+    if not summary:
+        summary = str(out or "")
+    return sid, summary, kind
 
 TOOLS = [
     {
@@ -182,39 +251,61 @@ def _has_failed_line(out):
 
 
 def _run_job(job, callback):
+    """执行一个 job —— 固定使用同一个 DSH 会话（session-id 持久化在 dsh_session.json）。
+
+    首次无 session-id 运行 → 从 `--json` 的 session 事件里拿到 id 持久化；
+    之后所有 job 都带 `--session-id <固定 id>` 复用同一会话。
+    同一时刻只允许一个 DSH 会话在跑（_JOB_LOCK，任务串行）。
+    如果保存的 session-id 失效（unknown session），自动清掉并重试一次新建。
+    """
     jid = job.get("id")
     t0 = time.time()
-    session = f"job-{jid}"
-    _report_status(jid, "running", session)
     ok = False
     summary = ""
-    try:
-        env = os.environ.copy()
-        env.setdefault("HOME", "/home/fireabyss")
-        proc = subprocess.Popen(
-            [DSH_BIN, "--profile", "headless", "--approval-policy", "never",
-             "--permission-mode", "workspace-write", _job_prompt(job)],
-            cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        with _LOCK:
-            _RUNNING[jid] = {"proc": proc}
+    session = _load_session_id()
+    with _JOB_LOCK:
+        _report_status(jid, "running", session)
         try:
-            out, _ = proc.communicate(timeout=TIME_LIMIT)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, _ = proc.communicate()
-            out = (out or "") + f"\nFAILED: DSH 执行超时（{TIME_LIMIT}s）"
-        out = (out or "").strip()
-        rc = proc.returncode
-        summary = out[-700:]
-        ok = rc == 0 and not _has_failed_line(out)
-        print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok}", flush=True)
-    except Exception as exc:
-        summary = f"运行 DSH 失败: {exc}"
-        ok = False
-    finally:
-        with _LOCK:
-            _RUNNING.pop(jid, None)
-    _report_result(callback, ok, summary, session)
+            env = os.environ.copy()
+            env.setdefault("HOME", "/home/fireabyss")
+            for attempt in range(2):
+                use_sid = session if attempt == 0 else ""
+                proc = subprocess.Popen(_dsh_cmd(_job_prompt(job), use_sid),
+                                        cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+                with _LOCK:
+                    _RUNNING[jid] = {"proc": proc}
+                try:
+                    out, _ = proc.communicate(timeout=TIME_LIMIT)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, _ = proc.communicate()
+                    out = (out or "") + f"\nFAILED: DSH 执行超时（{TIME_LIMIT}s）"
+                out = (out or "").strip()
+                rc = proc.returncode
+                new_sid, text, kind = _parse_events(out)
+                if (rc != 0 and use_sid and attempt == 0
+                        and ("unknown" in out.lower() or "session" in out.lower())
+                        and not new_sid):
+                    # 固定会话失效（被删了）→ 清掉重试一次创建新会话
+                    _save_session_id("")
+                    session = ""
+                    continue
+                if new_sid and new_sid != session:
+                    session = new_sid
+                if session:
+                    _save_session_id(session)
+                summary = text[-700:]
+                ok = rc == 0 and not _has_failed_line(summary) and (kind in ("", "completed"))
+                print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} session={session}", flush=True)
+                break
+        except Exception as exc:
+            summary = f"运行 DSH 失败: {exc}"
+            ok = False
+        finally:
+            with _LOCK:
+                _RUNNING.pop(jid, None)
+        _report_result(callback, ok, summary, session)
 
 
 def _cancel_local(jid):

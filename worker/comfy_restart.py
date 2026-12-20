@@ -14,6 +14,7 @@ GET /api/worker/commands 领取 → 本模块执行：
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -22,6 +23,24 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _is_wsl():
+    try:
+        with open("/proc/version", "r", encoding="utf-8") as fh:
+            return "microsoft" in fh.read().lower()
+    except Exception:
+        return False
+
+
+def _win_exe(name):
+    """Windows 系统命令路径（WSL 里 taskkill.exe / netstat.exe 不在 PATH）。"""
+    if os.name == "nt":
+        return name
+    for p in (f"/mnt/c/Windows/System32/{name}", shutil.which(name)):
+        if p and os.path.isfile(p):
+            return p
+    return name
 
 
 def _worker_root():
@@ -75,12 +94,26 @@ def _pids_on_port(port):
                 pids.add(c.pid)
     except Exception:
         pass
+    if pids:
+        return pids
+    # WSL：ComfyUI 是 Windows 进程，端口在 WSL 的 psutil 里看不到 → 用 Windows netstat.exe
+    try:
+        r = subprocess.run([_win_exe("netstat.exe"), "-ano"], capture_output=True, text=True, timeout=12)
+        for line in (r.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and f":{port}" in parts[1] and "LISTENING" in line.upper():
+                try:
+                    pids.add(int(parts[-1]))
+                except Exception:
+                    pass
+    except Exception:
+        pass
     return pids
 
 
 def _kill(pid):
     try:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+        subprocess.run([_win_exe("taskkill.exe"), "/F", "/T", "/PID", str(pid)],
                        capture_output=True, timeout=20)
     except Exception:
         try:
@@ -162,7 +195,20 @@ def execute(serv, worker_name, cmd):
         if "--port" not in args and not any(a.startswith("--port=") for a in args):
             args = args + ["--port", str(port)]
         flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-        subprocess.Popen([sys.executable, "main.py"] + args, cwd=workdir, env=env,
+        exe = sys.executable
+        if _is_wsl():
+            # WSL 里 worker 跑 Linux python；ComfyUI 仍是 Windows 进程 → 用 Windows python 起
+            win_py = os.environ.get("CF_WIN_PYTHON") or cfg.get("python") or "/mnt/e/06-Python/venv/Scripts/python.exe"
+            if os.path.isfile(win_py):
+                exe = win_py
+            # WSL interop 默认不把环境变量传给 Windows 进程 → WSLENV 声明要传的变量
+            wl = env.get("WSLENV", "")
+            parts_wl = wl.split(":") if wl else []
+            for k in ("CUDA_VISIBLE_DEVICES", "TRITON_DEFAULT_FP_FUSION"):
+                if k not in parts_wl:
+                    parts_wl.append(k)
+            env["WSLENV"] = ":".join(parts_wl)
+        subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
                          stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
         # 3) 等就绪
         if not _wait_up(port, timeout=180):

@@ -405,8 +405,68 @@ def _network():
     }
 
 
+def _gpus_cli():
+    """WSL 等没有 pynvml/NVML 的环境：用 Windows 的 nvidia-smi.exe 取同一组 GPU 指标。"""
+    import shutil as _sh
+    import subprocess as _sp
+    exe = _sh.which("nvidia-smi.exe") or ""
+    if not exe and os.path.isfile("/mnt/c/Windows/System32/nvidia-smi.exe"):
+        exe = "/mnt/c/Windows/System32/nvidia-smi.exe"
+    if not exe:
+        return []
+    fields = ("index,name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
+              "power.draw,power.limit,clocks.current.sm,fan.speed,utilization.memory")
+    try:
+        r = _sp.run([exe, f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=8)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+
+    def _num(v):
+        try:
+            return float(str(v).strip())
+        except Exception:
+            return None
+
+    out = []
+    for line in (r.stdout or "").splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 11:
+            continue
+        idx, name = _num(parts[0]), parts[1]
+        temp, util = _num(parts[2]), _num(parts[3])
+        mu, mt = _num(parts[4]), _num(parts[5])
+        pw, pl = _num(parts[6]), _num(parts[7])
+        clk, fan, bw = _num(parts[8]), _num(parts[9]), _num(parts[10])
+        out.append({
+            "index": int(idx) if idx is not None else len(out),
+            "name": name,
+            "temp_c": round(temp, 1) if temp is not None else None,
+            "util_pct": util,
+            "mem_pct": round(mu / mt * 100, 1) if (mu is not None and mt) else None,
+            "mem_bandwidth_pct": bw,
+            "mem_used_mb": int(mu) if mu is not None else None,
+            "mem_total_mb": int(mt) if mt is not None else None,
+            "power_w": pw,
+            "power_limit_w": pl,
+            "clock_sm_mhz": clk,
+            "fan_pct": fan,
+            "sm_percent": int(util) if util is not None else None,
+        })
+    return out
+
+
 def _gpus():
     """每张卡的温度、功耗、利用率、显存、风扇。"""
+    out = []
+    if pynvml is not None:
+        return _gpus_nvml()
+    return _gpus_cli()
+
+
+def _gpus_nvml():
     if pynvml is None:
         return []
     out = []

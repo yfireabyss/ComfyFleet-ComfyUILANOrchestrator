@@ -574,12 +574,6 @@ function hostCard(machine) {
           ${metricRow('内存', `${mem.used_gb ?? '—'} / ${mem.total_gb ?? '—'} GB (${mem.percent ?? 0}%)`, bar(mem.percent, 'bg-ios-purple'))}
           ${metricRow('温度', tempEntries)}
 
-          ${host.disks?.length ? metricRow('磁盘', host.disks.map((d) => {
-            const parts = [`${esc(d.path)} ${Math.round(d.percent)}%`];
-            if (d.temp_c !== undefined && d.temp_c !== null) parts.push(`${d.temp_c}°C`);
-            return parts.join(' ');
-          }).join(' · ')) : ''}
-          ${metricRow('进程数', String(host.processes ?? '—'))}
         </div>
       </div>
 
