@@ -275,6 +275,11 @@ class ComfyTracker:
         # 只看队列变化会漏掉这种情况 —— worker 中途启动、_tracked_prompt_id
         # 为空、或分段生成时 prompt_id 对不上，任务明明在 history 里完成了，
         # 看板却一直挂着「正在执行」，ETA 也一直算（实测挂了一两个小时）。
+        # 自愈：current 里 prompt_id 可能为空（worker 中途重启/重新挂接时）→ 用 _tracked_prompt_id / 运行中队列补上
+        if self.current is not None and not self.current.get("prompt_id"):
+            pid_fix = self._tracked_prompt_id or (sorted(now_running)[0] if now_running else "")
+            if pid_fix:
+                self.current["prompt_id"] = pid_fix
         current_prompt = str((self.current or {}).get("prompt_id") or "")
         finished_in_history = (
             current_prompt
