@@ -609,6 +609,61 @@ def _drive_models():
     return value
 
 
+
+_PS_EXE = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+_WIN_HOST = {"at": 0.0, "value": None}
+
+
+def _is_wsl():
+    try:
+        return os.path.exists(_PS_EXE)
+    except Exception:
+        return False
+
+
+def _read_windows_host():
+    """WSL 下从 Windows PowerShell 采 Windows 真机的 CPU/内存（psutil 在 WSL 里只能看到虚拟机自己的数据）。"""
+    now = time.time()
+    if now - _WIN_HOST["at"] < 6.0:
+        return _WIN_HOST["value"]
+    _WIN_HOST["at"] = now
+    try:
+        import base64
+        script = """
+$p = Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors,LoadPercentage,CurrentClockSpeed
+$o = Get-CimInstance Win32_OperatingSystem
+$c = Get-Counter '\Processor(*)\% Processor Time' -SampleInterval 1 -MaxSamples 1 -ErrorAction SilentlyContinue
+$per = @($c.CounterSamples | Where-Object { $_.InstanceName -match '^[0-9]+$' } | ForEach-Object { [math]::Round($_.CookedValue,1) })
+[pscustomobject]@{name=$p.Name.Trim(); cores=$p.NumberOfCores; logicals=$p.NumberOfLogicalProcessors; load=$p.LoadPercentage; clock=$p.CurrentClockSpeed; memTotal=$o.TotalVisibleMemorySize; memFree=$o.FreePhysicalMemory; perCore=$per} | ConvertTo-Json -Compress
+"""
+        enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        r = subprocess.run([_PS_EXE, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=18)
+        raw = (r.stdout or b"").decode("utf-8", "replace").strip()
+        data = json.loads(raw.splitlines()[-1]) if raw else None
+        if isinstance(data, dict):
+            mem_total_kb = float(data.get("memTotal") or 0)
+            mem_free_kb = float(data.get("memFree") or 0)
+            used = max(0.0, mem_total_kb - mem_free_kb)
+            val = {
+                "cpu": {"total": round(float(data.get("load") or 0), 1),
+                        "cores": [round(float(x), 1) for x in (data.get("perCore") or [])],
+                        "core_count": int(data.get("logicals") or data.get("cores") or 0)},
+                "memory": {"total_gb": round(mem_total_kb / 1048576.0, 1),
+                           "used_gb": round(used / 1048576.0, 1),
+                           "available_gb": round(mem_free_kb / 1048576.0, 1),
+                           "percent": round((used / mem_total_kb * 100.0) if mem_total_kb else 0, 1),
+                           "swap_used_gb": 0},
+                "name": str(data.get("name") or "")[:80],
+                "clock_mhz": float(data.get("clock") or 0) or None,
+            }
+            _WIN_HOST["value"] = val
+            return val
+    except Exception:
+        pass
+    _WIN_HOST["value"] = None
+    return None
+
+
 def collect_host():
     """采一帧主机指标。"""
     temps = _TEMPS.get()
@@ -635,19 +690,20 @@ def collect_host():
             disk["temp_c"] = disk_temps.get(model) if model else None
             disk["model"] = model
 
+    win = _read_windows_host() if _is_wsl() else None
     return {
         "hostname": socket.gethostname(),
         "os": _os_string(),
         "uptime_s": int(time.time() - _BOOT),
-        "cpu": _cpu_percent(),
-        "memory": _memory(),
+        "cpu": (win["cpu"] if win else _cpu_percent()),
+        "memory": (win["memory"] if win else _memory()),
         "disks": disks,
         "network": _network(),
-        # CPU 型号与主板型号（装了 LHM 才有）
-        "cpu_model": lhm.get("cpu_model"),
+        # CPU 型号（WSL 下取 Windows 真机 Win32_Processor；LHM 有则用 LHM）
+        "cpu_model": ((win or {}).get("name") or lhm.get("cpu_model")),
         "board_model": lhm.get("board_model"),
-        # CPU 频率（MHz）与功耗（W）—— 有 LHM 才有
-        "cpu_clock_mhz": lhm_cpu.get("clock_mhz"),
+        # CPU 频率（MHz）与功耗（W）—— 频率 WSL 下取 Win32_Processor，功耗要 LHM
+        "cpu_clock_mhz": ((win or {}).get("clock_mhz") or lhm_cpu.get("clock_mhz")),
         "cpu_power_w": lhm_cpu.get("power_w"),
         # 主板风扇转速（RPM）
         "fans": fans,
