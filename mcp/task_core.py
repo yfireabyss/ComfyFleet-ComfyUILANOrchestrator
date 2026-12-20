@@ -383,7 +383,7 @@ TOOLS = [
             "properties": {
                 "prompt": {"type": "object", "description": "ComfyUI API 格式的 workflow 对象"},
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
-                "target_instance": {"type": "string", "description": "可选：默认留空自动分配；只有明确需要 16GB 显存才填 5060ti，不要填 4070"},
+                "target_instance": {"type": "string", "description": "可选：指定 ComfyUI 实例（如 4070 / 5060ti）"},
                 "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
