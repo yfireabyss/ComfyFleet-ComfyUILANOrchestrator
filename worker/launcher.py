@@ -151,7 +151,11 @@ def main():
                     break
                 uptime = time.time() - started
                 if uptime < 20 and cur and cur != good:
-                    # 新版本起来不到 20 秒就挂了 → 回退
+                    # 新版本起来不到 20 秒就挂了 → 回退（先重读 state，可能已标 good）
+                    st_now = _read_state()
+                    if str(st_now.get("good") or "") == cur:
+                        good = cur
+                        return rc if rc != 0 else 0
                     prev = _read_state().get("previous") or good
                     if _entry_for(prev):
                         st = _read_state()
@@ -163,6 +167,12 @@ def main():
                         break
                 return rc if rc != 0 else 0
             if cur and cur != good and time.time() - started > HEALTH_TIMEOUT:
+                # 重新读一次 state：子进程可能早就把 good 标成 cur 了
+                # （cur/good 是进入这轮循环时的快照，不重读会拿陈旧值误杀正常版本）
+                st_now = _read_state()
+                if str(st_now.get("good") or "") == cur:
+                    good = cur
+                    continue
                 # 等了 HEALTH_TIMEOUT 还没把 good 标成 cur：启动卡住 → 杀进程回退
                 try:
                     child.kill()
