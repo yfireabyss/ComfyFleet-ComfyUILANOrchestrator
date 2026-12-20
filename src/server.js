@@ -988,6 +988,18 @@ async function handleApi(req, res, url) {
     try { return sendJson(res, 200, { ok: true, ...(await taskStore.clearFailedInfo()) }); }
     catch (err) { return sendJson(res, 500, { error: `清理失败信息失败：${String(err)}` }); }
   }
+  if (route === '/api/history-archive/restore' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const r = await taskStore.restoreArchived(b?.kind, b?.ref_id);
+      if (!r) return sendJson(res, 404, { error: '历史库没有这条归档' });
+      if (b?.kind === 'job') {
+        const full = await taskStore.getJob(Number(b.ref_id));
+        if (full) fixer.triggerJob(full).catch(() => {});
+      }
+      return sendJson(res, 200, r);
+    } catch (err) { return sendJson(res, 500, { error: `恢复失败：${String(err)}` }); }
+  }
   if (route === '/api/history-archive' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try { return sendJson(res, 200, { items: await taskStore.listHistoryArchive(u.searchParams.get('kind') || '', u.searchParams.get('limit') || 50) }); }

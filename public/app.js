@@ -1869,7 +1869,10 @@ async function loadClearedInfo() {
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
           <span class="ml-auto shrink-0 font-mono text-[10px] text-ios-gray">${esc(when)}</span>
         </div>
-        <div class="mt-0.5 text-[10px] text-ios-gray">原状态 ${esc(st)}${err ? ' · ' + esc(err) : ''}</div>
+        <div class="mt-0.5 flex items-center gap-2 text-[10px] text-ios-gray">
+          <span class="min-w-0 flex-1">原状态 ${esc(st)}${err ? ' · ' + esc(err) : ''}</span>
+          <button class="btn-tiny shrink-0" data-action="restore-archived" data-kind="${esc(it.kind)}" data-ref="${esc(String(it.ref_id))}">恢复到队列</button>
+        </div>
         <details class="mt-0.5 text-[10px] text-ios-gray"><summary class="cursor-pointer">原始记录</summary><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all">${esc(JSON.stringify(d).slice(0, 1500))}</pre></details>
       </div>`;
     }).join('');
@@ -2286,6 +2289,16 @@ async function boot() {
       return;
     }
     if (action === 'show-cleared') { openClearedModal(); return; }
+    if (action === 'restore-archived') {
+      const el = event.target.closest('[data-action="restore-archived"]');
+      const kind = el?.dataset.kind, ref = el?.dataset.ref;
+      if (!kind || !ref) return;
+      if (!confirm(`确定恢复这条已清理记录（${kind} #${ref}）？`)) return;
+      api('api/history-archive/restore', { method: 'POST', body: { kind, ref_id: ref } })
+        .then(() => { toast('已恢复', 'good'); loadClearedInfo(); loadQueueTasks(); loadFailures(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
     if (action === 'clear-failures') {
       if (!confirm('确定清理失败信息？\n失败的任务/job 会归档到历史库（不删除），web 不再显示。')) return;
       api('api/clear-failures', { method: 'POST', body: {} })

@@ -1582,3 +1582,36 @@ export async function backfillTaskMeta() {
   }
   return out;
 }
+
+/** 从历史库归档恢复：queue_task → 重新入队（pending）；job → 重新排队（pending）；task → 恢复失败列表（dismissed=0）。 */
+export async function restoreArchived(kind, refId) {
+  const [rows] = await pool.query('SELECT * FROM history_archive WHERE kind=? AND ref_id=?',
+    [String(kind), String(refId)]);
+  if (!rows.length) return null;
+  let data = {};
+  try { data = JSON.parse(rows[0].data || '{}'); } catch { data = {}; }
+  const now = Date.now();
+  if (kind === 'queue_task') {
+    const cols = ['id', 'prompt_json', 'worker', 'instance', 'target_worker', 'target_instance', 'status',
+      'attempts', 'max_attempts', 'comfy_prompt_id', 'conversation_id', 'source', 'message', 'error', 'artifacts',
+      'created_at', 'claimed_at', 'produced_at', 'verified_at', 'finished_at', 'updated_at',
+      'wake_status', 'wake_detail', 'woken_at', 'cancelled_at', 'title', 'linked_job_id'];
+    await pool.query(`REPLACE INTO queue_tasks (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, [
+      Number(data.id) || Number(refId), data.prompt_json || '{}', '', '', data.target_worker || '', data.target_instance || '',
+      'pending', 0, Number(data.max_attempts) || 3, '', data.conversation_id || '', data.source || 'api',
+      data.message || '', '', '[]', now, null, null, null, null, now, null, null, null, null,
+      data.title || '', data.linked_job_id || null]);
+  } else if (kind === 'job') {
+    await pool.query(
+      'REPLACE INTO jobs (id, kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, conversation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      [Number(data.id) || Number(refId), data.kind || 'task', data.title || '', data.description || '',
+       typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload || {}), 'pending',
+       data.source || 'api', data.worker || '', data.instance || '', data.prompt_id || '', now, data.conversation_id || '']);
+  } else if (kind === 'task') {
+    await pool.query('UPDATE tasks SET dismissed=0 WHERE prompt_id=?', [String(data.prompt_id || refId)]);
+  } else {
+    return null;
+  }
+  await pool.query('DELETE FROM history_archive WHERE kind=? AND ref_id=?', [String(kind), String(refId)]);
+  return { ok: true, kind, ref_id: String(refId) };
+}
