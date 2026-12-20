@@ -1023,6 +1023,19 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
+  if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {
+    const b = await readBody(req, 64 * 1024 * 1024);
+    try {
+      const t = await taskStore.adoptQueueTask({ worker: b?.worker, instance: b?.instance,
+        comfy_prompt_id: b?.comfy_prompt_id, prompt: b?.prompt, message: b?.message });
+      return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
+    } catch (err) { return sendJson(res, 400, { error: String(err) }); }
+  }
+  if (route === '/api/worker/queue-running' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try { return sendJson(res, 200, { tasks: await taskStore.queueRunningTasksByWorker(u.searchParams.get('worker') || '') }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|conversation|artifact|retry))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);

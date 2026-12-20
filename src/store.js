@@ -1415,3 +1415,24 @@ export async function listHistoryArchive(kind = '', limit = 50) {
   return rows.map((r) => ({ kind: r.kind, ref_id: r.ref_id, archived_at: Number(r.archived_at) || 0,
     reason: r.reason || '', data: (() => { try { return JSON.parse(r.data || '{}'); } catch { return {}; } })() }));
 }
+
+/** 接管显卡上正在跑但 serv 没记录的直提任务（建一条 running 状态队列任务，结束时由 worker 按 prompt_id 回报）。 */
+export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt, message }) {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `INSERT INTO queue_tasks (prompt_json, worker, instance, status, attempts, max_attempts, comfy_prompt_id,
+       source, message, created_at, claimed_at, updated_at)
+     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?)`,
+    [JSON.stringify(prompt || {}), String(worker || ''), String(instance || ''), String(comfy_prompt_id || ''),
+     String(message || '').slice(0, 300), now, now, now]);
+  return getQueueTask(Number(res.insertId));
+}
+
+/** 本 worker 名下 running/locked 的队列任务（worker 重启时用来判断重挂还是回收）。 */
+export async function queueRunningTasksByWorker(worker) {
+  const [rows] = await pool.query(
+    "SELECT id, worker, instance, status, comfy_prompt_id, attempts, max_attempts FROM queue_tasks WHERE worker=? AND status IN ('locked','running') ORDER BY id ASC",
+    [String(worker || '')]);
+  return rows.map((r) => ({ id: Number(r.id), worker: r.worker || '', instance: r.instance || '', status: r.status,
+    comfy_prompt_id: r.comfy_prompt_id || '', attempts: Number(r.attempts) || 0, max_attempts: Number(r.max_attempts) || 3 }));
+}

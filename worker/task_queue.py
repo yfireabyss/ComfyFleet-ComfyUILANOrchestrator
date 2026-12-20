@@ -258,14 +258,70 @@ def scan_gpu_queues(serv, worker_name):
                     pass
 
 
+def _find_port_for_prompt(pid, timeout=6):
+    """在 ComfyUI 实例里找哪个端口有该 prompt 的 history（重启后重新挂接用）。"""
+    for inst, cfg in (comfy_restart._instances() or {}).items():
+        if not isinstance(cfg, dict):
+            continue
+        port = int(cfg.get("port") or 8188)
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/history/{pid}", timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", "replace") or "{}")
+            if isinstance(data, dict) and data.get(pid):
+                return port
+        except Exception:
+            continue
+    return 0
+
+
+def _prompt_active(port, pid, timeout=5):
+    """该 prompt 是否还在 ComfyUI 队列里（running/pending）。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=timeout) as r:
+            q = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except Exception:
+        return False
+    for key in ("queue_running", "queue_pending"):
+        for it in q.get(key) or []:
+            if isinstance(it, list) and len(it) >= 2 and str(it[1]) == pid:
+                return True
+            if isinstance(it, dict) and str(it.get("prompt_id") or "") == pid:
+                return True
+    return False
+
+
 def recover_on_start(serv, worker_name):
-    """worker 启动时让 serv 把本 worker 名下 running 的任务退回队列（worker 重启/崩溃不丢任务）。"""
+    """worker 启动恢复：本 worker 名下 running/locked 的队列任务 →
+    若 prompt 仍在 ComfyUI 队列里（运行时崩溃/重启，ComfyUI 没停）→ 重新挂接（不重排、不重复提交）；
+    否则上报失败让 serv 退回 pending 重排。"""
     if not serv:
         return
     try:
-        _http(serv, "/api/worker/queue-recover", {"worker": worker_name}, timeout=10)
+        data = _http(serv, "/api/worker/queue-running?worker=" + urllib.parse.quote(worker_name), timeout=10)
     except Exception:
-        pass
+        try:
+            _http(serv, "/api/worker/queue-recover", {"worker": worker_name}, timeout=10)
+        except Exception:
+            pass
+        return
+    insts = comfy_restart._instances() or {}
+    for t in data.get("tasks") or []:
+        tid = int(t.get("id") or 0)
+        inst = str(t.get("instance") or "")
+        pid = str(t.get("comfy_prompt_id") or "")
+        port = int((insts.get(inst) or {}).get("port") or 0)
+        if tid and pid and port and _prompt_active(port, pid):
+            info = {"task_id": tid, "comfy_prompt_id": pid, "port": port, "worker": worker_name, "instance": inst}
+            with _LOCK:
+                _ACTIVE[inst] = info
+                _PROMPT_MAP[pid] = info
+            print(f"[task_queue] 重新挂接运行中任务 #{tid}（{inst} {pid[:8]}）", flush=True)
+        elif tid:
+            try:
+                _http(serv, f"/api/queue-tasks/{tid}/result",
+                      {"ok": False, "error": "worker 重启且 ComfyUI 中已无此任务，退回重排", "comfy_prompt_id": pid})
+            except Exception:
+                pass
 
 
 def on_comfy_done(record, serv):
@@ -276,7 +332,18 @@ def on_comfy_done(record, serv):
     with _LOCK:
         info = _PROMPT_MAP.pop(pid, None)
     if not info:
-        return
+        # worker 重启/接管后本地映射丢了：按 prompt_id 问 serv 这个是不是队列任务（running/locked）
+        try:
+            known_data = _http(serv, "/api/worker/queue-known?ids=" + urllib.parse.quote(pid), timeout=8)
+            know = (known_data.get("known") or {}).get(pid)
+        except Exception:
+            know = None
+        if know and know.get("status") in ("running", "locked", "produced"):
+            port = _find_port_for_prompt(pid)
+            if port:
+                info = {"task_id": int(know["task_id"]), "comfy_prompt_id": pid, "port": port, "worker": "", "instance": ""}
+        if not info:
+            return
     task_id = info["task_id"]
     port = info["port"]
     inst = info["instance"]
