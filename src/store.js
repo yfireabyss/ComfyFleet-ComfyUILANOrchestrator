@@ -157,6 +157,27 @@ export async function ensureSchema() {
     KEY idx_status (status),
     KEY idx_when (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // ComfyUI 服务端口事件（down / auto-start / repair / recovered）
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_service_events (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    instance VARCHAR(32) NULL,
+    host VARCHAR(128) NULL,
+    ip VARCHAR(64) NULL,
+    port INT NULL,
+    args TEXT NULL,
+    error VARCHAR(600) NULL,
+    attempts INT NULL,
+    event VARCHAR(16) NULL,
+    status VARCHAR(16) NULL,
+    job_id BIGINT NULL,
+    attempt INT NULL,
+    ok TINYINT(1) NULL,
+    created_at BIGINT NULL,
+    updated_at BIGINT NULL,
+    KEY idx_wi (worker, instance),
+    KEY idx_when (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // MCP 修复服务连接登记（本机 dev 上的 MCP 服务启动/心跳时上报）
   await pool.query(`CREATE TABLE IF NOT EXISTS mcp_connections (
     name VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -736,4 +757,51 @@ export async function updateJobStatus(id, status, extra = {}) {
   if (extra.session !== undefined) fields.dsh_session = String(extra.session || '').slice(0, 120);
   const sets = Object.keys(fields).map((k) => `${k}=?`).join(', ');
   await pool.query(`UPDATE jobs SET ${sets} WHERE id=?`, [...Object.values(fields), Number(id)]);
+}
+
+// ───────────────────────────── ComfyUI 服务端口事件 ─────────────────────────────
+
+export async function recordComfyServiceEvent(p) {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `INSERT INTO comfy_service_events (worker, instance, host, ip, port, args, error, attempts,
+       event, status, attempt, ok, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [String(p.worker || ''), String(p.instance || ''), String(p.host || ''), String(p.ip || ''),
+     p.port ?? null, String(p.args || ''), String(p.error || '').slice(0, 580),
+     p.attempts ?? null, String(p.event || ''), String(p.status || p.event || ''),
+     p.attempt ?? null, p.ok === undefined ? null : (p.ok ? 1 : 0), now, now]);
+  return Number(res.insertId);
+}
+
+export async function updateComfyServiceEvent(id, fields = {}) {
+  const now = Date.now();
+  const f = { updated_at: now };
+  if (fields.status !== undefined) f.status = String(fields.status);
+  if (fields.job_id !== undefined) f.job_id = Number(fields.job_id) || null;
+  if (fields.error !== undefined) f.error = String(fields.error || '').slice(0, 580);
+  const sets = Object.keys(f).map((k) => `${k}=?`).join(', ');
+  await pool.query(`UPDATE comfy_service_events SET ${sets} WHERE id=?`, [...Object.values(f), Number(id)]);
+}
+
+/** 端口恢复：把该 worker+instance 尚未结束的事件标成 recovered。 */
+export async function markComfyServiceRecovered(worker, instance) {
+  const now = Date.now();
+  await pool.query(
+    `UPDATE comfy_service_events SET status='recovered', updated_at=?
+     WHERE worker=? AND instance=? AND status IN ('down','repairing','auto-start','auto-start-ok')`,
+    [now, String(worker || ''), String(instance || '')]);
+}
+
+export async function listComfyServiceEvents(limit = 20) {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const [rows] = await pool.query('SELECT * FROM comfy_service_events ORDER BY id DESC LIMIT ?', [lim]);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker || '', instance: r.instance || '', host: r.host || '',
+    ip: r.ip || '', port: r.port ?? null, args: r.args || '', error: r.error || '',
+    attempts: r.attempts ?? null, event: r.event || '', status: r.status || '',
+    job_id: r.job_id ? Number(r.job_id) : 0, attempt: r.attempt ?? null,
+    ok: r.ok === null || r.ok === undefined ? null : !!r.ok,
+    created_at: Number(r.created_at) || 0, updated_at: Number(r.updated_at) || 0,
+  }));
 }

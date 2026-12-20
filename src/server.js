@@ -771,6 +771,61 @@ async function handleApi(req, res, url) {
     } catch (err) { return sendJson(res, 500, { error: `假死预警读取失败：${String(err)}` }); }
   }
 
+  // ── worker 上报 ComfyUI 服务端口事件：down / auto-start / repair / recovered ──
+  if (route === '/api/worker/comfy-event' && req.method === 'POST') {
+    const b = await readBody(req);
+    const ev = String(b?.event || '');
+    const worker = String(b?.worker || '');
+    const instance = String(b?.instance || '');
+    if (!worker || !instance || !ev) return sendJson(res, 400, { error: '缺少 worker/instance/event' });
+    try {
+      const base = {
+        worker, instance, host: b?.host || '', ip: b?.ip || '', port: b?.port ?? null,
+        args: b?.args || '', error: b?.error || '', attempts: b?.attempts ?? null,
+        event: ev, attempt: b?.attempt ?? null, ok: b?.ok,
+      };
+      if (ev === 'recovered') {
+        await taskStore.markComfyServiceRecovered(worker, instance);
+        const evId = await taskStore.recordComfyServiceEvent({ ...base, status: 'recovered' });
+        return sendJson(res, 200, { ok: true, event_id: evId });
+      }
+      if (ev === 'repair') {
+        const evId = await taskStore.recordComfyServiceEvent({ ...base, status: 'repairing' });
+        const desc = [
+          'ComfyUI 服务异常，请用 goal 模式排查并修复：',
+          `- 主机：${worker}（主机名 ${base.host}）`,
+          `- 主机 IP（192.168.188 网段）：${base.ip}`,
+          `- 服务：GPU 实例 ${instance}（端口 ${base.port ?? '?'}）`,
+          `- 上次启动参数：${base.args || '（无记录）'}`,
+          `- 自动拉起：已尝试 ${base.attempts ?? 3} 次均失败`,
+          `- 错误：${base.error || '未知'}`,
+        ].join('\n');
+        const job = await taskStore.createJob({
+          kind: 'comfy-repair',
+          title: `ComfyUI 服务修复：${instance} @ ${worker}（${base.ip}）`,
+          description: desc,
+          payload: { event_id: evId, worker, instance, host: base.host, ip: base.ip,
+            port: base.port, args: base.args, error: base.error, attempts: base.attempts },
+          source: 'comfy-repair', worker, instance,
+        });
+        const full = await taskStore.getJob(job.id);
+        const dispatched = await fixer.triggerJob(full);
+        await taskStore.updateComfyServiceEvent(evId, { job_id: job.id });
+        return sendJson(res, 200, { ok: true, event_id: evId, job_id: job.id, dispatched });
+      }
+      const status = ev === 'down' ? 'down'
+        : (ev === 'auto-start' ? (b?.ok ? 'auto-start-ok' : 'auto-start') : ev);
+      const evId = await taskStore.recordComfyServiceEvent({ ...base, status });
+      return sendJson(res, 200, { ok: true, event_id: evId });
+    } catch (err) { return sendJson(res, 500, { error: `服务事件处理失败：${String(err)}` }); }
+  }
+  if (route === '/api/comfy-service-events' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, { events: await taskStore.listComfyServiceEvents(u.searchParams.get('limit') || 20) });
+    } catch (err) { return sendJson(res, 500, { error: `服务事件读取失败：${String(err)}` }); }
+  }
+
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
   if (route === '/api/jobs' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
@@ -829,6 +884,10 @@ async function handleApi(req, res, url) {
       if (job.payload?.incident_id) {
         await taskStore.setIncidentStatus(job.payload.incident_id, ok ? 'fixed' : 'failed', {
           summary, session: b?.session }).catch(() => {});
+      }
+      if (job.payload?.event_id) {
+        await taskStore.updateComfyServiceEvent(job.payload.event_id, {
+          status: ok ? 'fixed' : 'failed', error: ok ? undefined : summary }).catch(() => {});
       }
       return sendJson(res, 200, { ok: true });
     } catch (err) { return sendJson(res, 500, { error: `job 结果写入失败：${String(err)}` }); }

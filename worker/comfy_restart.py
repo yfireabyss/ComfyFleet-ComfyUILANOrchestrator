@@ -148,22 +148,87 @@ def _post(serv, path, payload):
         pass
 
 
-def execute(serv, worker_name, cmd):
-    """执行一条重启指令（在后台线程里跑）。"""
-    cid = cmd.get("id")
-    inst = str(cmd.get("instance") or "")
-    args_str = str(cmd.get("args") or "")
+_RESTARTING = set()      # 正在被重启/自动拉起的实例（守护检查要跳过）
+_RESTART_LOCK = threading.Lock()
 
-    def report(status, msg=""):
-        _post(serv, "/api/worker/commands/status",
-              {"id": cid, "status": status, "message": str(msg)[:400]})
 
+def _state_file():
+    return os.path.join(_worker_root(), "comfy_last_args.json")
+
+
+def _load_state():
     try:
-        report("running", f"开始重启 {inst}")
+        with open(_state_file(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_last_args(inst, args_str):
+    st = _load_state()
+    st[inst] = {"args": str(args_str or ""), "at": int(time.time() * 1000)}
+    try:
+        tmp = _state_file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, ensure_ascii=False)
+        os.replace(tmp, _state_file())
+    except Exception:
+        pass
+
+
+def last_args(inst):
+    return str((_load_state().get(inst) or {}).get("args") or "")
+
+
+def args_for(inst, serv):
+    """上次启动参数：本地记录（comfy_last_args.json）→ serv 生效的启动参数版本 → 空。"""
+    a = last_args(inst)
+    if a:
+        return a
+    try:
+        url = (serv.rstrip("/") + "/api/comfy-launch-configs?instance=" + urllib.parse.quote(inst))
+        with urllib.request.urlopen(url, timeout=5) as r:
+            data = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        for c in data.get("configs") or []:
+            if c.get("active") and c.get("instance") == inst:
+                return str(c.get("args") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _port_open(port, timeout=1.0):
+    import socket as _sock
+    sk = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    sk.settimeout(timeout)
+    try:
+        sk.connect(("127.0.0.1", int(port)))
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            sk.close()
+        except Exception:
+            pass
+
+
+def is_restarting(inst):
+    with _RESTART_LOCK:
+        return inst in _RESTARTING
+
+
+def restart_service(inst, args_str, wait_timeout=180):
+    """停旧进程 + 用启动参数启动新进程 + 等端口就绪。返回 (ok, message)。"""
+    with _RESTART_LOCK:
+        if inst in _RESTARTING:
+            return False, f"{inst} 正在启动中"
+        _RESTARTING.add(inst)
+    try:
         cfg = _instances().get(inst, {})
         workdir = cfg.get("dir") or ""
         raw_args = _split_args(args_str)
-        # 显卡绑定等环境变量可直接写进启动参数：`CUDA_VISIBLE_DEVICES=1 --port 8189 ...`
         env_tokens = {}
         args = []
         for tok in raw_args:
@@ -174,36 +239,31 @@ def execute(serv, worker_name, cmd):
                     continue
             args.append(tok)
         port = _port_from(args, int(cfg.get("port") or 8188))
-        # 1) 停旧进程
         old = _pids_on_port(port)
         for pid in old:
             _kill(pid)
         t0 = time.time()
         while _pids_on_port(port) and time.time() - t0 < 20:
             time.sleep(0.5)
-        report("running", f"旧进程已停止（端口 {port}），启动新进程…")
-        # 2) 启动新进程
         main_py = os.path.join(workdir, "main.py")
         if not workdir or not os.path.isfile(main_py):
             raise RuntimeError(f"实例 {inst} 找不到 ComfyUI 目录/main.py（{workdir}）")
         env = os.environ.copy()
         if cfg.get("cuda") is not None:
             env["CUDA_VISIBLE_DEVICES"] = str(cfg["cuda"])
-        env.update(env_tokens)   # 启动参数里的 KEY=VALUE 优先级更高（显卡绑定以参数为准）
+        env.update(env_tokens)
         env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
         logdir = os.path.join(_worker_root(), "logs")
         os.makedirs(logdir, exist_ok=True)
         logf = open(os.path.join(logdir, f"comfy_{inst}.log"), "ab")
         if "--port" not in args and not any(a.startswith("--port=") for a in args):
             args = args + ["--port", str(port)]
-        flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+        flags = 0x08000000 if os.name == "nt" else 0
         exe = sys.executable
         if _is_wsl():
-            # WSL 里 worker 跑 Linux python；ComfyUI 仍是 Windows 进程 → 用 Windows python 起
             win_py = os.environ.get("CF_WIN_PYTHON") or cfg.get("python") or "/mnt/e/06-Python/venv/Scripts/python.exe"
             if os.path.isfile(win_py):
                 exe = win_py
-            # WSL interop 默认不把环境变量传给 Windows 进程 → WSLENV 声明要传的变量
             wl = env.get("WSLENV", "")
             parts_wl = wl.split(":") if wl else []
             for k in ("CUDA_VISIBLE_DEVICES", "TRITON_DEFAULT_FP_FUSION"):
@@ -212,13 +272,30 @@ def execute(serv, worker_name, cmd):
             env["WSLENV"] = ":".join(parts_wl)
         subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
                          stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
-        # 3) 等就绪
-        if not _wait_up(port, timeout=180):
-            report("failed", f"ComfyUI 启动超时（端口 {port}，180 秒内未就绪）")
-            return
-        report("done", f"ComfyUI 已就绪（端口 {port}，用时 {int(time.time() - t0)}s）")
+        save_last_args(inst, args_str)
+        if not _wait_up(port, timeout=wait_timeout):
+            return False, f"ComfyUI 启动超时（端口 {port}，{wait_timeout} 秒内未就绪）"
+        return True, f"ComfyUI 已就绪（端口 {port}，用时 {int(time.time() - t0)}s）"
     except Exception as exc:
-        report("failed", str(exc))
+        return False, str(exc)
+    finally:
+        with _RESTART_LOCK:
+            _RESTARTING.discard(inst)
+
+
+def execute(serv, worker_name, cmd):
+    """执行一条重启指令（在后台线程里跑）。"""
+    cid = cmd.get("id")
+    inst = str(cmd.get("instance") or "")
+    args_str = str(cmd.get("args") or "")
+
+    def report(status, msg=""):
+        _post(serv, "/api/worker/commands/status",
+              {"id": cid, "status": status, "message": str(msg)[:400]})
+
+    report("running", f"开始重启 {inst}")
+    ok, msg = restart_service(inst, args_str)
+    report("done" if ok else "failed", msg)
 
 
 def poll_commands(serv, worker_name):

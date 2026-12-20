@@ -34,6 +34,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 import collectors  # noqa: E402
 import comfy_restart  # noqa: E402
+import comfy_watch  # noqa: E402
 import host_history  # noqa: E402
 import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
@@ -416,6 +417,11 @@ def _refresh_loop():
         report_comfy_queues()
         # 领取并执行 serv 下发的 ComfyUI 重启指令（web 提交的申请）
         comfy_restart.poll_commands(STATE.get("serv_url") or "", STATE.get("name") or "")
+        # 端口守护：ComfyUI 端口没在监听 → 上报 serv → 自动拉起（最多 3 次）→ 失败发修复请求
+        try:
+            comfy_watch.check(STATE.get("serv_url") or "", STATE.get("name") or "")
+        except Exception:
+            pass
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))
