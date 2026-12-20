@@ -1247,6 +1247,12 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     const desc = String(b?.description || '').trim();
     if (!desc) return sendJson(res, 400, { error: '缺少 description（任务内容）' });
+    // 拒绝旧直提方式（绕过队列的 cf run / 直接 POST /prompt）——生成任务必须走队列
+    const legacyDirect = /bin\/cf\.js\s+run|\bcf\.js\s+run|\bcf\s+run\s+\S*jobs\/|POST\s+[^\n]*\/prompt\b/i
+      .test(`${b?.title || ''}\n${desc}`);
+    if (legacyDirect && (b?.kind || 'task') === 'task') {
+      return sendJson(res, 400, { error: '已废弃的直提方式（cf run / 直接 POST /prompt）：生成任务请改用 submit_task 或 POST /api/queue-tasks（prompt / target_instance / title）' });
+    }
     try {
       const job = await taskStore.createJob({
         kind: b?.kind || 'task', title: b?.title || '', description: desc,
