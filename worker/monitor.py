@@ -263,6 +263,39 @@ STATE = {
     # serv 地址：任务管理在 serv —— 任务完成后把完整档案上报给它入库（MySQL）
     "serv_url": "",
 }
+_LAST_QUEUE_SIG = {"sig": ""}
+
+
+def report_comfy_queues():
+    """把各显卡 ComfyUI 的任务队列快照上报 serv（serv 按 prompt_id 去重，已存在丢弃）。
+
+    新版 worker 把队列管理交给 serv：这里只报「运行/排队中」的 prompt_id + 实例 + 状态。
+    只在快照变化时上报（避免每 2 秒重复发同一份）。
+    """
+    url = (STATE.get("serv_url") or "").rstrip("/")
+    if not url:
+        return
+    items = []
+    for t in TRACKERS:
+        for state, bucket in (("running", t.queue_running), ("pending", t.queue_pending)):
+            for q in (bucket or []):
+                if isinstance(q, dict) and q.get("prompt_id"):
+                    items.append({"prompt_id": str(q["prompt_id"]),
+                                  "instance": t.name, "state": state})
+    sig = json.dumps(items, sort_keys=True)
+    if sig == _LAST_QUEUE_SIG["sig"]:
+        return
+    try:
+        body = json.dumps({"worker": STATE.get("name", ""), "items": items},
+                          ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url + "/api/worker/queue-snapshot", data=body,
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
+        _LAST_QUEUE_SIG["sig"] = sig
+    except Exception as exc:
+        print(f"[worker] 上报显卡队列失败: {exc}", flush=True)
 TRACKERS = []
 SPEECH_URL = ""
 HOST_CACHE = {"at": 0.0, "value": None}
@@ -378,6 +411,8 @@ def _refresh_loop():
                 import traceback
                 print(f"[worker] tracker {tracker.name} 刷新失败: {exc}\n"
                       f"{traceback.format_exc()[:500]}", flush=True)
+        # 把显卡 ComfyUI 的任务队列上报 serv（去重，已存在丢弃）
+        report_comfy_queues()
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))

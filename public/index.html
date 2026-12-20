@@ -89,6 +89,14 @@
     <!-- 各主机详情 -->
     <div id="host-list" class="space-y-3"></div>
 
+    <!-- Worker 连接（主机标识/主机名/版本/更新失败） -->
+    <div class="card" id="worker-card">
+      <div class="card-head">
+        <h2 class="card-title">Worker 连接 <span id="worker-count" class="font-normal text-ios-gray"></span></h2>
+      </div>
+      <div id="worker-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
     <!-- 操作 -->
     <div class="flex flex-wrap items-center gap-2">
       <button class="btn-secondary" data-action="refresh-monitor">立即刷新</button>
@@ -200,6 +208,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-0805"></script>
+<script type="module" src="app.js?v=20261220-0825"></script>
 </body>
 </html>

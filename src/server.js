@@ -484,6 +484,16 @@ async function handleApi(req, res, url) {
       return sendJson(res, 404, { error: '没有发布清单' });
     }
   }
+  // worker 上报各显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在则丢弃）
+  if (route === '/api/worker/queue-snapshot' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const r = await taskStore.queueSnapshot(String(body?.worker || ''), body?.items || []);
+      return sendJson(res, 200, { ok: true, ...r });
+    } catch (err) {
+      return sendJson(res, 500, { error: `队列快照入库失败：${String(err)}` });
+    }
+  }
   if (route === '/api/worker/latest' && req.method === 'GET') {
     const manifest = workerReleaseManifest();
     const cur = new URL(req.url, 'http://x').searchParams.get('version') || '';
@@ -861,9 +871,11 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // GET /api/workers —— worker 清单
+  // GET /api/workers —— worker 清单 + 连接登记（主机标识/主机名/IP/版本/更新状态）
   if (route === '/api/workers' && req.method === 'GET') {
-    return sendJson(res, 200, { workers: monitor.machines });
+    let connections = [];
+    try { connections = await taskStore.queryWorkers(); } catch { /* 库不可用就不带连接信息 */ }
+    return sendJson(res, 200, { workers: monitor.machines, connections });
   }
 
   // GET /api/outputs —— 历史产物列表（分页）

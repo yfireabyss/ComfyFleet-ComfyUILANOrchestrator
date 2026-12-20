@@ -151,6 +151,8 @@ def on_started(serv, name):
     if prev_good == VERSION:
         return
     st["good"] = VERSION
+    if st.get("failed"):
+        st.pop("failed", None)
     _write_state(st)
     if prev_good:
         _report(serv, {"name": name, "from": prev_good, "to": VERSION, "ok": True, "error": ""})
@@ -188,6 +190,10 @@ def maybe_update(serv, name, info=None):
     new_ver = str(manifest.get("version") or "")
     if not new_ver or _ver_tuple(new_ver) <= _ver_tuple(VERSION):
         return False  # 不比当前新（含防回滚）
+    # 回退过的坏版本不再重试（否则 launcher 回退到旧版后旧版 updater 又立刻升回坏版本 → 死循环）
+    if new_ver == str(_read_state().get("failed") or ""):
+        _log(f"{new_ver} 之前更新失败已回退过，跳过（等更新的版本）")
+        return False
     expires = manifest.get("expires")
     if expires and _ver_tuple(str(expires)) and int(float(expires)) and float(expires) < time.time():
         _log(f"发布清单已过期（{expires}），拒绝更新")

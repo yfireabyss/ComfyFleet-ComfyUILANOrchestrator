@@ -12,6 +12,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -89,9 +90,24 @@ def _revert_to(prev, serv):
 _name_from_args = lambda: ""   # 占位，下面 main 里覆盖
 
 
+def _acquire_single_instance():
+    """只允许一个 launcher 在跑（多个 launcher 会抢 9760 端口、互相误触发回退 —— 实测踩过）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 9761))
+        sock.listen(1)
+        return sock
+    except OSError:
+        return None
+
+
 def main():
     global _name_from_args
     args = sys.argv[1:]
+    lock = _acquire_single_instance()
+    if lock is None:
+        print("[launcher] 已有另一个 launcher 在运行（127.0.0.1:9761 占用），退出", file=sys.stderr, flush=True)
+        return 0
 
     def name_of():
         for i, a in enumerate(args):

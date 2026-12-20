@@ -76,6 +76,16 @@ export async function ensureSchema() {
     update_status VARCHAR(16) NULL,
     update_error VARCHAR(400) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // worker 上报的显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在直接丢弃）
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_queue_seen (
+    prompt_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    instance VARCHAR(32) NULL,
+    state VARCHAR(16) NULL,
+    first_seen BIGINT NULL,
+    last_seen BIGINT NULL,
+    KEY idx_instance (instance)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 }
 
 function extractOutputs(rec) {
@@ -243,4 +253,28 @@ export async function queryWorkers() {
     started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
     update_status: r.update_status || '', update_error: r.update_error || '',
   }));
+}
+
+/** worker 上报显卡 ComfyUI 队列快照：按 prompt_id 去重，已存在的丢弃。 */
+export async function queueSnapshot(worker, items) {
+  let added = 0;
+  let duplicates = 0;
+  const now = Date.now();
+  for (const it of items || []) {
+    const pid = String(it?.prompt_id || '').trim();
+    if (!pid) continue;
+    const [res] = await pool.query(
+      `INSERT IGNORE INTO comfy_queue_seen (prompt_id, worker, instance, state, first_seen, last_seen)
+       VALUES (?,?,?,?,?,?)`,
+      [pid, String(worker || ''), String(it.instance || ''), String(it.state || ''), now, now],
+    );
+    if (res.affectedRows > 0) added += 1;
+    else duplicates += 1;
+  }
+  return { added, duplicates };
+}
+
+export async function queryQueueSeen(limit = 100) {
+  const [rows] = await pool.query('SELECT * FROM comfy_queue_seen ORDER BY first_seen DESC LIMIT ?', [limit]);
+  return rows;
 }

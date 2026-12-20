@@ -37,6 +37,8 @@ const state = {
   // 最近失败的任务（任务页「最近失败」卡片）
   failures: [],
   failuresTotal: 0,
+  // worker 登记信息（/api/workers 的 connections）
+  workerConns: [],
   // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
   rerunSent: new Set(),
 };
@@ -1347,9 +1349,35 @@ function renderFooter() {
   }
 }
 
+function renderWorkers() {
+  const box = $('#worker-list');
+  const cnt = $('#worker-count');
+  if (!box) return;
+  const conns = state.workerConns || [];
+  const onlineByName = new Map((state.monitor.machines || []).map((m) => [m.name, m.online !== false]));
+  const online = conns.filter((c) => onlineByName.get(c.name)).length;
+  if (cnt) cnt.textContent = conns.length ? `已连接 ${conns.length} 台 · 在线 ${online} 台` : '';
+  if (!conns.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有 worker 登记。</p>';
+    return;
+  }
+  box.innerHTML = conns.map((c) => {
+    const isOnline = onlineByName.get(c.name);
+    const failed = c.update_status === 'failed';
+    return `<div class="queue-row">
+      <span class="font-medium">${esc(c.name)}</span>
+      <span class="${isOnline ? 'text-ios-green' : 'text-ios-red'} text-[11px]">${isOnline ? '在线' : '离线'}</span>
+      <span class="text-ios-gray">${esc(c.hostname || '')}${c.ip ? ' · ' + esc(c.ip) : ''}</span>
+      <span class="font-mono text-ios-gray">v${esc(c.version || '?')}</span>
+      ${failed ? `<span class="failed-error">更新失败${c.update_error ? '：' + esc(c.update_error) : ''}</span>` : ''}
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
+  renderWorkers();
   renderTasks();
   renderFooter();
   const updated = $('#monitor-updated');
@@ -1392,6 +1420,7 @@ async function poll() {
       const idx = state.monitor.machines.findIndex((x) => x.name === m.name);
       if (idx >= 0) state.monitor.machines[idx] = { ...m, ...full };
     }));
+    api('api/workers').then((w) => { state.workerConns = w.connections || []; renderWorkers(); }).catch(() => {});
     renderAll();
     if (state.tab === 'charts') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
