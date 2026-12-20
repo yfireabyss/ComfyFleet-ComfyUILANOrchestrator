@@ -694,7 +694,7 @@ function etaEndText(eta) {
 /** 可信度小标签：只用一个色点 + 文字，不再铺开一堆明细。 */
 function confidenceTag(confidence) {
   if (!confidence || confidence === 'none') {
-    return '<span class="text-[11px] font-normal text-ios-gray">待估</span>';
+    return '<span class="text-[9px] font-normal text-ios-gray">待估</span>';
   }
   const map = {
     high: { text: '较准', cls: 'text-emerald-600 dark:text-emerald-400' },
@@ -702,7 +702,7 @@ function confidenceTag(confidence) {
     low: { text: '粗估', cls: 'text-ios-gray' },
   };
   const item = map[confidence] || map.low;
-  return `<span class="text-[11px] font-normal ${item.cls}">${item.text}</span>`;
+  return `<span class="text-[9px] font-normal ${item.cls}">${item.text}</span>`;
 }
 
 /** ETA 的分段明细（接口里保留，看板默认不铺开）。 */
@@ -759,8 +759,8 @@ function comfyProgressBlock(machine, comfy) {
     <div class="task-bar"><div style="width:${pct}%"></div></div>
     <div class="text-[11px] text-ios-gray">${progressText}</div>
     <div class="task-eta">
-      <span class="task-eta-label">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>
-      <span class="font-mono font-semibold">预计完成 ${esc(etaText)} ${confidenceTag(eta.confidence)}</span>
+      <span class="task-eta-label whitespace-nowrap">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>
+      <span class="whitespace-nowrap font-mono font-semibold">预计完成 ${esc(etaText)} ${confidenceTag(eta.confidence)}</span>
     </div>
   </div>`;
 }
