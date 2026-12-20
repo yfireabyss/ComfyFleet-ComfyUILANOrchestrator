@@ -1636,17 +1636,16 @@ function renderQueueTasks() {
   for (const t of qtasks) rows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) rows.push({ kind: 'job', id: j.id, status: j.status, j });
   rows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (b.id - a.id));
-  if (sum) {
-    if (!rows.length) { sum.innerHTML = ''; }
-    else {
-      const counts = {};
-      for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
-      sum.innerHTML = Object.keys(counts)
-        .sort((a, b) => (QUEUE_PRIO[a] ?? 9) - (QUEUE_PRIO[b] ?? 9) || b.localeCompare(a))
-        .map((st) => { const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
-          return `<span class="inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white" style="background:${c.bg}">${esc(c.label)} ${counts[st]}</span>`; })
-        .join(' ');
-    }
+  if (sum) sum.textContent = rows.length ? `共 ${rows.length} 条` : '';
+  const stats = $('#queue-stats');
+  if (stats) {
+    const counts = {};
+    for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+    stats.innerHTML = Object.keys(counts)
+      .sort((a, b) => (QUEUE_PRIO[a] ?? 9) - (QUEUE_PRIO[b] ?? 9) || b.localeCompare(a))
+      .map((st) => { const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
+        return `<span class="font-semibold" style="color:${c.bg}">${esc(c.label)} ${counts[st]}</span>`; })
+      .join('');
   }
   if (!rows.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
   box.innerHTML = rows.map((row) => {
@@ -1670,10 +1669,9 @@ function renderQueueTasks() {
     const arts = isQ ? (it.artifacts || []).map((a) =>
       `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
     return `<div class="flex items-stretch gap-2 overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
-      <span class="w-1 shrink-0" style="background:${c.bg}"></span>
-      <div class="min-w-0 flex-1 py-1.5">
+      <div class="min-w-0 flex-1 py-1.5 pl-2">
         <div class="flex items-center gap-1.5 text-[12px] leading-5">
-          <span class="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold text-white" style="background:${c.bg}">${esc(c.label)}</span>
+          <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
           <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
           <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)}</span>

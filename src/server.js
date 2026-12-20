@@ -96,7 +96,15 @@ monitor.start();
 
 /** 假死预警：每轮 monitor 快照 → 检测高占用/高显存/低功耗持续 → 记 MySQL */
 const hangWatcher = new HangWatcher();
-monitor.onSnapshot = (name, data) => { hangWatcher.onSnapshot(name, data).catch(() => {}); };
+// 进度/快照缓存：worker 上传成功时把整帧快照落 MySQL（节流 5 秒）；断链后网页仍能按最后缓存显示显卡进度
+const _snapSavedAt = new Map();
+monitor.onSnapshot = (name, data) => {
+  hangWatcher.onSnapshot(name, data).catch(() => {});
+  const now = Date.now();
+  if ((_snapSavedAt.get(name) || 0) + 5000 > now) return;
+  _snapSavedAt.set(name, now);
+  taskStore.saveWorkerSnapshot(name, data).catch(() => {});
+};
 
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
@@ -1850,7 +1858,18 @@ function serveStatic(req, res, url) {
 
 export function createServer() {
   // 任务记录统一存 t430 的 MySQL —— 任务管理在 serv，不在 worker
-  taskStore.ensureSchema().catch((err) => console.error('任务库初始化失败:', err.message));
+  taskStore.ensureSchema()
+    .then(() => taskStore.loadWorkerSnapshots())
+    .then((rows) => {
+      // 把落库的最后快照灌进内存缓存 → 断链/重启后仍能显示（标离线+缓存时间）
+      for (const r of rows || []) {
+        if (!r.snapshot || !Object.keys(r.snapshot).length) continue;
+        if (monitor.latest.get(r.worker)) continue;
+        const data = { ...r.snapshot, offline: true, offlineSince: r.at || Date.now(), cached: true, at: r.snapshot.at || r.at };
+        monitor.latest.set(r.worker, data);
+      }
+    })
+    .catch((err) => console.error('任务库初始化失败:', err.message));
   // 队列 reaper：running 但长期没进展的任务回收重排（每 60 秒）
   const reaper = setInterval(() => {
     taskStore.reapStaleQueueTasks().catch(() => {});

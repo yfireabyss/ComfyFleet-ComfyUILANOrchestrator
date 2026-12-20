@@ -195,6 +195,11 @@ export async function ensureSchema() {
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS worker_snapshots (
+    worker VARCHAR(64) NOT NULL PRIMARY KEY,
+    snapshot LONGTEXT NULL,
+    at BIGINT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   await pool.query(`CREATE TABLE IF NOT EXISTS job_sessions (
     name VARCHAR(64) NOT NULL PRIMARY KEY,
     session_id VARCHAR(128) NOT NULL,
@@ -1334,4 +1339,21 @@ export async function queueTasksByPromptIds(ids) {
     list);
   for (const r of rows) out[String(r.comfy_prompt_id)] = { task_id: Number(r.id), status: r.status };
   return out;
+}
+
+/** 服务端进度/快照缓存：worker 上传的最后一帧快照落库（断链/重启后仍可按缓存显示显卡进度）。 */
+export async function saveWorkerSnapshot(worker, snapshot) {
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO worker_snapshots (worker, snapshot, at) VALUES (?,?,?)
+     ON DUPLICATE KEY UPDATE snapshot=VALUES(snapshot), at=VALUES(at)`,
+    [String(worker).slice(0, 60), JSON.stringify(snapshot || {}), now]);
+}
+export async function loadWorkerSnapshots() {
+  const [rows] = await pool.query('SELECT worker, snapshot, at FROM worker_snapshots');
+  return rows.map((r) => {
+    let snap = {};
+    try { snap = JSON.parse(r.snapshot || '{}'); } catch { snap = {}; }
+    return { worker: r.worker, snapshot: snap, at: Number(r.at) || 0 };
+  });
 }
