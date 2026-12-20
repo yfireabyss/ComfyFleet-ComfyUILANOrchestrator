@@ -38,6 +38,7 @@ const state = {
   failures: [],
   failuresTotal: 0,
   // worker 登记信息（/api/workers 的 connections）
+  hostSelected: '',
   workerConns: [],
   workerEvents: [],
   manifest: null,
@@ -57,6 +58,7 @@ function saveUi() {
   try {
     localStorage.setItem(UI_KEY, JSON.stringify({
       tab: state.tab,
+      hostSelected: state.hostSelected,
       chartMachine: state.chartMachine,
       chartRange: state.chartRange,
       auto: state.auto,
@@ -608,7 +610,24 @@ function renderHosts() {
     </div></div>`;
     return;
   }
-  box.innerHTML = machines.map(hostCard).join('');
+  // 主机下拉：选择要显示的主机（多 worker 时切换）；选项只在列表变化时重建
+  const sel = $('#host-select');
+  const sig = machines.map((m) => `${m.name}:${m.workerLabel || ''}`).join('|');
+  if (sel) {
+    if (state._hostSig !== sig) {
+      sel.innerHTML = machines.map((m) =>
+        `<option value="${esc(m.name)}">${esc(m.workerLabel || m.name)}</option>`).join('');
+      state._hostSig = sig;
+    }
+    if (!state.hostSelected || !machines.some((m) => m.name === state.hostSelected)) {
+      state.hostSelected = machines[0].name;
+    }
+    sel.value = state.hostSelected;
+  }
+  const cnt = $('#host-count');
+  if (cnt) cnt.textContent = `共 ${machines.length} 台主机`;
+  const chosen = machines.find((m) => m.name === state.hostSelected) || machines[0];
+  box.innerHTML = hostCard(chosen);
 }
 
 // ─────────────────────────────────────────────── 任务页
@@ -1442,6 +1461,7 @@ async function boot() {
   const ui = loadUi();
   const VALID_TABS = ['monitor', 'tasks', 'outputs', 'management'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
+  if (ui.hostSelected) state.hostSelected = ui.hostSelected;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
   if (typeof ui.auto === 'boolean') state.auto = ui.auto;
@@ -1524,6 +1544,11 @@ async function boot() {
     renderArchive();
   });
 
+  $('#host-select')?.addEventListener('change', (e) => {
+    state.hostSelected = e.target.value;
+    saveUi();
+    renderHosts();
+  });
   $('#chart-machine')?.addEventListener('change', (e) => {
     state.chartMachine = e.target.value;
     saveUi();

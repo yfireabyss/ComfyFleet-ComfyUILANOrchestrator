@@ -86,7 +86,13 @@
     <!-- 集群总览 -->
     <div id="overview" class="grid grid-cols-4 gap-1.5 sm:gap-3"></div>
 
-    <!-- 各主机详情 -->
+    <!-- 主机选择（下拉菜单，多 worker 时切换要显示的主机） -->
+    <div class="flex flex-wrap items-center gap-2">
+      <select id="host-select" class="field !py-1.5 !text-[12px] w-auto" aria-label="选择主机"></select>
+      <span id="host-count" class="text-[11px] text-ios-gray"></span>
+    </div>
+
+    <!-- 所选主机详情 -->
     <div id="host-list" class="space-y-3"></div>
 
     <div class="card">
@@ -215,6 +221,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-0955"></script>
+<script type="module" src="app.js?v=20261220-1005"></script>
 </body>
 </html>
