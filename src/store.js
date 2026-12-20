@@ -1043,7 +1043,7 @@ export async function claimQueueTask(worker, instance) {
        WHERE status='pending'
          AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
          AND (target_instance IS NULL OR target_instance='' OR target_instance=?)
-       ORDER BY id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
+       ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
