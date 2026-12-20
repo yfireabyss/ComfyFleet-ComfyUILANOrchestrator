@@ -47,7 +47,8 @@ const state = {
   queueTotal: 0,
   queuePage: 0,
   queueLimit: 20,
-  queueDate: '',
+  queueDateFrom: '',
+  queueDateTo: '',
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -1582,7 +1583,8 @@ async function loadQueueTasks() {
   try {
     const off = state.queuePage * state.queueLimit;
     const q = new URLSearchParams({ limit: String(state.queueLimit), offset: String(off) });
-    if (state.queueDate) q.set('date', state.queueDate);
+    if (state.queueDateFrom) q.set('date_from', state.queueDateFrom);
+    if (state.queueDateTo) q.set('date_to', state.queueDateTo);
     const data = await api('api/queue-tasks?' + q.toString());
     state.queueTasks = data.tasks || [];
     state.queueTotal = Number(data.total) || 0;
@@ -1856,9 +1858,20 @@ async function boot() {
       if (state.queuePage + 1 < pages) { state.queuePage += 1; loadQueueTasks(); }
       return;
     }
+    if (action === 'queue-date-today') {
+      // 今天（北京时间）快速选择：起止都设为今天
+      const d = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      state.queueDateFrom = d; state.queueDateTo = d;
+      const f = $('#queue-date-from'); if (f) f.value = d;
+      const t = $('#queue-date-to'); if (t) t.value = d;
+      state.queuePage = 0;
+      loadQueueTasks();
+      return;
+    }
     if (action === 'queue-date-clear') {
-      state.queueDate = '';
-      const d = $('#queue-date'); if (d) d.value = '';
+      state.queueDateFrom = ''; state.queueDateTo = '';
+      const f = $('#queue-date-from'); if (f) f.value = '';
+      const t = $('#queue-date-to'); if (t) t.value = '';
       state.queuePage = 0;
       loadQueueTasks();
       return;
@@ -1881,8 +1894,13 @@ async function boot() {
     renderArchive();
   });
 
-  $('#queue-date')?.addEventListener('change', (e) => {
-    state.queueDate = e.target.value || '';
+  $('#queue-date-from')?.addEventListener('change', (e) => {
+    state.queueDateFrom = e.target.value || '';
+    state.queuePage = 0;
+    loadQueueTasks();
+  });
+  $('#queue-date-to')?.addEventListener('change', (e) => {
+    state.queueDateTo = e.target.value || '';
     state.queuePage = 0;
     loadQueueTasks();
   });

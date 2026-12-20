@@ -879,17 +879,25 @@ export async function createQueueTask(p) {
   return { id: Number(res.insertId), status: 'pending' };
 }
 
-export async function listQueueTasks(limit = 20, status = '', offset = 0, date = '') {
+export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
   const lim = Math.min(100, Math.max(1, Number(limit) || 20));
   const off = Math.max(0, Number(offset) || 0);
   const conds = [];
   const args = [];
   if (status) { conds.push('status = ?'); args.push(String(status)); }
-  if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
-    // 按北京时间（UTC+8）自然日过滤 created_at
-    const start = new Date(`${date}T00:00:00+08:00`).getTime();
-    conds.push('created_at >= ? AND created_at < ?');
-    args.push(start, start + 24 * 3600 * 1000);
+  // 日期范围检索（北京时间 UTC+8 自然日；date 为旧参数，等同 from=to=date）
+  const reDate = /^\d{4}-\d{2}-\d{2}$/;
+  const from = reDate.test(String(dateFrom || '')) ? String(dateFrom) : (reDate.test(String(dateLegacy || '')) ? String(dateLegacy) : '');
+  const to = reDate.test(String(dateTo || '')) ? String(dateTo) : from;
+  if (from) {
+    const start = new Date(`${from}T00:00:00+08:00`).getTime();
+    conds.push('created_at >= ?');
+    args.push(start);
+  }
+  if (to) {
+    const end = new Date(`${to}T00:00:00+08:00`).getTime() + 24 * 3600 * 1000;
+    conds.push('created_at < ?');
+    args.push(end);
   }
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
   const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM queue_tasks ${where}`, args);

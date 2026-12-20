@@ -871,7 +871,9 @@ async function handleApi(req, res, url) {
     try {
       const r = await taskStore.listQueueTasks(
         u.searchParams.get('limit') || 20, u.searchParams.get('status') || '',
-        u.searchParams.get('offset') || 0, u.searchParams.get('date') || '');
+        u.searchParams.get('offset') || 0,
+        u.searchParams.get('date_from') || '', u.searchParams.get('date_to') || '',
+        u.searchParams.get('date') || '');
       return sendJson(res, 200, { tasks: r.tasks, total: r.total });
     } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }
   }

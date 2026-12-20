@@ -163,9 +163,12 @@
       <div id="queue-task-list" class="space-y-2 p-4 pt-0"></div>
       <!-- 底部：检索栏 + 翻页 -->
       <div class="flex flex-wrap items-center justify-between gap-2 px-4 pb-3">
-        <div class="flex items-center gap-2">
-          <input type="date" id="queue-date" class="field !py-1.5 !text-[12px] w-auto" aria-label="按日期检索" />
-          <button class="btn-tiny" data-action="queue-date-clear">清除日期</button>
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="date" id="queue-date-from" class="field !py-1.5 !text-[12px] w-auto" aria-label="开始日期" title="开始日期" />
+          <span class="text-[11px] text-ios-gray">~</span>
+          <input type="date" id="queue-date-to" class="field !py-1.5 !text-[12px] w-auto" aria-label="结束日期" title="结束日期" />
+          <button class="btn-tiny" data-action="queue-date-today">今天</button>
+          <button class="btn-tiny" data-action="queue-date-clear">清除</button>
         </div>
         <div class="flex items-center gap-2">
           <button class="btn-tiny" data-action="queue-prev">上一页</button>
@@ -281,6 +284,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1505"></script>
+<script type="module" src="app.js?v=20261220-1545"></script>
 </body>
 </html>
