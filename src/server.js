@@ -169,6 +169,8 @@ function sendJson(res, status, body) {
   res.end(text);
 }
 
+const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
+
 async function readBody(req, limit = 32 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -964,7 +966,6 @@ async function handleApi(req, res, url) {
   }
 
   // ── 生成任务队列：提交 / 查询 / 取消 / 领取 / 上报 / 产物（ComfyUI workflow 任务） ──
-  const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
   if (route === '/api/queue-tasks' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try {
