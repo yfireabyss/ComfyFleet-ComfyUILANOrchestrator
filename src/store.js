@@ -1083,8 +1083,24 @@ export async function verifyQueueTask(id, { ok, reason }) {
     if (Number(r.linked_job_id) > 0) {
       try {
         const arts = JSON.parse(r.artifacts || '[]');
+        const jid = Number(r.linked_job_id);
+        const [ex] = await pool.query('SELECT id FROM jobs WHERE id=?', [jid]);
+        if (!ex.length) {
+          // 原 job 被「清理失败信息」归档了 → 从历史库恢复该 job 行并直接标完成
+          const [arch] = await pool.query('SELECT * FROM history_archive WHERE kind=? AND ref_id=?', ['job', String(jid)]);
+          if (arch.length) {
+            let d = {}; try { d = JSON.parse(arch[0].data || '{}'); } catch { d = {}; }
+            await pool.query(
+              'REPLACE INTO jobs (id, kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, finished_at, conversation_id, artifacts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+              [jid, d.kind || 'task', d.title || '', d.description || '',
+               typeof d.payload === 'string' ? d.payload : JSON.stringify(d.payload || {}), 'done',
+               d.source || 'api', d.worker || '', d.instance || '', d.prompt_id || '',
+               Number(d.created_at) || now, now, d.conversation_id || '', JSON.stringify(arts)]);
+            await pool.query('DELETE FROM history_archive WHERE kind=? AND ref_id=?', ['job', String(jid)]);
+          }
+        }
         await pool.query("UPDATE jobs SET artifacts=?, status='done', error='', finished_at=COALESCE(finished_at, ?) WHERE id=?",
-          [JSON.stringify(arts), now, Number(r.linked_job_id)]);
+          [JSON.stringify(arts), now, jid]);
       } catch { /* ignore */ }
     }
     return { status: 'verified' };
@@ -1268,6 +1284,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       }
     }
   }
+  // 队列产物里已有的文件名（legacy 副本同名的就不重复列，避免新产物出现两次）
+  const queueFileNames = new Set(items.filter((it) => it.source === 'queue').map((it) => it.filename).filter(Boolean));
   // 2) 历史成品（tasks 表 record JSON 里的 comfy_history.outputs）
   {
     const conds = ["outputs IS NOT NULL", "outputs <> '[]'"];
@@ -1282,6 +1300,7 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
         const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(o.filename || ''));
         if (deletedSet.has(`legacy:${rel}`)) continue;
+        if (queueFileNames.has(o.filename || '')) continue;   // 与队列产物重复的跳过
         // 只列 t430 上真实存在的 legacy 副本（新产物走 queue artifacts，不再重复出现 404 的 legacy 项）
         try { if (!fs.existsSync(`${ARTIFACT_DIR}/legacy/${rel}`)) continue; } catch { continue; }
         items.push({ source: 'legacy', key: `legacy:${rel}`, rel, filename: o.filename || '', subfolder: o.subfolder || '',
