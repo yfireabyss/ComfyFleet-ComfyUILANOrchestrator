@@ -748,7 +748,7 @@ function comfyProgressBlock(machine, comfy) {
   }
   if (overallPct !== null && progressText.includes(`${pct}%`)) {
     // 进度条与百分比用总体进度（跨所有采样节点）；单段步数仍显示在文案里
-    progressText = progressText.replace(`${pct}%`, `总进度 ${overallPct}%`);
+    progressText = progressText.replace(`${pct}%`, `进度 ${overallPct}%`);
     pct = overallPct;
   } else if (overallPct !== null) {
     pct = overallPct;
