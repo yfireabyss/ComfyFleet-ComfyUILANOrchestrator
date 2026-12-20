@@ -118,7 +118,7 @@ function makeEnv(store) {
 }
 
 function loadApp(env) {
-  const src = fs.readFileSync(APP, 'utf8');
+  const src = fs.readFileSync(APP, 'utf8').replace(/\n(?:await )?boot\(\);\s*$/, '\n');
   const fn = new Function(
     'document', 'window', 'localStorage', 'fetch', 'EventSource',
     'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
@@ -216,7 +216,7 @@ console.log('\n【五】预计完成时间的显示（含跨天）');
   const env = makeEnv(store);
   const api = loadApp(env);
   // etaEndText 是纯函数，直接从 app.js 里取出来测
-  const src = fs.readFileSync(APP, 'utf8');
+  const src = fs.readFileSync(APP, 'utf8').replace(/\n(?:await )?boot\(\);\s*$/, '\n');
   const fn = new Function('document', 'window', 'localStorage', 'fetch', 'EventSource',
     'requestAnimationFrame', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'console',
     `${src}\n; return { etaEndText };`);
