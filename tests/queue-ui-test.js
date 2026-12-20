@@ -114,6 +114,24 @@ console.log('【五】红字只在失败/错误显示；撤回/取消标签');
   check('撤回/取消标签', html.includes('已撤回') && html.includes('已取消'));
 }
 
+console.log('【五-2】未完成显示提交时间按状态排，已完成显示完成时间按时间倒序');
+{
+  const env = makeEnv(); const api = loadApp(env);
+  api.state.queueTasks = [
+    T(1, { status: 'verified', finished_at: 5000, created_at: 3000 }),
+    T(2, { status: 'pending', created_at: 4000 }),
+    T(3, { status: 'verified', finished_at: 9000, created_at: 1000 }),
+  ];
+  api.state.queueJobs = [];
+  api.renderQueueTasks();
+  const html = env.els['queue-task-list'].innerHTML;
+  const iPending = html.indexOf('#2'); const iV1 = html.indexOf('#1'); const iV3 = html.indexOf('#3');
+  check('待领取排在已完成前面', iPending < iV1 && iPending < iV3);
+  check('已完成按完成时间倒序（#3 9000 > #1 5000）', iV3 < iV1);
+  check('待领取显示「提交」时间', /提交 12\/20|提交 \d+\/\d+/.test(html.slice(iPending - 10, iPending + 220)) || html.includes('提交'));
+  check('已完成显示「完成」时间', html.includes('完成 '));
+}
+
 console.log('【六】状态统计放页面底部元素');
 {
   const env = makeEnv(); const api = loadApp(env);

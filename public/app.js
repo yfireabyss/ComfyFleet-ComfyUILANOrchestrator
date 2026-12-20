@@ -1640,10 +1640,17 @@ function renderQueueTasks() {
   const allRows = [];
   for (const t of qtasks) allRows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) allRows.push({ kind: 'job', id: j.id, status: j.status, j });
-  const rowTime = (r) => { const it = r.kind === 'queue' ? r.t : r.j;
-    return Number(it.finished_at || it.verified_at || it.produced_at || it.updated_at || it.started_at || it.created_at || 0); };
-  // 同状态内按完成/更新时间倒序（新完成的在前），时间相同再按 id 倒序
-  allRows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (rowTime(b) - rowTime(a)) || (b.id - a.id));
+  const isDoneSt = (st) => st === 'verified' || st === 'done';
+  // 未完成：按状态优先级排序，同状态按提交时间倒序；已完成（verified/done）：按完成时间倒序（新的在前）
+  const sortKey = (r) => {
+    const it = r.kind === 'queue' ? r.t : r.j;
+    if (isDoneSt(r.status)) return { bucket: 6, time: Number(it.finished_at || it.verified_at || it.produced_at || it.updated_at || 0) };
+    return { bucket: QUEUE_PRIO[r.status] ?? 9, time: Number(it.created_at || 0) };
+  };
+  allRows.sort((a, b) => {
+    const ka = sortKey(a); const kb = sortKey(b);
+    return (ka.bucket - kb.bucket) || (kb.time - ka.time) || (b.id - a.id);
+  });
   const total = allRows.length;
   const pages = Math.max(1, Math.ceil(total / state.queueLimit));
   if (state.queuePage >= pages) state.queuePage = pages - 1;
@@ -1676,10 +1683,13 @@ function renderQueueTasks() {
     const idLabel = isQ ? `#${it.id}` : `job#${it.id}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
-    const when = it.created_at ? new Date(it.created_at) : null;
+    const doneSt = isDoneSt(st);
+    const whenMs = doneSt ? (it.finished_at || it.verified_at || it.produced_at || it.updated_at) : it.created_at;
+    const when = whenMs ? new Date(Number(whenMs)) : null;
     const whenText = when ? `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
+    const whenLabel = doneSt ? '完成' : '提交';
     const title = isQ ? (it.title || it.message || '') : (it.title || '');
-    const progress = isQ && it.message && it.message !== title ? it.message : '';
+    const progress = isQ && it.message && it.message !== title && !['pending', 'locked'].includes(st) ? it.message : '';
     const subParts = isQ
       ? [it.instance ? `实例 ${it.instance}` : '', `尝试 ${it.attempts}/${it.max_attempts}`,
          it.comfy_prompt_id ? `prompt ${it.comfy_prompt_id.slice(0, 8)}` : '']
@@ -1730,7 +1740,7 @@ function renderQueueTasks() {
           <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
           <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
-          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
+          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenLabel)} ${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
         </div>
         <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
           <span>${esc(sub)}</span>

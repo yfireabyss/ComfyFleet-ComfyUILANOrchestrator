@@ -1059,7 +1059,7 @@ export async function finishQueueTask(id, { ok, error, artifacts, comfy_prompt_i
   if (attempts < maxAttempts) {
     await pool.query(
       `UPDATE queue_tasks SET status='pending', error=?, updated_at=?, worker='', instance='',
-         comfy_prompt_id='' WHERE id=?`,
+         comfy_prompt_id='', message='' WHERE id=?`,
       [String(error || '').slice(0, 900), now, Number(id)]);
     return { status: 'pending', retry: true };
   }
@@ -1110,7 +1110,7 @@ export async function verifyQueueTask(id, { ok, reason }) {
   if (attempts < maxAttempts) {
     await pool.query(
       `UPDATE queue_tasks SET status='pending', error=?, updated_at=?, worker='', instance='',
-         comfy_prompt_id='' WHERE id=?`,
+         comfy_prompt_id='', message='' WHERE id=?`,
       [String(reason || '产物校验不合法').slice(0, 900), now, Number(id)]);
     return { status: 'pending', retry: true };
   }
@@ -1202,13 +1202,13 @@ export async function reapStaleQueueTasks() {
   // 已锁定（worker 领取后 2 分钟没提交 ComfyUI）或 running 无 prompt_id → 回收重排
   const [r1] = await pool.query(
     `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
-       error='领取后长期未提交 ComfyUI，回收重排', updated_at=?
+       error='领取后长期未提交 ComfyUI，回收重排', message='', updated_at=?
      WHERE (status='locked' OR (status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')))
        AND updated_at < ?`,
     [now, now - 2 * 60 * 1000]);
   const [r2] = await pool.query(
     `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
-       error='执行超时回收重排', updated_at=?
+       error='执行超时回收重排', message='', updated_at=?
      WHERE status='running' AND updated_at < ?`,
     [now, now - 4 * 3600 * 1000]);
   return (Number(r1.affectedRows) || 0) + (Number(r2.affectedRows) || 0);
@@ -1629,7 +1629,7 @@ export async function restoreArchived(kind, refId) {
     await pool.query(`REPLACE INTO queue_tasks (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, [
       Number(data.id) || Number(refId), data.prompt_json || '{}', '', '', data.target_worker || '', data.target_instance || '',
       'pending', 0, Number(data.max_attempts) || 3, '', data.conversation_id || '', data.source || 'api',
-      data.message || '', '', '[]', now, null, null, null, null, now, null, null, null, null,
+      '', '', '[]', now, null, null, null, null, now, null, null, null, null,
       data.title || '', data.linked_job_id || null]);
   } else if (kind === 'job') {
     await pool.query(
