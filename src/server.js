@@ -171,6 +171,22 @@ function sendJson(res, status, body) {
 
 const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
 
+/** 任务状态变更通知：serv → MCP（/notify）→ 源对话（追加一条消息唤醒对话）。fire & forget。 */
+function notifyMcpConversation(kind, conversationId, text) {
+  if (!conversationId) return;
+  const base = kind === 'job'
+    ? (process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799')
+    : (process.env.CF_TASK_MCP_URL || 'http://192.168.188.108:8800');
+  const url = String(base).replace(/\/fix$/, '').replace(/\/$/, '') + '/notify';
+  fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversation_id: conversationId, text: String(text || '') }),
+    signal: AbortSignal.timeout(130000),
+  }).then((r) => r.json().catch(() => ({})))
+    .then((j) => { if (!j.ok) console.log(`[notify] ${kind} ${conversationId} 通知未成功: ${JSON.stringify(j).slice(0, 160)}`); })
+    .catch(() => {});
+}
+
 async function readBody(req, limit = 32 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -1000,8 +1016,13 @@ async function handleApi(req, res, url) {
         return sendJson(res, 200, t);
       }
       if (act === 'cancel' && req.method === 'POST') {
+        const before = await taskStore.getQueueTask(qid);
         const r = await taskStore.cancelQueueTask(qid);
         if (!r) return sendJson(res, 404, { error: '任务不存在' });
+        if (before?.conversation_id && r.status === 'withdrawn') {
+          notifyMcpConversation('queue_task', before.conversation_id,
+            `任务 #${qid}「${before.message || before.title || ''}」已被撤回。`);
+        }
         return sendJson(res, 200, { ok: true, ...r });
       }
       if (act === 'retry' && req.method === 'POST') {
@@ -1011,10 +1032,15 @@ async function handleApi(req, res, url) {
       }
       if (act === 'result' && req.method === 'POST') {
         const b = await readBody(req, 16 * 1024 * 1024);
+        const before = await taskStore.getQueueTask(qid);
         const r = await taskStore.finishQueueTask(qid, {
           ok: b?.ok === true, error: b?.error || '', artifacts: b?.artifacts,
           comfy_prompt_id: b?.comfy_prompt_id || '',
         });
+        if (before?.conversation_id && ['failed', 'error'].includes(r.status)) {
+          notifyMcpConversation('queue_task', before.conversation_id,
+            `任务 #${qid}「${before.message || before.title || ''}」${r.status === 'failed' ? '失败' : '出错'}：${String(b?.error || '').slice(0, 200)}`);
+        }
         return sendJson(res, 200, { ok: true, ...r });
       }
       if (act === 'verify' && req.method === 'POST') {
@@ -1085,6 +1111,25 @@ async function handleApi(req, res, url) {
         instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts } });
     } catch (err) { return sendJson(res, 500, { error: `领取任务失败：${String(err)}` }); }
   }
+  // worker 对账显卡排队任务：serv 认识哪些 prompt（不存在 = 绕过队列直提的 → worker 删掉）
+  if (route === '/api/worker/queue-known' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      const ids = (u.searchParams.get('ids') || '').split(',').map((x) => x.trim()).filter(Boolean);
+      return sendJson(res, 200, { known: await taskStore.queueTasksByPromptIds(ids) });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  // worker 轮询取消指令（撤回链条：serv 下发 → worker 到 ComfyUI 现场中断/删排队）
+  if (route === '/api/worker/cancel-commands' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try { return sendJson(res, 200, { commands: await taskStore.listCancelCommands(u.searchParams.get('worker') || '') }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  if (route === '/api/worker/cancel-commands/status' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { await taskStore.updateCancelCommand(b?.id, b?.status || 'done', b?.message || ''); return sendJson(res, 200, { ok: true }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   if (route === '/api/worker/queue-recover' && req.method === 'POST') {
     const b = await readBody(req);
     try {
@@ -1097,7 +1142,12 @@ async function handleApi(req, res, url) {
     try {
       const t = await taskStore.getQueueTask(b?.task_id);
       if (!t) return sendJson(res, 404, { error: '任务不存在' });
+      const before = t.status;
       await taskStore.updateQueueProgress(b.task_id, { comfy_prompt_id: b?.comfy_prompt_id, message: b?.message });
+      if (t.conversation_id && before !== 'running') {
+        notifyMcpConversation('queue_task', t.conversation_id,
+          `任务 #${t.id} 开始执行（${t.worker || ''} / ${t.instance || ''}，prompt ${String(b?.comfy_prompt_id || '').slice(0, 8)}）。`);
+      }
       return sendJson(res, 200, { ok: true });
     } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
@@ -1178,6 +1228,10 @@ async function handleApi(req, res, url) {
       if (!job) return sendJson(res, 404, { error: 'job 不存在' });
       if (job.status === 'cancelled') return sendJson(res, 200, { ok: true, ignored: true });
       await taskStore.updateJobStatus(id, String(b?.status || 'running'), { session: b?.session });
+      if (job.conversation_id && String(b?.status || '') === 'running') {
+        notifyMcpConversation('job', job.conversation_id,
+          `job #${id}「${job.title || ''}」开始执行${b?.session ? '（对话 ' + String(b.session).slice(0, 12) + '…）' : ''}。`);
+      }
       return sendJson(res, 200, { ok: true });
     } catch (err) { return sendJson(res, 500, { error: `job 状态更新失败：${String(err)}` }); }
   }
@@ -1803,6 +1857,43 @@ export function createServer() {
     taskStore.reapStaleJobs().catch(() => {});
   }, 60 * 1000);
   if (reaper.unref) reaper.unref();
+  // 服务看门狗：worker / job-mcp 连接超过 10 分钟没有心跳 → 调 task-mcp /recover 主动拉起对应服务
+  const WATCHDOG_DOWN_MS = Number(process.env.CF_WATCHDOG_DOWN_MS || 10 * 60 * 1000);
+  const RECOVER_URL = process.env.CF_RECOVER_URL || 'http://192.168.188.108:8800/recover';
+  const _recoverAt = new Map();
+  const watchdog = setInterval(async () => {
+    const now = Date.now();
+    try {
+      const targets = [];
+      for (const w of await taskStore.queryWorkers()) {
+        if (w.last_seen && now - w.last_seen > WATCHDOG_DOWN_MS) {
+          targets.push({ target: 'worker', key: `worker:${w.name}`, name: w.name, down_ms: now - w.last_seen });
+        }
+      }
+      for (const m of await taskStore.queryMcps()) {
+        if (m.name === 'job-mcp' && m.last_seen && now - m.last_seen > WATCHDOG_DOWN_MS) {
+          targets.push({ target: 'job-mcp', key: 'job-mcp', name: m.name, down_ms: now - m.last_seen });
+        }
+      }
+      for (const t of targets) {
+        if ((_recoverAt.get(t.key) || 0) + 5 * 60 * 1000 > now) continue;
+        _recoverAt.set(t.key, now);
+        console.log(`[watchdog] ${t.key} 已 ${Math.round(t.down_ms / 60000)} 分钟无心跳，尝试拉起`);
+        try {
+          const r = await fetch(RECOVER_URL, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: t.target, name: t.name, reason: `no heartbeat > ${Math.round(WATCHDOG_DOWN_MS / 60000)}min` }),
+            signal: AbortSignal.timeout(20000),
+          });
+          const j = await r.json().catch(() => ({}));
+          console.log(`[watchdog] ${t.key} 拉起结果: ${r.status} ${JSON.stringify(j).slice(0, 200)}`);
+        } catch (err) {
+          console.log(`[watchdog] ${t.key} 拉起请求失败: ${String(err).slice(0, 200)}`);
+        }
+      }
+    } catch { /* ignore */ }
+  }, 60 * 1000);
+  if (watchdog.unref) watchdog.unref();
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     try {

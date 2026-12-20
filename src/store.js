@@ -209,6 +209,13 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_status VARCHAR(16) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_detail VARCHAR(600) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN cancelled_at BIGINT NULL'); } catch { /* 已有 */ }
+  await pool.query(`CREATE TABLE IF NOT EXISTS worker_cancel_commands (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NULL, instance VARCHAR(48) NULL, task_id BIGINT NULL,
+    comfy_prompt_id VARCHAR(128) NULL, status VARCHAR(16) NULL DEFAULT 'pending',
+    message VARCHAR(300) NULL, created_at BIGINT NULL, updated_at BIGINT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   // ComfyUI 服务端口事件（down / auto-start / repair / recovered）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_service_events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -880,6 +887,7 @@ function queueRow(r) {
     produced_at: Number(r.produced_at) || 0, verified_at: Number(r.verified_at) || 0,
     finished_at: Number(r.finished_at) || 0, updated_at: Number(r.updated_at) || 0,
     wake_status: r.wake_status || '', wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
+    cancelled_at: Number(r.cancelled_at) || 0,
   };
 }
 
@@ -926,7 +934,7 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
   // 排序：进行中 → 排队（待领取）→ 已产出待校验 → 失败 → 已完成 → 已取消；同状态内新任务在前
   const [rows] = await pool.query(
     `SELECT * FROM queue_tasks ${where}
-     ORDER BY FIELD(status, 'running', 'pending', 'produced', 'failed', 'verified', 'cancelled'), id DESC
+     ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed', 'verified', 'withdrawn', 'cancelled', 'deleted'), id DESC
      LIMIT ? OFFSET ?`, [...args, lim, off]);
   return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
 }
@@ -951,44 +959,49 @@ export async function claimQueueTask(worker, instance) {
     const [rows] = await conn.query(
       `SELECT * FROM queue_tasks
        WHERE status='pending'
-         AND (target_worker='' OR target_worker=?)
-         AND (target_instance='' OR target_instance=?)
+         AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
+         AND (target_instance IS NULL OR target_instance='' OR target_instance=?)
        ORDER BY id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || '')]);
-    if (!rows.length) { await conn.commit(); conn.release(); return null; }
+    if (!rows.length) {
+      await conn.commit();
+      return null;
+    }
     const r = rows[0];
     const now = Date.now();
+    const attempts = (Number(r.attempts) || 0) + 1;
+    // 领取 = 已锁定（标注锁定的 worker/显卡），提交 ComfyUI 后再由 progress 改为 running 正在执行
     await conn.query(
-      `UPDATE queue_tasks SET status='running', worker=?, instance=?, attempts=attempts+1,
-         claimed_at=?, updated_at=? WHERE id=?`,
-      [String(worker || ''), String(instance || ''), now, now, r.id]);
+      "UPDATE queue_tasks SET status='locked', worker=?, instance=?, attempts=?, claimed_at=?, updated_at=? WHERE id=?",
+      [String(worker || ''), String(instance || ''), attempts, now, now, r.id]);
     await conn.commit();
-    conn.release();
-    const task = queueRow({ ...r, status: 'running', worker, instance, attempts: Number(r.attempts) + 1, claimed_at: now });
-    return task;
+    return queueRow({ ...r, status: 'locked', worker: String(worker || ''), instance: String(instance || ''),
+      attempts, claimed_at: now, updated_at: now });
   } catch (err) {
-    try { await conn.rollback(); } catch { /* ignore */ }
-    conn.release();
+    await conn.rollback().catch(() => {});
     throw err;
+  } finally {
+    conn.release();
   }
 }
 
-export async function updateQueueProgress(id, { comfy_prompt_id, message }) {
-  const now = Date.now();
-  const fields = { updated_at: now };
-  if (comfy_prompt_id !== undefined) fields.comfy_prompt_id = String(comfy_prompt_id || '');
-  if (message !== undefined) fields.message = String(message || '').slice(0, 900);
-  const sets = Object.keys(fields).map((k) => `${k}=?`).join(', ');
-  await pool.query(`UPDATE queue_tasks SET ${sets} WHERE id=?`, [...Object.values(fields), Number(id)]);
+export async function updateQueueProgress(id, { comfy_prompt_id, message } = {}) {
+  const sets = ['updated_at=?'];
+  const args = [Date.now()];
+  if (comfy_prompt_id) { sets.push('comfy_prompt_id=?'); args.push(String(comfy_prompt_id)); }
+  if (message !== undefined) { sets.push('message=?'); args.push(String(message || '').slice(0, 400)); }
+  // 已锁定 → 正在执行（提交 ComfyUI 成功）
+  sets.push("status = IF(status IN ('locked','pending'), 'running', status)");
+  args.push(Number(id));
+  await pool.query(`UPDATE queue_tasks SET ${sets.join(', ')} WHERE id=?`, args);
 }
 
-/** worker 上报任务结束：ok → produced（等校验）；失败 → 还有次数则回到 pending，否则 failed。 */
 export async function finishQueueTask(id, { ok, error, artifacts, comfy_prompt_id }) {
   const [rows] = await pool.query('SELECT * FROM queue_tasks WHERE id=?', [Number(id)]);
   if (!rows.length) throw new Error('任务不存在');
   const r = rows[0];
   const now = Date.now();
-  if (r.status === 'cancelled') return { status: 'cancelled' };
+  if (['withdrawn', 'cancelled', 'deleted'].includes(r.status)) return { status: r.status };
   if (ok) {
     const arts = Array.isArray(artifacts) ? artifacts : JSON.parse(r.artifacts || '[]');
     await pool.query(
@@ -1034,21 +1047,55 @@ export async function verifyQueueTask(id, { ok, reason }) {
     return { status: 'pending', retry: true };
   }
   await pool.query(
-    `UPDATE queue_tasks SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=?`,
+    `UPDATE queue_tasks SET status='error', error=?, updated_at=?, finished_at=? WHERE id=?`,
     [String(reason || '产物校验不合法').slice(0, 900), now, now, Number(id)]);
-  return { status: 'failed' };
+  return { status: 'error' };
 }
 
 export async function cancelQueueTask(id) {
   const [rows] = await pool.query('SELECT * FROM queue_tasks WHERE id=?', [Number(id)]);
   if (!rows.length) return null;
   const r = rows[0];
-  if (['verified', 'failed', 'cancelled'].includes(r.status)) return { status: r.status };
+  if (['verified', 'withdrawn', 'cancelled', 'deleted'].includes(r.status)) return { status: r.status };
   const now = Date.now();
   await pool.query(
-    "UPDATE queue_tasks SET status='cancelled', updated_at=?, finished_at=? WHERE id=?",
-    [now, now, Number(id)]);
-  return { status: 'cancelled' };
+    "UPDATE queue_tasks SET status='withdrawn', error='已撤回', updated_at=?, finished_at=?, cancelled_at=? WHERE id=?",
+    [now, now, now, Number(id)]);
+  let cancelCommand = null;
+  // 已被 worker 取走 → 下发取消指令，让 worker 到 ComfyUI 现场中断/删排队
+  if (r.worker && (r.comfy_prompt_id || ['locked', 'running', 'produced'].includes(r.status))) {
+    const [res] = await pool.query(
+      `INSERT INTO worker_cancel_commands (worker, instance, task_id, comfy_prompt_id, status, created_at, updated_at)
+       VALUES (?,?,?,?,'pending',?,?)`,
+      [String(r.worker), String(r.instance || ''), Number(id), String(r.comfy_prompt_id || ''), now, now]);
+    cancelCommand = Number(res.insertId) || 0;
+  }
+  if (r.comfy_prompt_id) {
+    try {
+      await pool.query("UPDATE tasks SET status='cancelled', error='已撤回' WHERE prompt_id=? AND status<>'cancelled'",
+        [String(r.comfy_prompt_id)]);
+    } catch { /* ignore */ }
+  }
+  return { status: 'withdrawn', cancel_command: cancelCommand };
+}
+
+/** worker 轮询待执行的取消指令（pending → sent）。 */
+export async function listCancelCommands(worker) {
+  const [rows] = await pool.query(
+    "SELECT * FROM worker_cancel_commands WHERE worker=? AND status='pending' ORDER BY id ASC LIMIT 20",
+    [String(worker || '')]);
+  const out = rows.map((r) => ({ id: Number(r.id), worker: r.worker || '', instance: r.instance || '',
+    task_id: Number(r.task_id) || 0, comfy_prompt_id: r.comfy_prompt_id || '', status: r.status || 'pending' }));
+  if (out.length) {
+    await pool.query(
+      "UPDATE worker_cancel_commands SET status='sent', updated_at=? WHERE id IN (" + out.map(() => '?').join(',') + ")",
+      [Date.now(), ...out.map((c) => c.id)]);
+  }
+  return out;
+}
+export async function updateCancelCommand(id, status, message = '') {
+  await pool.query('UPDATE worker_cancel_commands SET status=?, message=?, updated_at=? WHERE id=?',
+    [String(status || 'done').slice(0, 15), String(message || '').slice(0, 280), Date.now(), Number(id)]);
 }
 
 export async function addQueueArtifact(id, art) {
@@ -1084,10 +1131,11 @@ export async function recoverWorkerQueueTasks(worker) {
 /** 定时 reaper：running 但长时间没进展 / 超过上限的任务退回队列重试。 */
 export async function reapStaleQueueTasks() {
   const now = Date.now();
+  // 已锁定（worker 领取后 2 分钟没提交 ComfyUI）或 running 无 prompt_id → 回收重排
   const [r1] = await pool.query(
     `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
        error='领取后长期未提交 ComfyUI，回收重排', updated_at=?
-     WHERE status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')
+     WHERE (status='locked' OR (status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')))
        AND updated_at < ?`,
     [now, now - 2 * 60 * 1000]);
   const [r2] = await pool.query(
@@ -1232,9 +1280,9 @@ export async function retryQueueTask(id) {
   const now = Date.now();
   const [res] = await pool.query(
     `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='', error='',
-       attempts=0, claimed_at=NULL, produced_at=NULL, verified_at=NULL, finished_at=NULL,
+       attempts=0, claimed_at=NULL, produced_at=NULL, verified_at=NULL, finished_at=NULL, cancelled_at=NULL,
        wake_status=NULL, wake_detail=NULL, woken_at=NULL, updated_at=?
-     WHERE id=? AND status IN ('failed', 'cancelled')`, [now, Number(id)]);
+     WHERE id=? AND status IN ('failed', 'error', 'withdrawn', 'cancelled')`, [now, Number(id)]);
   if (!Number(res.affectedRows)) return null;
   return getQueueTask(id);
 }
@@ -1274,4 +1322,16 @@ export async function listJobSessions() {
 export async function setJobSlot(id, slot, session) {
   await pool.query('UPDATE jobs SET slot=?, dsh_session=? WHERE id=?',
     [String(slot || '').slice(0, 44), String(session || '').slice(0, 120), Number(id)]);
+}
+
+/** worker 对账用：按 comfy prompt_id 批量查 serv 里是否有对应任务及其状态。 */
+export async function queueTasksByPromptIds(ids) {
+  const list = (ids || []).map((x) => String(x)).filter(Boolean).slice(0, 200);
+  const out = {};
+  if (!list.length) return out;
+  const [rows] = await pool.query(
+    `SELECT id, comfy_prompt_id, status FROM queue_tasks WHERE comfy_prompt_id IN (${list.map(() => '?').join(',')})`,
+    list);
+  for (const r of rows) out[String(r.comfy_prompt_id)] = { task_id: Number(r.id), status: r.status };
+  return out;
 }

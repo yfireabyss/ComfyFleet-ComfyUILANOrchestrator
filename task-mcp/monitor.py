@@ -38,6 +38,33 @@ _seen = set()
 _seen_lock = threading.Lock()
 
 
+def recover_service(target, name=""):
+    """serv 看门狗调用：主动拉起无心跳的 job-mcp / worker（依赖 sudo NOPASSWD 规则）。"""
+    import shutil as _sh
+    try:
+        if target in ("job-mcp", "mcp"):
+            r = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "restart", "job-mcp"],
+                               capture_output=True, text=True, timeout=60)
+            ok = r.returncode == 0
+            msg = ((r.stdout or "") + (r.stderr or "")).strip()[:300] or ("已重启 job-mcp" if ok else f"rc={r.returncode}")
+            print(f"[task-mcp] recover job-mcp ok={ok} {msg[:120]}", flush=True)
+            return ok, msg
+        if target == "worker":
+            ssh = _sh.which("ssh") or "/usr/bin/ssh"
+            r = subprocess.run([ssh, "-F", os.path.expanduser("~/.ssh/config"), "-o", "BatchMode=yes",
+                                "-o", "ConnectTimeout=10", "dsh-host",
+                                "sudo -n /usr/bin/systemctl restart comfyfleet-worker"],
+                               capture_output=True, text=True, timeout=90)
+            ok = r.returncode == 0
+            msg = ((r.stdout or "") + (r.stderr or "")).strip()[:300] or ("已重启 worker" if ok else f"rc={r.returncode}")
+            print(f"[task-mcp] recover worker ok={ok} {msg[:120]}", flush=True)
+            return ok, msg
+        return False, f"unknown target: {target}"
+    except Exception as exc:
+        print(f"[task-mcp] recover {target} 失败: {exc}", flush=True)
+        return False, f"恢复失败: {exc}"
+
+
 def _version():
     try:
         from version import VERSION
@@ -171,6 +198,38 @@ def validate_task(task):
                 except Exception:
                     pass
     return True, f"{len(arts)} 个产物校验通过"
+
+
+def wake_text(conv, msg):
+    """给某个 DSH 会话追加一条消息（唤醒/通知），按会话所属 cwd 执行。"""
+    conv = str(conv or "").strip()
+    if not conv:
+        return False, "no conversation_id"
+    cwd = _session_cwd(conv) or PROJECT_DIR
+    cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
+           "--permission-mode", "workspace-write", "--session-id", conv, str(msg)]
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=WAKE_TIMEOUT)
+        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+        ok = r.returncode == 0
+        return ok, (f"已通知会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
+    except Exception as exc:
+        return False, f"通知失败: {exc}"
+
+
+def _session_cwd(sid):
+    try:
+        uuid = str(sid)
+        if uuid.startswith("session-"):
+            uuid = uuid[len("session-"):]
+        p = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/session-{uuid}.json")
+        if not os.path.exists(p):
+            p = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return str((d.get("record") or {}).get("identity", {}).get("cwd") or "")
+    except Exception:
+        return ""
 
 
 def wake_conversation(task):
@@ -433,6 +492,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, out) if out else self._json(202, {})
             resp = _rpc(data)
             return self._json(200, resp) if resp is not None else self._json(202, {})
+        if p == "/notify":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception:
+                data = {}
+            ok, msg = wake_text(data.get("conversation_id"), data.get("text") or data.get("message") or "")
+            return self._json(200 if ok else 500, {"ok": ok, "message": msg})
+        if p == "/recover":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception:
+                data = {}
+            target = str(data.get("target") or "")
+            name = str(data.get("name") or data.get("worker") or "")
+            ok, msg = recover_service(target, name)
+            return self._json(200 if ok else 500, {"ok": ok, "target": target, "message": msg})
         return self._json(404, {"error": "not found"})
 
     def log_message(self, *args):

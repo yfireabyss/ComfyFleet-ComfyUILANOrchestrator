@@ -161,6 +161,103 @@ def on_instance_down(inst, serv, reason="ComfyUI 服务异常/重启，任务退
         pass
 
 
+def poll_cancel_commands(serv, worker_name):
+    """轮询 serv 的取消指令：到 ComfyUI 现场删排队 / 中断正在跑的 prompt，清本地映射后回报。"""
+    if not serv:
+        return
+    try:
+        data = _http(serv, "/api/worker/cancel-commands?worker=" + urllib.parse.quote(worker_name), timeout=10)
+    except Exception:
+        return
+    cmds = data.get("commands") or []
+    if not cmds:
+        return
+    insts = comfy_restart._instances() or {}
+    for cmd in cmds:
+        cid = cmd.get("id")
+        inst = str(cmd.get("instance") or "")
+        pid = str(cmd.get("comfy_prompt_id") or "")
+        tid = int(cmd.get("task_id") or 0)
+        port = int((insts.get(inst) or {}).get("port") or 0)
+        ok = True
+        msg = ""
+        try:
+            if port and pid:
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{port}/queue",
+                        data=json.dumps({"delete": [pid]}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        r.read()
+                except Exception as exc:
+                    msg += f"delete: {exc}; "
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{port}/interrupt",
+                        data=json.dumps({"prompt_id": pid}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        r.read()
+                except Exception as exc:
+                    msg += f"interrupt: {exc}; "
+            with _LOCK:
+                info = _ACTIVE.get(inst) or {}
+                if (tid and info.get("task_id") == tid) or (pid and info.get("comfy_prompt_id") == pid):
+                    _ACTIVE.pop(inst, None)
+                if pid:
+                    _PROMPT_MAP.pop(pid, None)
+        except Exception as exc:
+            ok = False
+            msg = str(exc)
+        try:
+            _http(serv, "/api/worker/cancel-commands/status",
+                  {"id": cid, "status": "done" if ok else "failed", "message": msg[:300]}, timeout=10)
+        except Exception:
+            pass
+
+
+def scan_gpu_queues(serv, worker_name):
+    """每轮检查各显卡 ComfyUI 的排队（pending）任务，与 serv 对账：
+    serv 不认识的（绕过队列直提的）→ 直接删除；serv 里有但已撤回/取消/失败/错误/删除的 → 删除；其余保留。"""
+    if not serv:
+        return
+    insts = comfy_restart._instances() or {}
+    for inst, cfg in insts.items():
+        if not isinstance(cfg, dict) or comfy_restart.is_restarting(inst):
+            continue
+        port = int(cfg.get("port") or 8188)
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=5) as r:
+                q = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        except Exception:
+            continue
+        pend = []
+        for it in (q.get("queue_pending") or []):
+            if isinstance(it, list) and len(it) >= 2:
+                pend.append(str(it[1]))
+            elif isinstance(it, dict) and it.get("prompt_id"):
+                pend.append(str(it["prompt_id"]))
+        if not pend:
+            continue
+        try:
+            url = serv.rstrip("/") + "/api/worker/queue-known?ids=" + urllib.parse.quote(",".join(pend))
+            with urllib.request.urlopen(url, timeout=8) as r:
+                known = (json.loads(r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
+        except Exception:
+            continue
+        for pid in pend:
+            info = known.get(pid)
+            if info is None or info.get("status") in ("withdrawn", "cancelled", "failed", "error", "deleted"):
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{port}/queue",
+                        data=json.dumps({"delete": [pid]}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        r.read()
+                    print(f"[task_queue] {inst} 删除排队任务 {pid[:8]}（serv {'未登记（直提）' if info is None else info.get('status')}）", flush=True)
+                except Exception:
+                    pass
+
+
 def recover_on_start(serv, worker_name):
     """worker 启动时让 serv 把本 worker 名下 running 的任务退回队列（worker 重启/崩溃不丢任务）。"""
     if not serv:

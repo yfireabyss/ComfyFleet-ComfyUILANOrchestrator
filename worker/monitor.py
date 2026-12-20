@@ -428,6 +428,16 @@ def _refresh_loop():
             task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "", TRACKERS)
         except Exception:
             pass
+        # 撤回：轮询 serv 下发的取消指令 → 到 ComfyUI 现场中断/删排队
+        try:
+            task_queue.poll_cancel_commands(STATE.get("serv_url") or "", STATE.get("name") or "")
+        except Exception:
+            pass
+        # 显卡排队对账：清理绕过 serv 队列的直提排队任务 / 清理已撤回的排队任务
+        try:
+            task_queue.scan_gpu_queues(STATE.get("serv_url") or "", STATE.get("name") or "")
+        except Exception:
+            pass
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))

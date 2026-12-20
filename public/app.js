@@ -1554,7 +1554,7 @@ function renderJobs() {
   }
   const prio = (st) => ({ running: 0, pending: 1, failed: 2, done: 3, cancelled: 4 }[st] ?? 9);
   items.sort((a, b) => (prio(a.status) - prio(b.status)) || (b.id - a.id));
-  const label = { pending: '待执行', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消' };
+  const label = { pending: '待执行', running: '执行中', done: '已完成', failed: '失败', cancelled: '已撤回' };
   const tone = (st) => st === 'done' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red' : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
   box.innerHTML = items.map((j) => {
     const t = j.created_at ? new Date(j.created_at).toLocaleString('zh-CN') : '';
@@ -1619,10 +1619,10 @@ function renderQueueTasks() {
   const jobs = state.queueJobs || [];
   const total = (state.queueTotal || 0) + jobs.length;
   if (sum) sum.textContent = total ? `共 ${total} 条` : '';
-  const label = { pending: '待领取', running: '执行中', produced: '已产出·待校验', verified: '已验证完成', done: '已完成', failed: '失败', cancelled: '已取消' };
-  const tone = (st) => (st === 'verified' || st === 'done') ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red'
-    : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
-  const prio = (st) => ({ running: 0, pending: 1, produced: 2, failed: 3, verified: 4, done: 4, cancelled: 5 }[st] ?? 9);
+  const label = { pending: '待领取', locked: '已锁定', running: '正在执行', produced: '已完成·待校验', verified: '已完成', done: '已完成', failed: '失败', error: '错误', withdrawn: '已撤回', cancelled: '已取消', deleted: '已删除' };
+  const tone = (st) => (st === 'verified' || st === 'done') ? 'text-ios-green' : (['failed', 'error'].includes(st) ? 'text-ios-red'
+    : (['running', 'locked'].includes(st) ? 'text-ios-blue' : 'text-ios-gray'));
+  const prio = (st) => ({ running: 0, locked: 1, pending: 2, produced: 3, error: 4, failed: 5, verified: 6, done: 6, withdrawn: 7, cancelled: 8, deleted: 9 }[st] ?? 9);
   const rows = [];
   for (const t of qtasks) rows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) rows.push({ kind: 'job', id: j.id, status: j.status, j });
@@ -1634,7 +1634,8 @@ function renderQueueTasks() {
       const when = t.created_at ? new Date(t.created_at).toLocaleString('zh-CN') : '';
       const arts = (t.artifacts || []).map((a) =>
         `<a class="btn-tiny" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ');
-      const live = t.status === 'pending' || t.status === 'running' || t.status === 'produced';
+      const live = ['pending', 'locked', 'running', 'produced'].includes(t.status);
+      const canRetry = ['failed', 'error', 'withdrawn', 'cancelled'].includes(t.status);
       return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
         <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
           <span class="font-mono">#${t.id}</span>
@@ -1643,7 +1644,7 @@ function renderQueueTasks() {
           <span class="text-ios-gray">尝试 ${t.attempts}/${t.max_attempts}</span>
           ${t.comfy_prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(t.comfy_prompt_id.slice(0, 8))}</span>` : ''}
           <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(when)}</span>
-          ${t.status === 'failed' || t.status === 'cancelled' ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${t.id}">重试</button>` : ''}
+          ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${t.id}">重试</button>` : ''}
           ${live ? `<button class="btn-tiny" data-action="cancel-queue-task" data-queue-id="${t.id}">取消</button>` : ''}
         </div>
         ${t.message ? `<div class="text-[11px] text-ios-gray">${esc(t.message)}</div>` : ''}
