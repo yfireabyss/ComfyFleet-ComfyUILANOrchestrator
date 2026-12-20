@@ -1277,13 +1277,24 @@ async function handleApi(req, res, url) {
     try {
       const job = await taskStore.getJob(id);
       if (!job) return sendJson(res, 404, { error: 'job 不存在' });
-      const ok = b?.ok === true;
-      const summary = String(b?.summary || '').slice(0, 600);
+      let ok = b?.ok === true;
+      let summary = String(b?.summary || '').slice(0, 600);
+      let deliverableError = '';
+      // 「已完成」必须有实物：job 如果提交了 ComfyUI prompt 但没有任何产物记录 → 不算完成
+      if (ok && job.kind === 'task') {
+        const pids = [...new Set(`${summary} ${job.description || ''}`.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) || [])];
+        if (pids.length) {
+          const map = await taskStore.promptOutputsMap(pids);
+          const hasOut = pids.some((pid) => (map[pid] || 0) > 0);
+          if (!hasOut) { ok = false; deliverableError = '未产生产物：只提交了 prompt，未等生成完成/无产物记录'; }
+        }
+      }
+      if (deliverableError) summary = `${summary}\n${deliverableError}`.slice(0, 600);
       if (job.status === 'cancelled') {
         await taskStore.updateJobStatus(id, 'cancelled', { result: summary, session: b?.session });
       } else {
         await taskStore.updateJobStatus(id, ok ? 'done' : 'failed', {
-          result: summary, error: ok ? undefined : summary, session: b?.session });
+          result: summary, error: ok ? undefined : (deliverableError || summary), session: b?.session });
       }
       // job 完成后按结果/描述里的 prompt_id 挂接产物（预览产物按钮用）
       taskStore.attachJobArtifactsByText(id, `${summary} ${job.description || ''}`).catch(() => {});

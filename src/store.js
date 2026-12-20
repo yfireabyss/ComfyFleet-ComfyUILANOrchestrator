@@ -1083,7 +1083,8 @@ export async function verifyQueueTask(id, { ok, reason }) {
     if (Number(r.linked_job_id) > 0) {
       try {
         const arts = JSON.parse(r.artifacts || '[]');
-        await pool.query('UPDATE jobs SET artifacts=? WHERE id=?', [JSON.stringify(arts), Number(r.linked_job_id)]);
+        await pool.query("UPDATE jobs SET artifacts=?, status='done', error='', finished_at=COALESCE(finished_at, ?) WHERE id=?",
+          [JSON.stringify(arts), now, Number(r.linked_job_id)]);
       } catch { /* ignore */ }
     }
     return { status: 'verified' };
@@ -1380,6 +1381,20 @@ export async function setJobSlot(id, slot, session) {
 }
 
 /** worker 对账用：按 comfy prompt_id 批量查 serv 里是否有对应任务及其状态。 */
+/** 查一批 prompt_id 是否真的好产物（tasks.outputs 非空）。 */
+export async function promptOutputsMap(ids) {
+  const list = (ids || []).map((x) => String(x)).filter(Boolean).slice(0, 100);
+  const out = {};
+  if (!list.length) return out;
+  const [rows] = await pool.query(
+    `SELECT prompt_id, outputs FROM tasks WHERE prompt_id IN (${list.map(() => '?').join(',')})`, list);
+  for (const r of rows) {
+    let outs = []; try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
+    out[String(r.prompt_id)] = Array.isArray(outs) ? outs.length : 0;
+  }
+  return out;
+}
+
 export async function queueTasksByPromptIds(ids) {
   const list = (ids || []).map((x) => String(x)).filter(Boolean).slice(0, 200);
   const out = {};

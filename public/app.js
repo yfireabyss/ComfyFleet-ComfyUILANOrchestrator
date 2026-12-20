@@ -1640,7 +1640,10 @@ function renderQueueTasks() {
   const allRows = [];
   for (const t of qtasks) allRows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) allRows.push({ kind: 'job', id: j.id, status: j.status, j });
-  allRows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (b.id - a.id));
+  const rowTime = (r) => { const it = r.kind === 'queue' ? r.t : r.j;
+    return Number(it.finished_at || it.verified_at || it.produced_at || it.updated_at || it.started_at || it.created_at || 0); };
+  // 同状态内按完成/更新时间倒序（新完成的在前），时间相同再按 id 倒序
+  allRows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (rowTime(b) - rowTime(a)) || (b.id - a.id));
   const total = allRows.length;
   const pages = Math.max(1, Math.ceil(total / state.queueLimit));
   if (state.queuePage >= pages) state.queuePage = pages - 1;
