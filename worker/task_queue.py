@@ -1,0 +1,185 @@
+"""worker 领任务模式：serv 任务队列 → 提交本机 ComfyUI → 上传产物 → 回报结果。
+
+主循环调 claim_and_submit(serv, worker_name, trackers)：
+  · 每个 ComfyUI 实例在「本地没有队列任务 + ComfyUI 空闲（无 current/queue）」
+    时向 serv POST /api/worker/queue-claim {worker, instance}
+  · 领到任务 → POST http://127.0.0.1:{port}/prompt {prompt, client_id} → comfy_prompt_id
+    → 回报 /api/worker/queue-progress {task_id, comfy_prompt_id}
+monitor 的 on_task_done(record) 调 on_comfy_done(record, serv)：
+  · 按 comfy prompt_id 找到队列任务 → ComfyUI /view 下载每个产物 → PUT 上传 serv
+    /api/queue-tasks/{id}/artifact → POST /api/queue-tasks/{id}/result {ok, error, comfy_prompt_id}
+"""
+import json
+import threading
+import urllib.parse
+import urllib.request
+
+import comfy_restart
+
+_ACTIVE = {}       # instance → {task_id, comfy_prompt_id, port, worker}
+_PROMPT_MAP = {}   # comfy_prompt_id → {task_id, port, instance, worker}
+_CLAIMING = set()
+_LOCK = threading.Lock()
+
+
+def _http(serv, path, payload=None, timeout=15):
+    url = serv.rstrip("/") + path
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data,
+                                 headers={"Content-Type": "application/json"} if data else {},
+                                 method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = r.read()
+        return json.loads(body.decode("utf-8", "replace") or "{}") if body else {}
+
+
+def _tracker_busy(tracker):
+    if tracker is None:
+        return False
+    try:
+        if getattr(tracker, "current", None):
+            return True
+        if getattr(tracker, "queue_running", None):
+            return True
+        if getattr(tracker, "queue_pending", None):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _submit_prompt(port, prompt, worker_name, timeout=40):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/prompt",
+        data=json.dumps({"prompt": prompt, "client_id": f"comfyfleet-worker-{worker_name}"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace") or "{}")
+
+
+def _claim_thread(serv, worker_name, inst, cfg, tracker):
+    task_id = None
+    try:
+        data = _http(serv, "/api/worker/queue-claim", {"worker": worker_name, "instance": inst}, timeout=15)
+        task = data.get("task")
+        if not task:
+            return
+        task_id = task.get("id")
+        port = int(cfg.get("port") or 8188)
+        try:
+            resp = _submit_prompt(port, task.get("prompt"), worker_name)
+        except Exception as exc:
+            _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 失败: {exc}"})
+            return
+        prompt_id = str(resp.get("prompt_id") or "")
+        if not prompt_id or resp.get("node_errors"):
+            err = json.dumps(resp.get("node_errors") or resp, ensure_ascii=False)[:500]
+            _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 被拒: {err}"})
+            return
+        info = {"task_id": task_id, "comfy_prompt_id": prompt_id, "port": port,
+                "worker": worker_name, "instance": inst}
+        with _LOCK:
+            _ACTIVE[inst] = info
+            _PROMPT_MAP[prompt_id] = info
+        _http(serv, "/api/worker/queue-progress",
+              {"task_id": task_id, "comfy_prompt_id": prompt_id,
+               "message": f"已提交 ComfyUI（prompt_id {prompt_id[:8]}）"})
+    finally:
+        with _LOCK:
+            _CLAIMING.discard(inst)
+
+
+def claim_and_submit(serv, worker_name, trackers):
+    """主循环每轮调用（非阻塞：每个实例一个后台线程去领任务/提交）。"""
+    if not serv:
+        return
+    tr_by_name = {getattr(t, "name", ""): t for t in (trackers or [])}
+    for inst, cfg in (comfy_restart._instances() or {}).items():
+        if not isinstance(cfg, dict):
+            continue
+        with _LOCK:
+            if inst in _ACTIVE or inst in _CLAIMING:
+                continue
+        tracker = tr_by_name.get(inst)
+        if _tracker_busy(tracker):
+            continue
+        if comfy_restart.is_restarting(inst) or comfy_restart.is_restarting(inst):
+            continue
+        port = int(cfg.get("port") or 8188)
+        if not comfy_restart._port_open(port):
+            continue
+        with _LOCK:
+            if inst in _ACTIVE or inst in _CLAIMING:
+                continue
+            _CLAIMING.add(inst)
+        threading.Thread(target=_claim_thread, daemon=True,
+                         args=(serv, worker_name, inst, cfg, tracker)).start()
+
+
+def _error_text(status):
+    for ev in (status or {}).get("messages") or []:
+        if isinstance(ev, list) and len(ev) >= 2 and ev[0] == "execution_error":
+            info = ev[1] or {}
+            node = str(info.get("node_type") or info.get("node_id") or "")
+            msg = str(info.get("exception_message") or "")
+            return f"{node}：{msg}"[:500]
+    return ""
+
+
+def on_comfy_done(record, serv):
+    """monitor 的 on_task_done 里调用：若该 ComfyUI 任务来自队列，上传产物并回报结果。"""
+    pid = str((record or {}).get("prompt_id") or "")
+    if not pid or not serv:
+        return
+    with _LOCK:
+        info = _PROMPT_MAP.pop(pid, None)
+    if not info:
+        return
+    task_id = info["task_id"]
+    port = info["port"]
+    inst = info["instance"]
+    with _LOCK:
+        _ACTIVE.pop(inst, None)
+    history = (record or {}).get("comfy_history") or {}
+    status = history.get("status") or {}
+    if status.get("status_str") != "success":
+        err = _error_text(status) or "ComfyUI 任务失败"
+        _http(serv, f"/api/queue-tasks/{task_id}/result",
+              {"ok": False, "error": err, "comfy_prompt_id": pid})
+        return
+    outputs = history.get("outputs") or {}
+    uploaded = 0
+    errors = []
+    for node_out in outputs.values():
+        for kind in ("images", "gifs", "videos", "audio"):
+            for it in (node_out.get(kind) or []):
+                fn = it.get("filename")
+                if not fn:
+                    continue
+                sub = it.get("subfolder") or ""
+                typ = it.get("type") or "output"
+                q = urllib.parse.urlencode({"filename": fn, "subfolder": sub, "type": typ})
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/view?{q}", timeout=180) as r:
+                        blob = r.read()
+                except Exception as exc:
+                    errors.append(f"下载 {fn} 失败: {exc}")
+                    continue
+                safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in fn) or "out.bin"
+                path = ("/api/queue-tasks/" + str(task_id) + "/artifact?" +
+                        urllib.parse.urlencode({"name": safe, "filename": fn, "kind": kind,
+                                                "subfolder": sub, "type": typ}))
+                try:
+                    req = urllib.request.Request(serv.rstrip("/") + path, data=blob,
+                                                 headers={"Content-Type": "application/octet-stream"}, method="PUT")
+                    with urllib.request.urlopen(req, timeout=180) as r:
+                        r.read()
+                    uploaded += 1
+                except Exception as exc:
+                    errors.append(f"上传 {fn} 失败: {exc}")
+    if errors and uploaded == 0:
+        _http(serv, f"/api/queue-tasks/{task_id}/result",
+              {"ok": False, "error": "; ".join(errors)[:500], "comfy_prompt_id": pid})
+        return
+    _http(serv, f"/api/queue-tasks/{task_id}/result",
+          {"ok": True, "comfy_prompt_id": pid, "error": "; ".join(errors)[:300]})

@@ -35,6 +35,7 @@ for _stream in (sys.stdout, sys.stderr):
 import collectors  # noqa: E402
 import comfy_restart  # noqa: E402
 import comfy_watch  # noqa: E402
+import task_queue  # noqa: E402
 import host_history  # noqa: E402
 import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
@@ -422,6 +423,11 @@ def _refresh_loop():
             comfy_watch.check(STATE.get("serv_url") or "", STATE.get("name") or "")
         except Exception:
             pass
+        # 领任务模式：向 serv 任务队列领任务 → 提交本机 ComfyUI（每实例空闲才领）
+        try:
+            task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "", TRACKERS)
+        except Exception:
+            pass
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))
@@ -780,6 +786,11 @@ def main():
                   f"总耗时 {record.get('duration_s', 0):.1f}s | {phases}", flush=True)
         # 任务管理在 serv：把档案上报入库（失败只打日志，本地有落盘兜底）
         report_record_to_serv(record)
+        # 如果这是 serv 任务队列领到的任务：上传产物并回报结果
+        try:
+            task_queue.on_comfy_done(record, STATE.get("serv_url") or "")
+        except Exception:
+            pass
 
     for spec in args.comfy:
         name, _, url = spec.partition("=")

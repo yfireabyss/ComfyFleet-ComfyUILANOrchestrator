@@ -137,6 +137,28 @@
       <div id="live-tasks" class="space-y-2 p-4 pt-0"></div>
     </div>
 
+    <!-- 任务队列（serv 持有队列；worker 领取后提交 ComfyUI） -->
+    <div class="card" id="queue-card">
+      <div class="card-head flex flex-wrap items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">任务队列 <span id="queue-summary" class="font-normal text-ios-gray"></span></h2>
+          <p class="card-sub">任务提交到 serv 队列 → worker 领取后提交本机 ComfyUI（每实例一次一个）；产物上传 serv 集中存储。</p>
+        </div>
+        <button class="btn-tiny shrink-0" data-action="queue-refresh">刷新</button>
+      </div>
+      <div class="space-y-2 p-4 pt-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <input class="field !py-1 !text-[12px] w-44" id="queue-target-instance" placeholder="目标实例（空=自动，如 4070）" />
+          <input class="field !py-1 !text-[12px] w-44" id="queue-message" placeholder="备注（可选）" />
+        </div>
+        <div class="flex items-start gap-2">
+          <textarea class="field !py-1 !text-[12px] flex-1 font-mono" id="queue-json" rows="3" placeholder="ComfyUI API 格式 workflow JSON（prompt 对象）"></textarea>
+          <button class="btn-tiny shrink-0" data-action="submit-queue-task">提交到队列</button>
+        </div>
+        <div id="queue-task-list" class="space-y-2"></div>
+      </div>
+    </div>
+
     <!-- 失败任务以前是无声无息的：档案里有 error，但看板不显示 -->
     <div class="card" id="failures-card" hidden>
       <div class="card-head">
@@ -275,6 +297,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1335"></script>
+<script type="module" src="app.js?v=20261220-1405"></script>
 </body>
 </html>

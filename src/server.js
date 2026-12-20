@@ -185,6 +185,17 @@ async function readBody(req, limit = 32 * 1024 * 1024) {
   }
 }
 
+async function readRawBody(req, limit = 512 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error('request body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function readUiState() {
   try {
     return JSON.parse(fs.readFileSync(UI_STATE_PATH, 'utf8'));
@@ -824,6 +835,108 @@ async function handleApi(req, res, url) {
     try {
       return sendJson(res, 200, { events: await taskStore.listComfyServiceEvents(u.searchParams.get('limit') || 20) });
     } catch (err) { return sendJson(res, 500, { error: `服务事件读取失败：${String(err)}` }); }
+  }
+
+  // ── 生成任务队列：提交 / 查询 / 取消 / 领取 / 上报 / 产物（ComfyUI workflow 任务） ──
+  const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
+  if (route === '/api/queue-tasks' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, { tasks: await taskStore.listQueueTasks(u.searchParams.get('limit') || 20, u.searchParams.get('status') || '') });
+    } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }
+  }
+  if (route === '/api/queue-tasks' && req.method === 'POST') {
+    const b = await readBody(req, 64 * 1024 * 1024);
+    try {
+      if (!b?.prompt) return sendJson(res, 400, { error: '缺少 prompt（ComfyUI API 格式 workflow 对象）' });
+      const t = await taskStore.createQueueTask({
+        prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
+        conversation_id: b.conversation_id || '', source: b.source || 'api',
+        message: b.message || b.title || '', max_attempts: b.max_attempts,
+      });
+      return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
+    } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|artifact))?$/);
+  if (qtM) {
+    const qid = Number(qtM[1]);
+    const act = qtM[2] || '';
+    try {
+      if (!act && req.method === 'GET') {
+        const t = await taskStore.getQueueTask(qid);
+        if (!t) return sendJson(res, 404, { error: '任务不存在' });
+        return sendJson(res, 200, t);
+      }
+      if (act === 'cancel' && req.method === 'POST') {
+        const r = await taskStore.cancelQueueTask(qid);
+        if (!r) return sendJson(res, 404, { error: '任务不存在' });
+        return sendJson(res, 200, { ok: true, ...r });
+      }
+      if (act === 'result' && req.method === 'POST') {
+        const b = await readBody(req, 16 * 1024 * 1024);
+        const r = await taskStore.finishQueueTask(qid, {
+          ok: b?.ok === true, error: b?.error || '', artifacts: b?.artifacts,
+          comfy_prompt_id: b?.comfy_prompt_id || '',
+        });
+        return sendJson(res, 200, { ok: true, ...r });
+      }
+      if (act === 'verify' && req.method === 'POST') {
+        const b = await readBody(req);
+        const r = await taskStore.verifyQueueTask(qid, { ok: b?.ok === true, reason: b?.reason || '' });
+        return sendJson(res, 200, { ok: true, ...r });
+      }
+      if (act === 'artifact' && (req.method === 'PUT' || req.method === 'POST')) {
+        const u = new URL(req.url, 'http://x');
+        const name = String(u.searchParams.get('name') || '').replace(/[^\w.\-]/g, '_');
+        if (!name) return sendJson(res, 400, { error: '缺少 name' });
+        const raw = await readRawBody(req, 512 * 1024 * 1024);
+        const dir = path.join(ARTIFACT_ROOT, String(qid));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, name), raw);
+        const list = await taskStore.addQueueArtifact(qid, {
+          name, filename: String(u.searchParams.get('filename') || name),
+          kind: String(u.searchParams.get('kind') || ''), size: raw.length,
+          subfolder: String(u.searchParams.get('subfolder') || ''),
+          type: String(u.searchParams.get('type') || 'output'),
+          url: `/api/artifacts/${qid}/${encodeURIComponent(name)}`,
+        });
+        return sendJson(res, 200, { ok: true, artifacts: list });
+      }
+    } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  if (route.startsWith('/api/artifacts/') && req.method === 'GET') {
+    const m = route.match(/^\/api\/artifacts\/(\d+)\/(.+)$/);
+    if (!m) return sendJson(res, 400, { error: '非法产物路径' });
+    let name = '';
+    try { name = decodeURIComponent(m[2]); } catch { name = m[2]; }
+    name = path.basename(name);
+    const file = path.join(ARTIFACT_ROOT, m[1], name);
+    try {
+      const data = fs.readFileSync(file);
+      const ext = path.extname(name).toLowerCase();
+      const ctype = ({ '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' })[ext] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '产物不存在' }); }
+  }
+  if (route === '/api/worker/queue-claim' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const task = await taskStore.claimQueueTask(b?.worker || '', b?.instance || '');
+      if (!task) return sendJson(res, 200, { task: null });
+      return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
+        instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts } });
+    } catch (err) { return sendJson(res, 500, { error: `领取任务失败：${String(err)}` }); }
+  }
+  if (route === '/api/worker/queue-progress' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const t = await taskStore.getQueueTask(b?.task_id);
+      if (!t) return sendJson(res, 404, { error: '任务不存在' });
+      await taskStore.updateQueueProgress(b.task_id, { comfy_prompt_id: b?.comfy_prompt_id, message: b?.message });
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
 
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──

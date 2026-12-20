@@ -43,6 +43,7 @@ const state = {
   workerEvents: [],
   mcps: [],
   jobs: [],
+  queueTasks: [],
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -374,7 +375,7 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'monitor') loadSeries();
-  if (tab === 'tasks') loadFailures();
+  if (tab === 'tasks') { loadFailures(); loadQueueTasks(); }
   if (tab === 'management') loadComfyMgmt();
 }
 
@@ -1571,6 +1572,49 @@ function renderJobs() {
   }).join('');
 }
 
+async function loadQueueTasks() {
+  try {
+    const data = await api('api/queue-tasks?limit=15');
+    state.queueTasks = data.tasks || [];
+    renderQueueTasks();
+  } catch { /* ignore */ }
+}
+
+function renderQueueTasks() {
+  const box = $('#queue-task-list');
+  const sum = $('#queue-summary');
+  if (!box) return;
+  const items = state.queueTasks || [];
+  const pending = items.filter((t) => t.status === 'pending').length;
+  const running = items.filter((t) => t.status === 'running').length;
+  const produced = items.filter((t) => t.status === 'produced').length;
+  if (sum) sum.textContent = items.length ? `待领 ${pending} · 执行中 ${running} · 待校验 ${produced}` : '';
+  if (!items.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
+  const label = { pending: '待领取', running: '执行中', produced: '已产出·待校验', verified: '已验证完成', failed: '失败', cancelled: '已取消' };
+  const tone = (st) => st === 'verified' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red'
+    : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
+  box.innerHTML = items.map((t) => {
+    const when = t.created_at ? new Date(t.created_at).toLocaleString('zh-CN') : '';
+    const arts = (t.artifacts || []).map((a) =>
+      `<a class="btn-tiny" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ');
+    const live = t.status === 'pending' || t.status === 'running' || t.status === 'produced';
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
+      <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
+        <span class="font-mono">#${t.id}</span>
+        <span class="${tone(t.status)}">${esc(label[t.status] || t.status)}</span>
+        <span class="text-ios-gray">${esc(t.instance || '')}${t.target_instance ? '（目标 ' + esc(t.target_instance) + '）' : ''}</span>
+        <span class="text-ios-gray">尝试 ${t.attempts}/${t.max_attempts}</span>
+        ${t.comfy_prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(t.comfy_prompt_id.slice(0, 8))}</span>` : ''}
+        <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(when)}</span>
+        ${live ? `<button class="btn-tiny" data-action="cancel-queue-task" data-queue-id="${t.id}">取消</button>` : ''}
+      </div>
+      ${t.message ? `<div class="text-[11px] text-ios-gray">${esc(t.message)}</div>` : ''}
+      ${t.error ? `<div class="text-[11px] text-ios-red break-all">${esc(t.error.slice(0, 200))}</div>` : ''}
+      ${arts ? `<div class="flex flex-wrap gap-1">${arts}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
@@ -1629,8 +1673,9 @@ async function poll() {
     renderAll();
     if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
-    if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
-      loadFailures();
+    if (state.tab === 'tasks') {
+      loadQueueTasks();
+      if (Date.now() - (state._failuresAt || 0) > 15000) loadFailures();
     }
     if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
@@ -1778,6 +1823,32 @@ async function boot() {
         .catch((err) => toast(err.message, 'error'));
       return;
     }
+    if (action === 'submit-queue-task') {
+      const txt = ($('#queue-json')?.value || '').trim();
+      if (!txt) { toast('先粘贴 ComfyUI API workflow JSON', 'error'); return; }
+      let prompt;
+      try { prompt = JSON.parse(txt); } catch (err) { toast('JSON 解析失败: ' + err.message, 'error'); return; }
+      const target = ($('#queue-target-instance')?.value || '').trim();
+      const message = ($('#queue-message')?.value || '').trim();
+      api('api/queue-tasks', { method: 'POST', body: { prompt, target_instance: target, message } })
+        .then((r) => {
+          toast(`任务 #${r.id} 已提交到队列`, 'good');
+          const ta = $('#queue-json'); if (ta) ta.value = '';
+          loadQueueTasks();
+        })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'cancel-queue-task') {
+      const btn = event.target.closest('[data-action="cancel-queue-task"]');
+      const id = btn?.dataset.queueId;
+      if (!id) return;
+      api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} })
+        .then(() => { toast(`任务 #${id} 已取消`, 'good'); loadQueueTasks(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'queue-refresh') { loadQueueTasks(); return; }
     if (action === 'jobs-refresh') { loadComfyMgmt(); return; }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
