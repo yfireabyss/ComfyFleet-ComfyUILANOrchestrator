@@ -27,6 +27,7 @@ import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import task_core as tc
 
 PROJECT_DIR = os.environ.get("CF_PROJECT_DIR", "/home/fireabyss/31-Projects/comfyfleet-dev")
 SERV = os.environ.get("CF_SERV_URL", "http://127.0.0.1:8787")
@@ -632,6 +633,8 @@ def _tool_result(text, is_error=False):
 
 def _call_tool(name, args):
     try:
+        if name in ('submit_task', 'list_tasks', 'get_task', 'cancel_task'):
+            return tc._call_tool(name, args)
         if name == "submit_job":
             desc = str(args.get("description") or "").strip()
             if not desc:
@@ -694,7 +697,7 @@ def _rpc(msg):
         elif method in ("ping",):
             result = {}
         elif method == "tools/list":
-            result = {"tools": TOOLS}
+            result = {"tools": (TOOLS + tc.TOOLS)}
         elif method == "tools/call":
             result = _call_tool(params.get("name"), params.get("arguments") or {})
         elif method == "resources/list":
@@ -818,6 +821,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "started": True})
             except Exception as exc:
                 return self._json(400, {"error": str(exc)})
+        if path == "/recover":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception:
+                data = {}
+            ok, msg = tc.recover_service(str(data.get("target") or ""), str(data.get("name") or data.get("worker") or ""))
+            return self._json(200 if ok else 500, {"ok": ok, "target": data.get("target"), "message": msg})
         return self._json(404, {"error": "not found"})
 
     def log_message(self, *args):
@@ -849,6 +859,11 @@ if __name__ == "__main__":
     threading.Thread(target=_boot_pool, daemon=True).start()
     _register(serv, name)
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
+    try:
+        threading.Thread(target=tc._validate_loop, daemon=True).start()
+        print("[job-mcp] task 校验/唤醒循环已启动", flush=True)
+    except Exception as exc:
+        print(f"[job-mcp] 启动 task 校验循环失败: {exc}", flush=True)
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

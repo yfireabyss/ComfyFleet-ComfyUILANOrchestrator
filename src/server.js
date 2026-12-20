@@ -182,9 +182,8 @@ const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
 /** 任务状态变更通知：serv → MCP（/notify）→ 源对话（追加一条消息唤醒对话）。fire & forget。 */
 function notifyMcpConversation(kind, conversationId, text) {
   if (!conversationId) return;
-  const base = kind === 'job'
-    ? (process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799')
-    : (process.env.CF_TASK_MCP_URL || 'http://192.168.188.108:8800');
+  // task 工具已并入 job-mcp（dev:8799），job 与 task 通知都走同一个 MCP 服务
+  const base = process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799';
   const url = String(base).replace(/\/fix$/, '').replace(/\/$/, '') + '/notify';
   fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1931,7 +1930,7 @@ export function createServer() {
   if (reaper.unref) reaper.unref();
   // 服务看门狗：worker / job-mcp 连接超过 10 分钟没有心跳 → 调 task-mcp /recover 主动拉起对应服务
   const WATCHDOG_DOWN_MS = Number(process.env.CF_WATCHDOG_DOWN_MS || 10 * 60 * 1000);
-  const RECOVER_URL = process.env.CF_RECOVER_URL || 'http://192.168.188.108:8800/recover';
+  const RECOVER_URL = process.env.CF_RECOVER_URL || 'http://192.168.188.108:8799/recover';
   const _recoverAt = new Map();
   const watchdog = setInterval(async () => {
     const now = Date.now();

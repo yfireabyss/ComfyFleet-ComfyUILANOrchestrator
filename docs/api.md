@@ -264,9 +264,9 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 | POST | `/api/worker/queue-recover` | `{worker}` worker 启动时把名下 running 任务退回队列 |
 | （serv 定时） | reaper | running 且 2 分钟没提交 ComfyUI / 4 小时没进展 → 自动回收重排 |
 
-### task-mcp（dev 本机 8800，MCP Streamable HTTP `/mcp`）
+### job-mcp（dev 本机 8799，MCP Streamable HTTP `/mcp`）—— 已合并原 task-mcp 的生成任务工具
 
-工具：`submit_task`（提交生成任务到 serv 队列）、`list_tasks`、`get_task`、`cancel_task`。
+工具：`submit_job`/`list_jobs`/`get_job`/`cancel_job`（DSH job） + `submit_task`（提交生成任务到 serv 队列）/`list_tasks`/`get_task`/`cancel_task`（capability 内校验唤醒循环也在此服务中）。
 后台循环：拉 `produced` 任务 → 下载产物校验（非空 + 文件头 + ffprobe 可解码）→ `verify` →
 若带 `conversation_id` 则用 `dsh --profile headless --json --session-id <conv>` 唤醒该对话 → `wake` 上报。
 
