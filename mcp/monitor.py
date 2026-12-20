@@ -2,9 +2,7 @@
 
 一、MCP Streamable HTTP 入口（给 DSH 的 mcp 客户端，/mcp，JSON-RPC 2.0）：
     initialize / tools/list / tools/call
-    工具：
-      submit_job(description, kind?, title?, worker?, instance?, prompt_id?)
-          → 在 serv 建 job（POST /api/jobs）；serv 再 POST 本服务 /job 执行
+    工具（只读/控制类；**不暴露提交**——job 只能由 serv 发起，serv POST /api/jobs）：
       list_jobs(limit?, status?)
       get_job(id)
       cancel_job(id)
@@ -107,22 +105,6 @@ def _parse_events(out):
     return sid, summary, kind
 
 TOOLS = [
-    {
-        "name": "submit_job",
-        "description": "提交一个 job 给 job-mcp（用 DSH headless 的 goal 模式执行，完成后结果写回 serv 的 jobs 表）。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "description": {"type": "string", "description": "任务内容（自然语言，交给 DSH 的 goal 会话）"},
-                "kind": {"type": "string", "description": "任务类型，默认 task"},
-                "title": {"type": "string", "description": "任务标题（可选）"},
-                "worker": {"type": "string", "description": "可选：相关 worker 名"},
-                "instance": {"type": "string", "description": "可选：相关 ComfyUI 实例名"},
-                "prompt_id": {"type": "string", "description": "可选：相关 ComfyUI prompt_id"},
-            },
-            "required": ["description"],
-        },
-    },
     {
         "name": "list_jobs",
         "description": "列出最近的 job（含状态 pending/running/done/failed/cancelled、结果摘要、DSH 会话）。",
@@ -336,17 +318,6 @@ def _tool_result(text, is_error=False):
 
 def _call_tool(name, args):
     try:
-        if name == "submit_job":
-            desc = str(args.get("description") or "").strip()
-            if not desc:
-                raise ValueError("description is required")
-            j = _serv_json("/api/jobs", {
-                "kind": args.get("kind") or "task", "title": args.get("title") or "",
-                "description": desc, "worker": args.get("worker") or "",
-                "instance": args.get("instance") or "", "prompt_id": args.get("prompt_id") or "",
-                "source": "mcp",
-            })
-            return _tool_result(json.dumps(j, ensure_ascii=False))
         if name == "list_jobs":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
             return _tool_result(json.dumps(_serv_json(f"/api/jobs?{q}"), ensure_ascii=False))
