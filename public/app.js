@@ -2125,6 +2125,37 @@ async function boot() {
   });
   window.addEventListener('resize', () => $$('.segmented').forEach(moveThumb));
 
+  // 手机端：左右滑动内容区切换页签（循环：监控 ⇄ 队列 ⇄ 产物 ⇄ 管理）
+  (function initSwipeTabs() {
+    const ORDER = ['monitor', 'queue', 'products', 'management'];
+    const MODALS = ['#artifact-modal', '#play-modal', '#cleared-modal', '#product-menu'];
+    let sx = 0, sy = 0, st = 0, active = false;
+    const modalOpen = () => MODALS.some((sel) => {
+      const el = document.querySelector(sel);
+      return el && !el.classList.contains('hidden');
+    });
+    document.addEventListener('touchstart', (e) => {
+      active = false;
+      if (!e.touches || e.touches.length !== 1 || modalOpen()) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('input,textarea,select,video,audio,iframe,.segmented,[data-no-swipe],.no-swipe')) return;
+      sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); active = true;
+    }, { passive: true });
+    document.addEventListener('touchend', (e) => {
+      if (!active || !e.changedTouches || !e.changedTouches.length) return;
+      active = false;
+      const dx = e.changedTouches[0].clientX - sx;
+      const dy = e.changedTouches[0].clientY - sy;
+      const dt = Date.now() - st;
+      if (dt > 800) return;
+      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+      const idx = ORDER.indexOf(state.tab);
+      if (idx < 0) return;
+      const next = dx < 0 ? ORDER[(idx + 1) % ORDER.length] : ORDER[(idx - 1 + ORDER.length) % ORDER.length];
+      selectTab(next);
+    }, { passive: true });
+  })();
+
   initDateDefaults();
   // 恢复上次停留的页签对应的内容
   if (state.tab !== 'monitor') {
