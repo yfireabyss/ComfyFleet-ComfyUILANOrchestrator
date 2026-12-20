@@ -1062,7 +1062,7 @@ async function handleApi(req, res, url) {
         title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
         task_id: b.task_id || b.task_uid || '',
       });
-      return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid });
+      return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {
@@ -1291,7 +1291,7 @@ async function handleApi(req, res, url) {
       });
       const full = await taskStore.getJob(job.id);
       const ok = await fixer.triggerJob(full);
-      return sendJson(res, 200, { ok: true, id: job.id, status: 'pending', dispatched: ok });
+      return sendJson(res, 200, { ok: true, id: job.id, job_no: job.job_no, status: 'pending', dispatched: ok });
     } catch (err) { return sendJson(res, 500, { error: `job 创建失败：${String(err)}` }); }
   }
   if (route.startsWith('/api/jobs/') && req.method === 'GET') {

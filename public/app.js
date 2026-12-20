@@ -1682,7 +1682,7 @@ function renderQueueTasks() {
     const it = isQ ? row.t : row.j;
     const st = row.status;
     const c = isQ ? (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' }) : (JOB_STATUS[st] || { label: st, bg: '#8e8e93' });
-    const idLabel = isQ ? `#${it.id}` : `job#${it.id}`;
+    const idLabel = isQ ? `#${String(it.task_no || it.id).padStart(3, '0')}` : `job#${String(it.job_no || it.id).padStart(3, '0')}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
     const doneSt = isDoneSt(st);
@@ -1705,6 +1705,7 @@ function renderQueueTasks() {
     const fields = isQ ? [
       ['状态', QUEUE_STATUS[st]?.label || st],
       ['任务ID', it.task_uid || '—'],
+      ['库ID', String(it.id)],
       ['目标', it.target_instance || '自动'],
       ['执行实例', it.instance || '—'],
       ['主机', it.worker || '—'],

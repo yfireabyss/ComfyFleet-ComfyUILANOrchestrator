@@ -237,6 +237,14 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN title VARCHAR(200) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN linked_job_id BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_uid VARCHAR(64) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_no INT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN job_no INT NULL'); } catch { /* 已有 */ }
+  // 三位循环编号（001..999）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
+  try {
+    await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
+    await _backfillSeq('queue_tasks', 'task_no', 'queue_task_no');
+    await _backfillSeq('jobs', 'job_no', 'job_no');
+  } catch { /* ignore */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_cancel_commands (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     worker VARCHAR(64) NULL, instance VARCHAR(48) NULL, task_id BIGINT NULL,
@@ -799,7 +807,7 @@ function jobRow(r) {
   let payload = {};
   try { payload = JSON.parse(r.payload || '{}'); } catch { payload = {}; }
   return {
-    id: Number(r.id), kind: r.kind || 'task', title: r.title || '', description: r.description || '',
+    id: Number(r.id), job_no: Number(r.job_no) || 0, kind: r.kind || 'task', title: r.title || '', description: r.description || '',
     payload, status: r.status || '', result: r.result || '', dsh_session: r.dsh_session || '',
     error: r.error || '', source: r.source || '', worker: r.worker || '', instance: r.instance || '',
     prompt_id: r.prompt_id || '', created_at: Number(r.created_at) || 0,
@@ -813,13 +821,14 @@ function jobRow(r) {
 
 export async function createJob(j) {
   const now = Date.now();
+  const jobNo = await _allocSeq('job_no', 999);
   const [res] = await pool.query(
-    `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, conversation_id)
-     VALUES (?,?,?,?, 'pending', ?,?,?,?,?,?)`,
+    `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, conversation_id, job_no)
+     VALUES (?,?,?,?, 'pending', ?,?,?,?,?,?,?)`,
     [String(j.kind || 'task'), String(j.title || '').slice(0, 180), String(j.description || ''),
      JSON.stringify(j.payload || {}), String(j.source || 'api'), String(j.worker || ''),
-     String(j.instance || ''), String(j.prompt_id || ''), now, String(j.conversation_id || '')]);
-  return { id: Number(res.insertId), status: 'pending' };
+     String(j.instance || ''), String(j.prompt_id || ''), now, String(j.conversation_id || ''), jobNo]);
+  return { id: Number(res.insertId), status: 'pending', job_no: jobNo };
 }
 
 export async function listJobs(limit = 20, status = '') {
@@ -918,6 +927,7 @@ function queueRow(r) {
     cancelled_at: Number(r.cancelled_at) || 0,
     title: r.title || r.message || '',
     task_uid: r.task_uid || '',
+    task_no: Number(r.task_no) || 0,
     linked_job_id: Number(r.linked_job_id) || 0,
   };
 }
@@ -937,6 +947,26 @@ export function deriveTaskTitle(promptObj) {
   return '';
 }
 
+async function _allocSeq(name, max = 999) {
+  await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
+  await pool.query('INSERT IGNORE INTO cf_counters (name, value) VALUES (?, 0)', [name]);
+  await pool.query('UPDATE cf_counters SET value = IF(value >= ?, 1, value + 1) WHERE name=?', [max, name]);
+  const [[r]] = await pool.query('SELECT value FROM cf_counters WHERE name=?', [name]);
+  return Number(r?.value) || 1;
+}
+
+async function _backfillSeq(table, col, counter) {
+  await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
+  const [[mx]] = await pool.query(`SELECT COALESCE(MAX(${col}),0) m FROM ${table}`);
+  await pool.query('INSERT IGNORE INTO cf_counters (name, value) VALUES (?, ?)', [counter, Number(mx?.m) || 0]);
+  const [rows] = await pool.query(`SELECT id FROM ${table} WHERE ${col} IS NULL ORDER BY id ASC`);
+  for (const r of rows) {
+    await pool.query('UPDATE cf_counters SET value = IF(value >= 999, 1, value + 1) WHERE name=?', [counter]);
+    const [[v]] = await pool.query('SELECT value FROM cf_counters WHERE name=?', [counter]);
+    await pool.query(`UPDATE ${table} SET ${col}=? WHERE id=?`, [Number(v?.value) || 1, Number(r.id)]);
+  }
+}
+
 export async function createQueueTask(p) {
   const promptObj = typeof p.prompt === 'string' ? JSON.parse(p.prompt) : p.prompt;
   if (!promptObj || typeof promptObj !== 'object' || Array.isArray(promptObj)) {
@@ -950,14 +980,15 @@ export async function createQueueTask(p) {
   const _ymd = `${_d.getUTCFullYear()}${String(_d.getUTCMonth() + 1).padStart(2, '0')}${String(_d.getUTCDate()).padStart(2, '0')}`;
   const _rand = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
   const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
+  const taskNo = await _allocSeq('queue_task_no', 999);
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, title, message, created_at, updated_at, task_uid)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?)`,
+       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid]);
-  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid };
+     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo]);
+  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {

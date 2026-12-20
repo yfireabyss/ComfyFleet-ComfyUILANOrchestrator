@@ -47,7 +47,7 @@ console.log('【一】同状态按完成时间倒序');
   api.state.queueJobs = [J(9, { status: 'done', finished_at: 250 })];
   api.renderQueueTasks();
   const html = env.els['queue-task-list'].innerHTML;
-  const order = [...html.matchAll(/font-mono text-\[11px\] font-semibold">(?:#|job#)(\d+)/g)].map((m) => m[0].replace(/.*(?:#|job#)/, ''));
+  const order = [...html.matchAll(/font-mono text-\[11px\] font-semibold">(?:#|job#)(\d+)/g)].map((m) => String(Number(m[0].replace(/.*(?:#|job#)/, ''))));
   check('完成时间倒序（#2 300 > J9 250 > #3 200 > #1 100）', JSON.stringify(order) === JSON.stringify(['2', '9', '3', '1']), JSON.stringify(order));
 }
 
@@ -76,8 +76,8 @@ console.log('【三】job 与显卡任务状态标签区分');
   api.renderQueueTasks();
   const html = env.els['queue-task-list'].innerHTML;
   const stats = env.els['queue-stats'].innerHTML;
-  check('显卡任务 running → 执行中', html.includes('执行中') && html.includes('#1'));
-  check('job running → 对话执行中', html.includes('对话执行中') && html.includes('job#5'));
+  check('显卡任务 running → 执行中', html.includes('执行中') && (html.includes('#001') || html.includes('#1')));
+  check('job running → 对话执行中', html.includes('对话执行中') && (html.includes('job#005') || html.includes('job#5')));
   check('job pending → 待执行', html.includes('待执行'));
   check('统计分开：执行中 1 与 对话执行中 1', stats.includes('执行中 1') && stats.includes('对话执行中 1'), stats.replace(/<[^>]+>/g, ' '));
 }
