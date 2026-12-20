@@ -1519,7 +1519,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, {
         at: data?.at || Date.now(),
         machine: name,
-        speech: data?.speech || null,
+        speech: null, // 旧 speech 服务已下线（TTS/ASR 迁到 ComfyUI，其余工具并入 job-mcp）
       });
     }
 

@@ -277,7 +277,6 @@ export class MonitorStore {
         phase: c.current?.phase || null,
         eta_s: c.eta?.eta_s ?? null,
       })),
-      speech: data.speech ? { status: data.speech.status, tts: data.speech.tts } : null,
       running_tasks: running,
       queued_tasks: queued,
     };

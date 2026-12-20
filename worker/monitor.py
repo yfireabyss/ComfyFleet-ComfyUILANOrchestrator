@@ -465,7 +465,6 @@ def metrics():
         "host": _host_snapshot(),
         "gpus": _gpu_snapshot(),
         "comfy": [t.snapshot() for t in TRACKERS],
-        "speech": _speech_snapshot(),
     }
 
 

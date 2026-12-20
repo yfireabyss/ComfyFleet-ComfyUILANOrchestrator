@@ -601,14 +601,6 @@ function hostCard(machine) {
         </div>
       </div>
 
-      <!-- speech -->
-      ${machine.speech ? `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
-        <div class="mb-1.5 text-[12px] font-semibold">语音服务</div>
-        ${metricRow('状态', machine.speech.status === 'ok' ? '正常' : (machine.speech.status || '不可用'))}
-        ${machine.speech.default_model ? metricRow('ASR 模型', machine.speech.default_model) : ''}
-        ${machine.speech.tts ? metricRow('TTS', machine.speech.tts) : ''}
-        ${machine.speech.tts_voices !== undefined ? metricRow('音色数', String(machine.speech.tts_voices)) : ''}
-      </div>` : ''}
     </div>
   </div>`;
 }
