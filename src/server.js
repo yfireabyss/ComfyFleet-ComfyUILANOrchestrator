@@ -1458,12 +1458,17 @@ async function handleApi(req, res, url) {
         const running = await taskStore.queueRunningTasksByWorker(name);
         const byPrompt = new Map();
         for (const t of running || []) {
-          if (t.comfy_prompt_id) byPrompt.set(String(t.comfy_prompt_id), Number(t.claimed_at) || 0);
+          if (t.comfy_prompt_id) byPrompt.set(String(t.comfy_prompt_id), t);
         }
         for (const c of data.comfy || []) {
           const pid = c?.current?.prompt_id ? String(c.current.prompt_id) : '';
-          const at = pid ? byPrompt.get(pid) : 0;
-          if (at && c.current) c.current.task_elapsed_s = Math.max(0, Math.round((Date.now() - at) / 1000));
+          const t = pid ? byPrompt.get(pid) : null;
+          if (t && c.current) {
+            c.current.task_elapsed_s = Math.max(0, Math.round((Date.now() - (Number(t.claimed_at) || 0)) / 1000));
+            c.current.task_title = t.title || '';
+            c.current.task_no = Number(t.task_no) || 0;
+            c.current.task_uid = t.task_uid || '';
+          }
         }
       } catch { /* ignore */ }
       return sendJson(res, 200, data);

@@ -754,13 +754,13 @@ function comfyProgressBlock(machine, comfy) {
   }
   return `<div class="task-row">
     <div class="task-top">
-      <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
+      <span class="shrink-0 text-[16px] font-bold" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
       ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
-      <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
-      ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
+      <span class="min-w-0 flex-1 truncate text-[13px] font-medium">${esc(cur?.task_title || '')}</span>
     </div>
     <div class="task-bar"><div style="width:${pct}%"></div></div>
     <div class="text-[11px] text-ios-gray">${progressText}</div>
+    ${cur && (cur.phase || cur.class_type) ? `<div class="mt-0.5 text-[11px] text-ios-gray">${esc(cur.phase || '运行中')}${cur.class_type ? ' · ' + esc(cur.class_type) : ''}</div>` : ''}
     <div class="task-eta">
       <span class="task-eta-label whitespace-nowrap">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>
       <span class="whitespace-nowrap font-mono font-semibold">预计完成 ${esc(etaText)}${confidenceTag(eta.confidence)}</span>
