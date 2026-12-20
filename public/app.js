@@ -1797,6 +1797,7 @@ function renderProducts() {
       return `<button type="button" ${pidAttr} data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
         ${poster}
         <span class="pointer-events-none absolute inset-0 flex items-center justify-center"><span class="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-[18px] text-white">▶</span></span>
+        <span data-video-dur="${esc(url)}" class="pointer-events-none absolute bottom-1.5 left-1.5 hidden rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>
       </button>`;
     }
     if (url && isAud) return `<div ${pidAttr}><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a></div>`;
@@ -1862,6 +1863,31 @@ function openClearedModal() {
 function closeClearedModal() {
   const m = $('#cleared-modal'); if (!m) return;
   m.classList.add('hidden'); m.classList.remove('flex');
+}
+
+function fmtVideoDur(sec) {
+  const n = Number(sec);
+  if (!isFinite(n) || n <= 0) return '';
+  const s = Math.round(n);
+  const m = Math.floor(s / 60); const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+/** 挂载视频时长角标：对页面上带 data-video-dur 的元素用隐藏 video 只拉 metadata。 */
+function hydrateVideoDurations(root) {
+  const scope = root || document;
+  scope.querySelectorAll('[data-video-dur]').forEach((el) => {
+    const src = el.dataset.videoDur; if (!src) return;
+    const v = document.createElement('video');
+    v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+    v.addEventListener('loadedmetadata', () => {
+      const txt = fmtVideoDur(v.duration);
+      if (txt) { el.textContent = txt; el.classList.remove('hidden'); }
+      v.removeAttribute('src');
+    }, { once: true });
+    v.addEventListener('error', () => v.removeAttribute('src'), { once: true });
+    v.src = src;
+  });
 }
 
 function openArtifactModal(task) {
