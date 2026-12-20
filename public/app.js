@@ -1611,56 +1611,84 @@ function renderQueuePager() {
   el.textContent = `第 ${state.queuePage + 1} / ${pages} 页 · 共 ${state.queueTotal || 0} 条`;
 }
 
+const QUEUE_STATUS = {
+  pending: { label: '待领取', bg: '#8e8e93' },
+  locked: { label: '已锁定', bg: '#ff9f0a' },
+  running: { label: '正在执行', bg: '#0a84ff' },
+  produced: { label: '待校验', bg: '#5e5ce6' },
+  verified: { label: '已完成', bg: '#34c759' },
+  done: { label: '已完成', bg: '#34c759' },
+  failed: { label: '失败', bg: '#ff3b30' },
+  error: { label: '错误', bg: '#c9342b' },
+  withdrawn: { label: '已撤回', bg: '#af52de' },
+  cancelled: { label: '已取消', bg: '#636366' },
+  deleted: { label: '已删除', bg: '#636366' },
+};
+const QUEUE_PRIO = { running: 0, locked: 1, pending: 2, produced: 3, error: 4, failed: 5, verified: 6, done: 6, withdrawn: 7, cancelled: 8, deleted: 9 };
+
 function renderQueueTasks() {
   const box = $('#queue-task-list');
   const sum = $('#queue-summary');
   if (!box) return;
   const qtasks = state.queueTasks || [];
   const jobs = state.queueJobs || [];
-  const total = (state.queueTotal || 0) + jobs.length;
-  if (sum) sum.textContent = total ? `共 ${total} 条` : '';
-  const label = { pending: '待领取', locked: '已锁定', running: '正在执行', produced: '已完成·待校验', verified: '已完成', done: '已完成', failed: '失败', error: '错误', withdrawn: '已撤回', cancelled: '已取消', deleted: '已删除' };
-  const tone = (st) => (st === 'verified' || st === 'done') ? 'text-ios-green' : (['failed', 'error'].includes(st) ? 'text-ios-red'
-    : (['running', 'locked'].includes(st) ? 'text-ios-blue' : 'text-ios-gray'));
-  const prio = (st) => ({ running: 0, locked: 1, pending: 2, produced: 3, error: 4, failed: 5, verified: 6, done: 6, withdrawn: 7, cancelled: 8, deleted: 9 }[st] ?? 9);
   const rows = [];
   for (const t of qtasks) rows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) rows.push({ kind: 'job', id: j.id, status: j.status, j });
-  rows.sort((a, b) => (prio(a.status) - prio(b.status)) || (b.id - a.id));
+  rows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (b.id - a.id));
+  if (sum) {
+    if (!rows.length) { sum.innerHTML = ''; }
+    else {
+      const counts = {};
+      for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+      sum.innerHTML = Object.keys(counts)
+        .sort((a, b) => (QUEUE_PRIO[a] ?? 9) - (QUEUE_PRIO[b] ?? 9) || b.localeCompare(a))
+        .map((st) => { const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
+          return `<span class="inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white" style="background:${c.bg}">${esc(c.label)} ${counts[st]}</span>`; })
+        .join(' ');
+    }
+  }
   if (!rows.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
   box.innerHTML = rows.map((row) => {
     const isQ = row.kind === 'queue';
     const it = isQ ? row.t : row.j;
     const st = row.status;
-    const when = it.created_at ? new Date(it.created_at).toLocaleString('zh-CN') : '';
+    const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
     const idLabel = isQ ? `#${it.id}` : `job#${it.id}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
-    const sub = isQ
-      ? [it.instance ? `实例 ${it.instance}` : '', `尝试 ${it.attempts}/${it.max_attempts}`,
-         it.comfy_prompt_id ? it.comfy_prompt_id.slice(0, 8) : ''].filter(Boolean).join(' · ')
-      : [it.kind || 'job', it.slot || '', it.dsh_session ? '会话 ' + String(it.dsh_session).slice(8, 16) : ''].filter(Boolean).join(' · ');
+    const when = it.created_at ? new Date(it.created_at) : null;
+    const whenText = when ? `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
     const title = isQ ? (it.message || '') : (it.title || '');
-    // 红字错误只在失败/错误状态显示（截断）；完整信息收在「详情」里
-    const errText = ['failed', 'error'].includes(st) ? (isQ ? (it.error || '') : (it.error || it.result || '')) : '';
-    const detail = isQ ? [it.error, it.result].filter(Boolean).join('\n') : [it.result, it.error].filter(Boolean).join('\n');
+    const subParts = isQ
+      ? [it.instance ? `实例 ${it.instance}` : '', `尝试 ${it.attempts}/${it.max_attempts}`,
+         it.comfy_prompt_id ? `prompt ${it.comfy_prompt_id.slice(0, 8)}` : '']
+      : [it.kind || 'job', it.slot || '', it.dsh_session ? `会话 ${String(it.dsh_session).slice(8, 16)}` : ''];
+    const sub = subParts.filter(Boolean).join(' · ');
+    const errText = ['failed', 'error'].includes(st) ? (isQ ? (it.error || '') : (it.error || it.result || '')).replace(/\s+/g, ' ') : '';
+    const detail = (isQ ? [it.error, it.result] : [it.result, it.error]).filter(Boolean).join('\n');
     const arts = isQ ? (it.artifacts || []).map((a) =>
-      `<a class="btn-tiny" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
-    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
-      <div class="flex items-center gap-2 text-[12px]">
-        <span class="font-mono shrink-0">${idLabel}</span>
-        <span class="${tone(st)} shrink-0">${esc(label[st] || st)}</span>
-        <span class="truncate text-[10px] text-ios-gray">${esc(sub)}</span>
-        <span class="ml-auto shrink-0 font-mono text-[10px] text-ios-gray">${esc(when)}</span>
+      `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
+    return `<div class="flex items-stretch gap-2 overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
+      <span class="w-1 shrink-0" style="background:${c.bg}"></span>
+      <div class="min-w-0 flex-1 py-1.5">
+        <div class="flex items-center gap-1.5 text-[12px] leading-5">
+          <span class="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold text-white" style="background:${c.bg}">${esc(c.label)}</span>
+          <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
+          <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
+          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)}</span>
+        </div>
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
+          <span>${esc(sub)}</span>
+          ${arts ? `<span>${arts}</span>` : ''}
+        </div>
+        ${errText ? `<div class="mt-0.5 truncate text-[11px] text-ios-red">${esc(errText.slice(0, 80))}</div>` : ''}
+        ${(detail && detail.length > 80) ? `<details class="mt-0.5 text-[10px] text-ios-gray"><summary class="cursor-pointer">详情</summary><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all">${esc(detail.slice(0, 1200))}</pre></details>` : ''}
       </div>
-      <div class="flex items-center gap-2">
-        <div class="min-w-0 flex-1 truncate text-[12px]">${esc(title)}</div>
-        ${canRetry ? `<button class="btn-tiny shrink-0" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
-        ${live ? `<button class="btn-tiny shrink-0" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
+      <div class="flex shrink-0 items-center gap-1 pr-2">
+        ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
+        ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
       </div>
-      ${errText ? `<div class="text-[11px] text-ios-red break-all">${esc(errText.slice(0, 90))}</div>` : ''}
-      ${(detail && detail.length > 90) ? `<details class="text-[11px] text-ios-gray"><summary class="cursor-pointer">详情</summary><pre class="whitespace-pre-wrap break-all text-[10px]">${esc(detail.slice(0, 1200))}</pre></details>` : ''}
-      ${arts ? `<div class="flex flex-wrap gap-1">${arts}</div>` : ''}
     </div>`;
   }).join('');
 }
