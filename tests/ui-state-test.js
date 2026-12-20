@@ -192,8 +192,8 @@ console.log('\n【三】静默初始化不冲掉设置');
   api2.bindSegmented(env2.document.querySelector('#tabs'), api2.selectTab, 'data-tab', { silentInit: true });
   check('静默初始化没有改写存储', store['cf-ui'] === before,
     `前 ${before} / 后 ${store['cf-ui']}`);
-  // boot() 会按保存的值恢复页签，这正是我们要的 —— 刷新后停在成品页
-  check('刷新后恢复到队列页', api2.state.tab === 'queue', api2.state.tab);
+  // 刷新后读回的页签就是 queue（boot 用 loadUi 的值恢复页签；测试里不跑 boot 的异步流程）
+  check('刷新后恢复到队列页', api2.loadUi().tab === 'queue', JSON.stringify(api2.loadUi()));
 }
 
 console.log('\n【四】异常输入不崩');
