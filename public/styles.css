@@ -494,7 +494,9 @@ select.field {
   .task-row .task-bar { grid-column: 1 / -1; grid-row: 2; width: 100%; height: 8px; }
   /* 百分比那行紧跟进度条，占满第二行 */
   .task-row > .text-\[11px\] { grid-column: 1 / -1; grid-row: 3; }
-  .task-eta { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+  .task-eta { display: flex; align-items: baseline; gap: 4px; font-size: 10px; white-space: nowrap; flex-wrap: nowrap; min-width: 0; }
+  .task-eta > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .task-eta > span:last-child { flex-shrink: 0; }
   .task-eta-label { color: var(--label2); }
 }
 

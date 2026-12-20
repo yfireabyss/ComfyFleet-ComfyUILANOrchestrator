@@ -1,0 +1,23 @@
+{
+  "1": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": "asr_test_zh.wav"
+    },
+    "_meta": {
+      "title": "加载测试音频（ComfyUI input 目录）"
+    }
+  },
+  "2": {
+    "class_type": "SpeechSenseVoiceASR",
+    "inputs": {
+      "audio": ["1", 0],
+      "language": "zh",
+      "use_itn": true,
+      "filename_prefix": "queue_asr"
+    },
+    "_meta": {
+      "title": "SenseVoice 中文识别"
+    }
+  }
+}

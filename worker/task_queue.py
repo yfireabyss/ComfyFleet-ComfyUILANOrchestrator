@@ -419,7 +419,8 @@ def on_comfy_done(record, serv):
     uploaded = 0
     errors = []
     for node_out in outputs.values():
-        for kind in ("images", "gifs", "videos", "audio"):
+        # files：通用文件产物（如 speech 节点的 ASR 转写 txt），同样走 /view 下载上传
+        for kind in ("images", "gifs", "videos", "audio", "files"):
             for it in (node_out.get(kind) or []):
                 fn = it.get("filename")
                 if not fn:

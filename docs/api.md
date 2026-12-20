@@ -353,3 +353,19 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
      `{"type":"client-request","rpcId":"<uuid>","method":"session/prompt","payload":{"args":{"request":{"requestId":"...","sessionId":"session-...","mode":"queue","content":[{"type":"text","text":"..."}],"clientTimeZone":"Asia/Shanghai"}}}}`（Cookie 头）
   4) 成功返回 `{"result":{"ok":true,"value":{"accepted":true}}}`
 - job-mcp `/notify` 与 task 校验唤醒循环的 `wake_text` 都先试 headless，失败自动回退 web_wake（实测 web 会话通知返回 ok）
+
+## 语音节点（ComfyUI TTS / ASR，2026-12-20）
+
+原 speech 服务的 Kokoro-zh TTS 与 SenseVoiceSmall ASR 已迁为 ComfyUI 自定义节点，
+两个实例（4070/5060ti）均在 `custom_nodes/comfyui-speech`，模型共享
+`E:\05-Models\speech\{kokoro-zh,sensevoice}`：
+
+- `SpeechKokoroTTS`：`text` + `voice`（zf_001 等 103 个）+ `speed` → AUDIO + 保存
+  `output/speech/tts_<prefix>.wav`（UI `audio`）。
+- `SpeechSenseVoiceASR`：`audio`(AUDIO) 或 `audio_path` + `language` → `text` + 保存
+  `output/speech/asr_<prefix>.txt`（UI `text` + `files`）。
+- 工作流：`workflows/speech_tts.json`、`workflows/speech_asr.json`、
+  `workflows/speech_tts_asr.json`，均可通过 `/api/queue-tasks` 提交。
+- worker 产物收集新增 `files` 类（ASR txt），worker 版本 `2026.12.20-39`。
+
+节点、模型、依赖与队列实测详见 `docs/语音节点-speech.md`。
