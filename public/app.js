@@ -1681,17 +1681,11 @@ function renderProducts() {
     const isVid = extVid || (!extImg && !extAud && kind === 'videos');
     const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
-    let media = '';
-    if (url && isImg) media = `<img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full rounded-lg bg-black/10 object-contain" style="max-height:200px" />`;
-    else if (url && isVid) media = `<video src="${esc(url)}" controls preload="metadata" muted playsinline class="w-full rounded-lg bg-black object-contain" style="max-height:200px"></video>`;
-    else if (url && isAud) media = `<audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio>`;
-    else media = `<div class="flex h-[120px] items-center justify-center rounded-lg bg-black/10 text-[11px] text-ios-gray">${esc((fn.split('.').pop() || 'file').toUpperCase())}</div>`;
-    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2 space-y-1">
-      ${media}
-      <div class="text-[11px] break-all">${esc(fn)}</div>
-      <div class="text-[10px] text-ios-gray">${esc(it.worker || '')}${it.instance ? ' · ' + esc(it.instance) : ''} · ${esc(shortTime(it.completed))}</div>
-      ${url ? `<a class="btn-tiny inline-block" href="${esc(url)}" target="_blank" rel="noopener">下载 / 打开</a>` : ''}
-    </div>`;
+    // 卡片只放预览本体（点击打开原文件），信息能省就省
+    if (url && isImg) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" /></a>`;
+    if (url && isVid) return `<video src="${esc(url)}" controls preload="metadata" muted playsinline title="${esc(fn)}" class="w-full overflow-hidden rounded-xl bg-black object-contain" style="max-height:240px"></video>`;
+    if (url && isAud) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a>`;
+    return `<a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a>`;
   }).join('');
 }
 
