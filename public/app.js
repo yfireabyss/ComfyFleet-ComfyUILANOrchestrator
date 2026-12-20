@@ -381,21 +381,19 @@ function renderOverview() {
   let maxCpu = 0;
   let maxGpuTemp = 0;
   let running = 0;
-  let queued = 0;
   for (const m of machines) {
     const host = m.host || {};
     maxCpu = Math.max(maxCpu, host.cpu?.total || 0);
     for (const g of m.gpus || []) maxGpuTemp = Math.max(maxGpuTemp, g.temp_c || 0);
     for (const c of m.comfy || []) {
-      running += c.queue_running?.length || 0;
-      queued += c.queue_pending?.length || 0;
+      if (c.current) running += 1;
     }
   }
   const cards = [
-    { label: '在线机器', value: `${online}/${machines.length}`, tone: online === machines.length ? 'good' : 'bad' },
+    { label: 'Worker 在线', value: `${online}/${machines.length}`, tone: online === machines.length ? 'good' : 'bad' },
     { label: 'CPU 峰值', value: `${Math.round(maxCpu)}%`, tone: maxCpu > 85 ? 'warn' : '' },
     { label: 'GPU 最高温', value: maxGpuTemp ? `${Math.round(maxGpuTemp)}°` : '—', tone: maxGpuTemp > 85 ? 'bad' : maxGpuTemp > 75 ? 'warn' : 'good' },
-    { label: '运行/排队', value: `${running}/${queued}`, tone: running ? 'good' : '' },
+    { label: '采样中的任务', value: `${running}`, tone: running ? 'good' : '' },
   ];
   box.innerHTML = cards.map((c) =>
     `<div class="stat ${c.tone}"><span class="stat-value">${esc(c.value)}</span>` +
@@ -405,7 +403,7 @@ function renderOverview() {
   if (summary) {
     summary.classList.toggle('hidden', machines.length === 0);
     const dot = summary.querySelector('span[data-count]');
-    if (dot) dot.textContent = `${online}/${machines.length} 在线 · ${running} 个任务在跑`;
+    if (dot) dot.textContent = `Worker ${online}/${machines.length} 在线 · ${running} 个任务在跑`;
   }
 }
 
@@ -793,7 +791,7 @@ function renderTasks() {
     return `<div class="recent-row">
       <button class="recent-file recent-link" data-preview="${idx}"
         title="${esc(it.filename)}">${esc(it.filename)}</button>
-      <span class="recent-tail text-ios-gray">${esc(it.instance)} · ${shortTime(it.completed)}</span>
+      <span class="recent-tail text-ios-gray">${it.machine ? esc(it.machine) + ' · ' : ''}${esc(it.instance)} · ${shortTime(it.completed)}</span>
       <span class="recent-actions">
         <button class="recent-preview" data-preview="${idx}"
           title="预览 ${esc(it.filename)}">预览</button>
@@ -847,7 +845,7 @@ function renderFailures() {
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[12px]">
           <span class="font-mono font-medium">${esc(pid.slice(0, 8))}</span>
-          <span class="text-ios-gray">${esc(it.instance || '')}</span>
+          <span class="text-ios-gray">${esc(it.machine || '')}${it.instance ? ' · ' + esc(it.instance) : ''}</span>
           <span class="text-ios-gray">${esc(fmtFailTime(it.finished_at))}</span>
           <span class="text-ios-gray">${esc(fmtDuration(it.duration_s))}</span>
         </div>
@@ -1063,7 +1061,7 @@ function renderArchive() {
         <span class="text-[12px] font-semibold">${r.duration_s ?? '—'} 秒</span>
       </div>
       <div class="mt-1 flex flex-wrap gap-x-3 text-[11px] text-ios-gray">
-        <span>${esc(r.instance || '')}</span>
+        <span>${esc(r.worker || '')}${r.instance ? ' · ' + esc(r.instance) : ''}</span>
         ${when ? `<span>${esc(when)}</span>` : ''}
         <span>${(r.timeline || []).length} 个节点</span>
         ${samples ? `<span>${samples} 帧主机采样</span>` : ''}

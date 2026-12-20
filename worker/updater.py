@@ -122,13 +122,38 @@ def startup_guard(serv, name):
     return False
 
 
+def _local_ip_towards(serv):
+    """本机连 serv 时用的源 IP（哪个网段能到 serv 就报哪个 —— 如 192.168.188.x）。
+
+    socket.gethostbyname(hostname) 可能给出别的网卡（家宽 192.168.1.x），
+    不是 worker 实际连 serv 的地址，所以用 UDP connect 看路由出口。
+    """
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(serv)
+        host = u.hostname
+        port = u.port or 80
+        if not host:
+            return ""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((host, port))
+            return sock.getsockname()[0]
+        finally:
+            sock.close()
+    except Exception:
+        return ""
+
+
 def register(serv, name):
     """启动时向 serv 登记（主机标识 + 版本 + 主机名/IP）。"""
     from version import VERSION
-    try:
-        ip = socket.gethostbyname(socket.gethostname())
-    except Exception:
-        ip = ""
+    ip = _local_ip_towards(serv)
+    if not ip:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            ip = ""
     try:
         return _http_json(serv.rstrip("/") + "/api/worker/register",
                           {"name": name, "hostname": socket.gethostname(),

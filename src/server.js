@@ -440,7 +440,12 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const name = String(body?.name || '').trim();
     if (!name) return sendJson(res, 400, { error: '缺少 name（主机标识）' });
-    try { await taskStore.workerRegister(body); } catch { /* 库暂不可用也不挡登记 */ }
+    // IP 以连接来源为准（worker 连 serv 用的网卡地址，如 192.168.188.7）；
+    // body.ip 仅作本机回环/代理场景的回退
+    let ip = String(body?.ip || '');
+    const remote = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    if (remote && remote !== '127.0.0.1' && remote !== '::1') ip = remote;
+    try { await taskStore.workerRegister({ ...(body || {}), ip }); } catch { /* 库暂不可用也不挡登记 */ }
     const manifest = workerReleaseManifest();
     const current = String(body?.version || '');
     const out = { ok: true, version: manifest?.version || '' };
