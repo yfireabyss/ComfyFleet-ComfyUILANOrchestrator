@@ -29,7 +29,7 @@ const base = { graph_steps: 120, graph_frames: 1356, segment_count: 6, video_wor
     pending_phases: { 采样: 1, 'VAE 解码': 1 }, task_start: 1 };
   const eta = computeEta(raw, 1000 + 1000);
   const samp = (eta.breakdown || []).find((b) => b.phase === '采样');
-  check('非采样阶段剩余采样按 1/6 帧算', !!samp && Math.abs((656 * 8.85 + 8) - (eta.eta_s)) < 400, JSON.stringify(eta.breakdown));
+  check('非采样阶段剩余采样按 1/6 帧算（226/1356 帧）', !!samp && samp.detail.includes('226/1356') && samp.seconds === 880, JSON.stringify(samp));
 }
 // 4) overall_percent / task_elapsed_s（enrichSnapshot）
 {
