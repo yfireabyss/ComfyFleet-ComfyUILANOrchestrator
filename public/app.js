@@ -1410,6 +1410,27 @@ async function loadComfyMgmt() {
   }
 }
 
+async function loadQueueTasks() {
+  try {
+    // 统一列表：队列任务 + jobs 全部拉下来（客户端过滤日期并按状态排序、分页）
+    const from = state.queueDateFrom ? new Date(state.queueDateFrom + 'T00:00:00+08:00').getTime() : null;
+    const to = state.queueDateTo ? new Date(state.queueDateTo + 'T00:00:00+08:00').getTime() + 86400000 : null;
+    const inRange = (at) => {
+      at = Number(at) || 0;
+      if (from !== null && at < from) return false;
+      if (to !== null && at >= to) return false;
+      return true;
+    };
+    const [qd, jd] = await Promise.all([
+      api('api/queue-tasks?limit=200&offset=0').catch(() => ({ tasks: [] })),
+      api('api/jobs?limit=200').catch(() => ({ jobs: [] })),
+    ]);
+    state.queueTasks = (qd.tasks || []).filter((t) => inRange(t.created_at));
+    state.queueJobs = (jd.jobs || []).filter((j) => inRange(j.created_at));
+    renderQueueTasks();
+  } catch { /* ignore */ }
+}
+
 function renderComfyMgmt() {
   const box = $('#comfy-mgmt');
   if (!box) return;
