@@ -1104,6 +1104,22 @@ async function handleApi(req, res, url) {
 
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
   // job-mcp 启动时调用：回收上一次 job-mcp 进程中断遗留的 running job
+  // 三个 serv 执行对话（11/12/13-serv任务N）登记/查询
+  if (route === '/api/job-sessions' && req.method === 'GET') {
+    try { return sendJson(res, 200, { slots: await taskStore.listJobSessions() }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  if (route === '/api/job-sessions' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { return sendJson(res, 200, { ok: true, slots: await taskStore.setJobSessions(b?.slots || []) }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  if (route.startsWith('/api/jobs/') && route.endsWith('/assign') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/assign'.length));
+    const b = await readBody(req);
+    try { await taskStore.setJobSlot(id, b?.slot || '', b?.session || ''); return sendJson(res, 200, { ok: true }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   if (route.startsWith('/api/jobs/') && route.endsWith('/wake-claim') && req.method === 'POST') {
     const id = Number(route.slice('/api/jobs/'.length, -'/wake-claim'.length));
     try { return sendJson(res, 200, { ok: true, claimed: await taskStore.claimJobWake(id) }); }

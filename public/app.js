@@ -44,6 +44,7 @@ const state = {
   mcps: [],
   jobs: [],
   queueTasks: [],
+  queueJobs: [],
   queueTotal: 0,
   queuePage: 0,
   queueLimit: 20,
@@ -1551,6 +1552,8 @@ function renderJobs() {
     box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有 job。</p>';
     return;
   }
+  const prio = (st) => ({ running: 0, pending: 1, failed: 2, done: 3, cancelled: 4 }[st] ?? 9);
+  items.sort((a, b) => (prio(a.status) - prio(b.status)) || (b.id - a.id));
   const label = { pending: '待执行', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消' };
   const tone = (st) => st === 'done' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red' : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
   box.innerHTML = items.map((j) => {
@@ -1561,6 +1564,7 @@ function renderJobs() {
         <span class="font-mono">#${j.id}</span>
         <span class="${tone(j.status)}">${esc(label[j.status] || j.status)}</span>
         <span class="text-ios-gray">${esc(j.kind || '')}</span>
+        ${j.slot ? `<span class="text-ios-gray">${esc(j.slot)}</span>` : ''}
         <span class="font-medium">${esc(j.title || '')}</span>
         <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}</span>
         ${live ? `<button class="btn-tiny" data-action="cancel-job" data-job-id="${j.id}">取消</button>` : ''}
@@ -1582,6 +1586,17 @@ async function loadQueueTasks() {
     const data = await api('api/queue-tasks?' + q.toString());
     state.queueTasks = data.tasks || [];
     state.queueTotal = Number(data.total) || 0;
+    try {
+      const jd = await api('api/jobs?limit=40');
+      const from = state.queueDateFrom ? new Date(state.queueDateFrom + 'T00:00:00+08:00').getTime() : null;
+      const to = state.queueDateTo ? new Date(state.queueDateTo + 'T00:00:00+08:00').getTime() + 86400000 : null;
+      state.queueJobs = (jd.jobs || []).filter((j) => {
+        const at = Number(j.created_at) || 0;
+        if (from !== null && at < from) return false;
+        if (to !== null && at >= to) return false;
+        return true;
+      });
+    } catch { state.queueJobs = []; }
     const pages = Math.max(1, Math.ceil(state.queueTotal / state.queueLimit));
     if (state.queuePage >= pages) { state.queuePage = pages - 1; return loadQueueTasks(); }
     renderQueueTasks();
@@ -1600,31 +1615,57 @@ function renderQueueTasks() {
   const box = $('#queue-task-list');
   const sum = $('#queue-summary');
   if (!box) return;
-  const items = state.queueTasks || [];
-  if (sum) sum.textContent = state.queueTotal ? `共 ${state.queueTotal} 条` : '';
-  if (!items.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
-  const label = { pending: '待领取', running: '执行中', produced: '已产出·待校验', verified: '已验证完成', failed: '失败', cancelled: '已取消' };
-  const tone = (st) => st === 'verified' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red'
+  const qtasks = state.queueTasks || [];
+  const jobs = state.queueJobs || [];
+  const total = (state.queueTotal || 0) + jobs.length;
+  if (sum) sum.textContent = total ? `共 ${total} 条` : '';
+  const label = { pending: '待领取', running: '执行中', produced: '已产出·待校验', verified: '已验证完成', done: '已完成', failed: '失败', cancelled: '已取消' };
+  const tone = (st) => (st === 'verified' || st === 'done') ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red'
     : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
-  box.innerHTML = items.map((t) => {
-    const when = t.created_at ? new Date(t.created_at).toLocaleString('zh-CN') : '';
-    const arts = (t.artifacts || []).map((a) =>
-      `<a class="btn-tiny" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ');
-    const live = t.status === 'pending' || t.status === 'running' || t.status === 'produced';
+  const prio = (st) => ({ running: 0, pending: 1, produced: 2, failed: 3, verified: 4, done: 4, cancelled: 5 }[st] ?? 9);
+  const rows = [];
+  for (const t of qtasks) rows.push({ kind: 'queue', id: t.id, status: t.status, t });
+  for (const j of jobs) rows.push({ kind: 'job', id: j.id, status: j.status, j });
+  rows.sort((a, b) => (prio(a.status) - prio(b.status)) || (b.id - a.id));
+  if (!rows.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
+  box.innerHTML = rows.map((row) => {
+    if (row.kind === 'queue') {
+      const t = row.t;
+      const when = t.created_at ? new Date(t.created_at).toLocaleString('zh-CN') : '';
+      const arts = (t.artifacts || []).map((a) =>
+        `<a class="btn-tiny" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ');
+      const live = t.status === 'pending' || t.status === 'running' || t.status === 'produced';
+      return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
+        <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
+          <span class="font-mono">#${t.id}</span>
+          <span class="${tone(t.status)}">${esc(label[t.status] || t.status)}</span>
+          <span class="text-ios-gray">${esc(t.instance || '')}${t.target_instance ? '（目标 ' + esc(t.target_instance) + '）' : ''}</span>
+          <span class="text-ios-gray">尝试 ${t.attempts}/${t.max_attempts}</span>
+          ${t.comfy_prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(t.comfy_prompt_id.slice(0, 8))}</span>` : ''}
+          <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(when)}</span>
+          ${t.status === 'failed' || t.status === 'cancelled' ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${t.id}">重试</button>` : ''}
+          ${live ? `<button class="btn-tiny" data-action="cancel-queue-task" data-queue-id="${t.id}">取消</button>` : ''}
+        </div>
+        ${t.message ? `<div class="text-[11px] text-ios-gray">${esc(t.message)}</div>` : ''}
+        ${t.error ? `<div class="text-[11px] text-ios-red break-all">${esc(t.error.slice(0, 200))}</div>` : ''}
+        ${arts ? `<div class="flex flex-wrap gap-1">${arts}</div>` : ''}
+      </div>`;
+    }
+    const j = row.j;
+    const when = j.created_at ? new Date(j.created_at).toLocaleString('zh-CN') : '';
+    const live = j.status === 'pending' || j.status === 'running';
     return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
       <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
-        <span class="font-mono">#${t.id}</span>
-        <span class="${tone(t.status)}">${esc(label[t.status] || t.status)}</span>
-        <span class="text-ios-gray">${esc(t.instance || '')}${t.target_instance ? '（目标 ' + esc(t.target_instance) + '）' : ''}</span>
-        <span class="text-ios-gray">尝试 ${t.attempts}/${t.max_attempts}</span>
-        ${t.comfy_prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(t.comfy_prompt_id.slice(0, 8))}</span>` : ''}
+        <span class="font-mono">job#${j.id}</span>
+        <span class="${tone(j.status)}">${esc(label[j.status] || j.status)}</span>
+        <span class="text-ios-gray">${esc(j.kind || '')}</span>
+        ${j.slot ? `<span class="text-ios-gray">${esc(j.slot)}</span>` : ''}
+        <span class="font-medium">${esc(j.title || '')}</span>
         <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(when)}</span>
-        ${t.status === 'failed' || t.status === 'cancelled' ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${t.id}">重试</button>` : ''}
-        ${live ? `<button class="btn-tiny" data-action="cancel-queue-task" data-queue-id="${t.id}">取消</button>` : ''}
+        ${live ? `<button class="btn-tiny" data-action="cancel-job" data-job-id="${j.id}">取消</button>` : ''}
       </div>
-      ${t.message ? `<div class="text-[11px] text-ios-gray">${esc(t.message)}</div>` : ''}
-      ${t.error ? `<div class="text-[11px] text-ios-red break-all">${esc(t.error.slice(0, 200))}</div>` : ''}
-      ${arts ? `<div class="flex flex-wrap gap-1">${arts}</div>` : ''}
+      ${j.error ? `<div class="text-[11px] text-ios-red break-all">${esc(j.error.slice(0, 200))}</div>` : ''}
+      ${j.result ? `<div class="text-[11px] text-ios-gray break-all">结果：${esc(j.result.slice(0, 200))}</div>` : ''}
     </div>`;
   }).join('');
 }

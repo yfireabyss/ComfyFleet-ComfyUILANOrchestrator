@@ -16,6 +16,7 @@
 三、兼容旧接口：POST /fix（incident 形态，等同提交 comfy-fix job）；GET /health
 四、启动时登记/心跳 serv；自动更新走 serv 签名清单（launcher.py/updater.py）
 """
+import glob
 import json
 import os
 import shutil
@@ -66,6 +67,221 @@ def _save_session_id(sid):
         os.replace(tmp, SESSION_FILE)
     except Exception:
         pass
+
+
+SLOTS_FILE = os.environ.get("CF_JOB_MCP_SLOTS_FILE") or os.path.join(_job_root(), "job_sessions.json")
+TASKS_FILE = os.environ.get("CF_JOB_MCP_TASKS_FILE") or os.path.join(_job_root(), "job_tasks.json")
+SLOT_NAMES = ["11-serv任务1", "12-serv任务2", "13-serv任务3"]
+_SLOTS = []            # [{name, session_id, busy, job_id}]
+_SLOT_COND = threading.Condition()
+_LOCAL_TASKS = {}      # job id → 本地任务记录（任务列表/队列，重启后靠它续跑）
+_LOCAL_TASKS_LOCK = threading.Lock()
+
+
+def _slots_load():
+    try:
+        with open(SLOTS_FILE, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d.get("slots") if isinstance(d, dict) else []
+    except Exception:
+        return []
+
+
+def _slots_save():
+    try:
+        tmp = SLOTS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"slots": [{"name": s["name"], "session_id": s["session_id"]} for s in _SLOTS],
+                       "updated_at": int(time.time() * 1000)}, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, SLOTS_FILE)
+    except Exception:
+        pass
+
+
+def _session_dirs(sid):
+    try:
+        return [d for d in glob.glob(os.path.expanduser(f"~/.dsh/sessions/*/session-{sid}")) if os.path.isdir(d)]
+    except Exception:
+        return []
+
+
+def _session_exists(sid):
+    return bool(sid) and bool(_session_dirs(sid))
+
+
+def _session_cwd(sid):
+    """会话所属的工作目录（唤醒时用，会话必须在它自己的项目目录下被 dsh 打开）。"""
+    try:
+        uuid = str(sid)
+        if uuid.startswith("session-"):
+            uuid = uuid[len("session-"):]
+        p = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return str((d.get("record") or {}).get("identity", {}).get("cwd") or "")
+    except Exception:
+        return ""
+
+
+def _set_session_title(sid, title):
+    """给会话改标题：在 session.v4.jsonl.zstd 追加 session/title 事件 + 同步 projcache。"""
+    dirs = _session_dirs(sid)
+    if not dirs:
+        return False
+    f = os.path.join(dirs[0], "session.v4.jsonl.zstd")
+    try:
+        raw = subprocess.run(["zstdcat", f], capture_output=True, timeout=20).stdout.decode("utf-8", "replace")
+        lines = [ln for ln in raw.splitlines() if ln.strip()]
+        last_seq = 0
+        for ln in lines:
+            try:
+                last_seq = max(last_seq, int(json.loads(ln).get("seq") or 0))
+            except Exception:
+                continue
+        seq = last_seq + 1
+        now = int(time.time() * 1000)
+        lines.append(json.dumps({"type": "session/title", "seq": seq, "time": now,
+                                 "data": {"title": str(title), "messageSeqs": [], "source": {"kind": "user"}}},
+                                ensure_ascii=False))
+        comp = subprocess.run(["zstd", "-q", "-c"], input=("\n".join(lines) + "\n").encode("utf-8"),
+                              capture_output=True, timeout=30).stdout
+        tmp = f + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(comp)
+        os.replace(tmp, f)
+        uuid = sid[len("session-"):] if str(sid).startswith("session-") else str(sid)
+        pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+        if os.path.exists(pc):
+            with open(pc, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            rows = (d.get("record") or {}).get("rows")
+            if isinstance(rows, dict):
+                rows["title"] = {"ver": 1, "seq": seq, "val": str(title)}
+                rows["titleSnapshot"] = {"ver": 1, "seq": seq, "val": {
+                    "title": str(title), "messageSeqs": [], "source": {"kind": "user"},
+                    "eventSeq": seq, "updatedAt": now}}
+                tmp2 = pc + ".tmp"
+                with open(tmp2, "w", encoding="utf-8") as fh:
+                    json.dump(d, fh, ensure_ascii=False)
+                os.replace(tmp2, pc)
+        return True
+    except Exception as exc:
+        print(f"[job-mcp] 设置会话标题失败 {sid}: {exc}", flush=True)
+        return False
+
+
+def _dsh_new_session(prompt, timeout=180):
+    """新建一个 DSH 会话（headless 跑一轮），返回 session id。"""
+    try:
+        env = os.environ.copy()
+        env.setdefault("HOME", "/home/fireabyss")
+        r = subprocess.run(_dsh_cmd(prompt, ""), cwd=PROJECT_DIR, env=env,
+                           capture_output=True, text=True, timeout=timeout)
+        sid, _text, _kind = _parse_events(r.stdout or "")
+        if sid:
+            return sid
+        for line in (r.stdout or "").splitlines():
+            if '"type":"session"' in line.replace(" ", ""):
+                try:
+                    obj = json.loads(line)
+                    if obj.get("sessionId"):
+                        return str(obj["sessionId"])
+                except Exception:
+                    continue
+    except Exception as exc:
+        print(f"[job-mcp] 新建 DSH 会话失败: {exc}", flush=True)
+    return ""
+
+
+def _new_slot_session(name):
+    sid = _dsh_new_session(f"你是 ComfyFleet 的 serv 任务执行对话「{name}」。这是初始化，回复 OK 即可。")
+    if sid:
+        _set_session_title(sid, name)
+    return sid
+
+
+def _ensure_slots(serv=None):
+    """启动时确保三个 serv 执行对话存在（有就复用、没有就拉起），并改标题、登记到 serv。"""
+    global _SLOTS
+    old = {str(s.get("name")): str(s.get("session_id") or "") for s in _slots_load() if s.get("name")}
+    slots = []
+    for name in SLOT_NAMES:
+        sid = old.get(name, "")
+        if not _session_exists(sid):
+            sid = _new_slot_session(name)
+        slots.append({"name": name, "session_id": sid, "busy": False, "job_id": None})
+        print(f"[job-mcp] 执行对话 {name} → {sid or '创建失败'}", flush=True)
+    with _SLOT_COND:
+        _SLOTS[:] = slots
+        _SLOT_COND.notify_all()
+    _slots_save()
+    if serv and any(s["session_id"] for s in slots):
+        try:
+            _serv_json("/api/job-sessions", {"slots": [{"name": s["name"], "session_id": s["session_id"]}
+                                                       for s in slots if s["session_id"]]}, timeout=10)
+        except Exception:
+            pass
+
+
+def _acquire_slot(jid):
+    """按 11→12→13 顺序取第一个空闲对话；都忙就等。"""
+    with _SLOT_COND:
+        while True:
+            for s in _SLOTS:
+                if not s["busy"] and s["session_id"]:
+                    s["busy"] = True
+                    s["job_id"] = jid
+                    return s
+            _SLOT_COND.wait(timeout=5)
+
+
+def _release_slot(slot):
+    with _SLOT_COND:
+        for s in _SLOTS:
+            if s.get("name") == slot.get("name"):
+                s["busy"] = False
+                s["job_id"] = None
+        _SLOT_COND.notify_all()
+
+
+def _recreate_slot_session(slot):
+    sid = _new_slot_session(slot.get("name") or "serv任务")
+    if sid:
+        with _SLOT_COND:
+            for s in _SLOTS:
+                if s.get("name") == slot.get("name"):
+                    s["session_id"] = sid
+        slot["session_id"] = sid
+        _slots_save()
+    return sid
+
+
+def _tasks_load():
+    global _LOCAL_TASKS
+    try:
+        with open(TASKS_FILE, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        _LOCAL_TASKS = d if isinstance(d, dict) else {}
+    except Exception:
+        _LOCAL_TASKS = {}
+
+
+def _tasks_save():
+    try:
+        tmp = TASKS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(_LOCAL_TASKS, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, TASKS_FILE)
+    except Exception:
+        pass
+
+
+def _local_task_set(jid, **kw):
+    with _LOCAL_TASKS_LOCK:
+        cur = _LOCAL_TASKS.setdefault(str(jid), {})
+        cur.update(kw)
+        cur["updated_at"] = int(time.time() * 1000)
+        _tasks_save()
 
 
 def _dsh_cmd(prompt, sid):
@@ -262,8 +478,9 @@ def _wake_conversation(job):
            f"结果摘要：{result or '（无）'}")
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
+    cwd = _session_cwd(conv) or PROJECT_DIR
     try:
-        r = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=600)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         ok = r.returncode == 0
         return ok, (f"已唤醒会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
@@ -272,78 +489,96 @@ def _wake_conversation(job):
 
 
 def _run_job(job, callback):
-    """执行一个 job —— 固定使用同一个 DSH 会话（session-id 持久化在 dsh_session.json）。
-
-    首次无 session-id 运行 → 从 `--json` 的 session 事件里拿到 id 持久化；
-    之后所有 job 都带 `--session-id <固定 id>` 复用同一会话。
-    同一时刻只允许一个 DSH 会话在跑（_JOB_LOCK，任务串行）。
-    如果保存的 session-id 失效（unknown session），自动清掉并重试一次新建。
-    """
+    """执行一个 job：先按 11→12→13 顺序取一个空闲 serv 对话（slot），在它的 DSH 会话里跑 goal。"""
     jid = job.get("id")
     t0 = time.time()
     ok = False
     summary = ""
-    session = _load_session_id()
-    with _JOB_LOCK:
+    slot = _acquire_slot(jid)
+    session = slot["session_id"]
+    _local_task_set(jid, job_id=jid, title=job.get("title") or "", kind=job.get("kind") or "task",
+                    slot=slot["name"], session=session, status="running", started_at=int(t0 * 1000))
+    try:
         _report_status(jid, "running", session)
         try:
-            env = os.environ.copy()
-            env.setdefault("HOME", "/home/fireabyss")
-            for attempt in range(2):
-                use_sid = session if attempt == 0 else ""
-                proc = subprocess.Popen(_dsh_cmd(_job_prompt(job), use_sid),
-                                        cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, text=True)
-                with _LOCK:
-                    _RUNNING[jid] = {"proc": proc}
-                try:
-                    out, _ = proc.communicate(timeout=TIME_LIMIT)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    out, _ = proc.communicate()
-                    out = (out or "") + f"\nFAILED: DSH 执行超时（{TIME_LIMIT}s）"
-                out = (out or "").strip()
-                rc = proc.returncode
-                new_sid, text, kind = _parse_events(out)
-                low = out.lower()
-                session_invalid = any(k in low for k in ("unknown session", "session not found",
-                                                          "no such session", "invalid session"))
-                if rc != 0 and use_sid and attempt == 0 and session_invalid and not new_sid:
-                    # 固定会话失效（被删了）→ 清掉重试一次创建新会话
-                    _save_session_id("")
-                    session = ""
-                    continue
-                if new_sid and new_sid != session:
-                    session = new_sid
-                if session:
-                    _save_session_id(session)
-                summary = text[-700:]
-                # ok 判定：有 DONE 行或最终事件 completed、且没有 FAILED/UNFIXED 行；
-                # （goal-round-driver 在 goal 未标 complete 时会以 rc=1 退出，不能只看 rc）
-                ok = (not _has_failed_line(summary)) and bool(summary.strip()) and ("DONE:" in summary or kind == "completed")
-                print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} session={session}", flush=True)
-                break
-        except Exception as exc:
-            summary = f"运行 DSH 失败: {exc}"
-            ok = False
-        finally:
+            _serv_json(f"/api/jobs/{jid}/assign", {"slot": slot["name"], "session": session}, timeout=10)
+        except Exception:
+            pass
+        env = os.environ.copy()
+        env.setdefault("HOME", "/home/fireabyss")
+        for attempt in range(2):
+            proc = subprocess.Popen(_dsh_cmd(_job_prompt(job), session),
+                                    cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
             with _LOCK:
-                _RUNNING.pop(jid, None)
+                _RUNNING[jid] = {"proc": proc, "slot": slot["name"]}
+            _local_task_set(jid, pid=proc.pid)
+            try:
+                out, _ = proc.communicate(timeout=TIME_LIMIT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, _ = proc.communicate()
+                out = (out or "") + f"\nFAILED: DSH 执行超时（{TIME_LIMIT}s）"
+            out = (out or "").strip()
+            rc = proc.returncode
+            new_sid, text, kind = _parse_events(out)
+            low = out.lower()
+            session_invalid = any(k in low for k in ("unknown session", "session not found",
+                                                      "no such session", "invalid session"))
+            if rc != 0 and session_invalid and attempt == 0 and not new_sid:
+                sid2 = _recreate_slot_session(slot)
+                if sid2:
+                    session = sid2
+                    continue
+            summary = text[-700:]
+            ok = (not _has_failed_line(summary)) and bool(summary.strip()) and ("DONE:" in summary or kind == "completed")
+            print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} 对话={slot['name']} session={session}", flush=True)
+            break
+    except Exception as exc:
+        summary = f"运行 DSH 失败: {exc}"
+        ok = False
+    finally:
+        with _LOCK:
+            _RUNNING.pop(jid, None)
+        _local_task_set(jid, status="done" if ok else "failed", finished_at=int(time.time() * 1000),
+                        ok=ok, summary=summary[-800:])
         _report_result(callback, ok, summary, session)
-        # 完成后唤醒提交该 job 的对话（结果写回 serv 后重新取最新 job，拿 conversation_id/result/status）
+        _release_slot(slot)
+    # 完成后唤醒提交该 job 的对话（结果写回 serv 后重新取最新 job，拿 conversation_id/result/status）
+    try:
+        latest = _serv_json(f"/api/jobs/{jid}")
+        if latest.get("conversation_id"):
+            claim = _serv_json(f"/api/jobs/{jid}/wake-claim", {})
+            if claim.get("claimed"):
+                wok, wd = _wake_conversation(latest)
+                print(f"[job-mcp] job #{jid} wake ok={wok} {str(wd)[:120]}", flush=True)
+                try:
+                    _serv_json(f"/api/jobs/{jid}/wake", {"ok": wok, "detail": wd})
+                except Exception:
+                    pass
+    except Exception as exc:
+        print(f"[job-mcp] job #{jid} 唤醒处理失败: {exc}", flush=True)
+
+
+def _resume_pending(serv=None):
+    """启动续跑：读本地任务表 + serv 上未完成的 job（pending/running），按顺序重新派发（重启不丢任务）。"""
+    try:
+        data = _serv_json("/api/jobs?limit=40", timeout=10)
+    except Exception:
+        data = {}
+    jobs = data.get("jobs") or []
+    for job in reversed(jobs):   # 旧的先跑
         try:
-            latest = _serv_json(f"/api/jobs/{jid}")
-            if latest.get("conversation_id"):
-                claim = _serv_json(f"/api/jobs/{jid}/wake-claim", {})
-                if claim.get("claimed"):
-                    wok, wd = _wake_conversation(latest)
-                    print(f"[job-mcp] job #{jid} wake ok={wok} {str(wd)[:120]}", flush=True)
-                    try:
-                        _serv_json(f"/api/jobs/{jid}/wake", {"ok": wok, "detail": wd})
-                    except Exception:
-                        pass
-        except Exception as exc:
-            print(f"[job-mcp] job #{jid} 唤醒处理失败: {exc}", flush=True)
+            jid = int(job.get("id") or 0)
+            if not jid:
+                continue
+            if job.get("status") in ("pending", "running"):
+                _local_task_set(jid, job_id=jid, title=job.get("title") or "", kind=job.get("kind") or "task",
+                                status="queued")
+                if _start_job(job, f"/api/jobs/{jid}/result"):
+                    print(f"[job-mcp] 启动续跑 job #{jid} ({job.get('status')})", flush=True)
+        except Exception:
+            continue
 
 
 def _cancel_local(jid):
@@ -566,13 +801,18 @@ if __name__ == "__main__":
         raise
     except Exception as exc:
         print(f"[job-mcp] 自动更新检查失败: {exc}", flush=True)
-    # 启动回收：上一次 job-mcp 进程（如自动更新重启）中断时遗留的 running job → 标 failed
-    try:
-        r = _serv_json("/api/jobs/recover", {"reason": "job-mcp 重启中断，请重新提交"})
-        if r.get("recovered"):
-            print(f"[job-mcp] 启动回收僵死 job {r.get('recovered')} 个", flush=True)
-    except Exception as exc:
-        print(f"[job-mcp] 启动回收 job 失败: {exc}", flush=True)
+    # 启动：读本地任务表 → 确保三个 serv 执行对话（11/12/13）在 → 续跑未完成 job（重启不丢任务）
+    _tasks_load()
+    print(f"[job-mcp] 本地任务表已读取 {len(_LOCAL_TASKS)} 条", flush=True)
+
+    def _boot_pool():
+        try:
+            _ensure_slots(serv)
+            _resume_pending(serv)
+        except Exception as exc:
+            print(f"[job-mcp] 启动恢复执行对话/续跑失败: {exc}", flush=True)
+
+    threading.Thread(target=_boot_pool, daemon=True).start()
     _register(serv, name)
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")

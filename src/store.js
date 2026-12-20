@@ -195,6 +195,13 @@ export async function ensureSchema() {
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS job_sessions (
+    name VARCHAR(64) NOT NULL PRIMARY KEY,
+    session_id VARCHAR(128) NOT NULL,
+    active TINYINT NULL DEFAULT 1,
+    updated_at BIGINT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN slot VARCHAR(48) NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS product_deletions (
     del_key VARCHAR(600) NOT NULL PRIMARY KEY,
     deleted_at BIGINT NULL
@@ -765,6 +772,7 @@ function jobRow(r) {
     started_at: Number(r.started_at) || 0, finished_at: Number(r.finished_at) || 0,
     conversation_id: r.conversation_id || '', wake_status: r.wake_status || '',
     wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
+    slot: r.slot || '',
   };
 }
 
@@ -1244,4 +1252,26 @@ export async function removeQueueArtifact(taskId, name) {
 /** 记录产物已删除（legacy 成品靠这张表从列表隐藏）。 */
 export async function hideProduct(key) {
   await pool.query('INSERT IGNORE INTO product_deletions (del_key, deleted_at) VALUES (?, ?)', [String(key).slice(0, 580), Date.now()]);
+}
+
+/** 三个 serv 执行对话（11/12/13-serv任务N）登记到 serv。 */
+export async function setJobSessions(slots) {
+  const now = Date.now();
+  for (const s of slots || []) {
+    if (!s?.name || !s?.session_id) continue;
+    await pool.query(
+      `INSERT INTO job_sessions (name, session_id, active, updated_at) VALUES (?,?,1,?)
+       ON DUPLICATE KEY UPDATE session_id=VALUES(session_id), active=1, updated_at=VALUES(updated_at)`,
+      [String(s.name).slice(0, 60), String(s.session_id).slice(0, 120), now]);
+  }
+  return listJobSessions();
+}
+export async function listJobSessions() {
+  const [rows] = await pool.query('SELECT name, session_id, active, updated_at FROM job_sessions ORDER BY name');
+  return rows.map((r) => ({ name: r.name, session_id: r.session_id, active: !!r.active, updated_at: Number(r.updated_at) || 0 }));
+}
+/** job 分配到某个 serv 对话（slot + session）。 */
+export async function setJobSlot(id, slot, session) {
+  await pool.query('UPDATE jobs SET slot=?, dsh_session=? WHERE id=?',
+    [String(slot || '').slice(0, 44), String(session || '').slice(0, 120), Number(id)]);
 }
