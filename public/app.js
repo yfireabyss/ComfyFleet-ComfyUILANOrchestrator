@@ -49,6 +49,12 @@ const state = {
   queueLimit: 20,
   queueDateFrom: '',
   queueDateTo: '',
+  products: [],
+  productsTotal: 0,
+  productsPage: 0,
+  productsLimit: 20,
+  productsDateFrom: '',
+  productsDateTo: '',
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -380,9 +386,9 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'monitor') loadSeries();
-  if (tab === 'tasks') loadFailures();
   if (tab === 'queue') { state.queuePage = 0; loadQueueTasks(); }
-  if (tab === 'management') loadComfyMgmt();
+  if (tab === 'products') { state.productsPage = 0; loadProducts(); }
+  if (tab === 'management') { loadComfyMgmt(); loadFailures(); }
 }
 
 // ─────────────────────────────────────────────── 总览
@@ -560,11 +566,10 @@ function hostCard(machine) {
   return `<div class="card">
     <div class="card-head flex items-start gap-3">
       <div class="min-w-0 flex-1">
-        <h2 class="card-title flex items-center gap-2">
+        <p class="card-sub flex items-center gap-2">
           <span class="size-2 shrink-0 rounded-full ${online ? 'bg-ios-green' : 'bg-ios-red'}"></span>
-          <span class="truncate">${esc(machine.workerLabel || machine.name)}</span>
-        </h2>
-        <p class="card-sub">${subParts.map(esc).join(' · ')}</p>
+          <span>${subParts.map(esc).join(' · ')}</span>
+        </p>
         ${updateFailed ? `<p class="card-sub mt-0.5 text-ios-red">更新失败${conn.update_error ? '：' + esc(conn.update_error) : ''}</p>` : ''}
         ${(host.cpu_model || host.board_model) ? `<p class="card-sub mt-0.5">${[host.cpu_model, host.board_model].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
       </div>
@@ -1622,6 +1627,73 @@ function renderQueueTasks() {
   }).join('');
 }
 
+function bjToday(offsetDays = 0) {
+  return new Date(Date.now() + 8 * 3600 * 1000 - offsetDays * 86400 * 1000).toISOString().slice(0, 10);
+}
+
+/** 默认日期范围：近一周（今天往前 6 天 ~ 今天，北京时间）。 */
+function initDateDefaults() {
+  if (!state.queueDateFrom && !state.queueDateTo) { state.queueDateFrom = bjToday(6); state.queueDateTo = bjToday(0); }
+  if (!state.productsDateFrom && !state.productsDateTo) { state.productsDateFrom = bjToday(6); state.productsDateTo = bjToday(0); }
+  const qf = $('#queue-date-from'); if (qf) qf.value = state.queueDateFrom;
+  const qt = $('#queue-date-to'); if (qt) qt.value = state.queueDateTo;
+  const pf = $('#products-date-from'); if (pf) pf.value = state.productsDateFrom;
+  const pt = $('#products-date-to'); if (pt) pt.value = state.productsDateTo;
+}
+
+function productUrl(it) {
+  if (it.source === 'queue') return it.url || '';
+  return outputUrl(it.worker, it.instance, { filename: it.filename, subfolder: it.subfolder || '', type: it.type || 'output', kind: it.kind });
+}
+
+async function loadProducts() {
+  try {
+    const off = state.productsPage * state.productsLimit;
+    const q = new URLSearchParams({ limit: String(state.productsLimit), offset: String(off) });
+    if (state.productsDateFrom) q.set('date_from', state.productsDateFrom);
+    if (state.productsDateTo) q.set('date_to', state.productsDateTo);
+    const data = await api('api/products?' + q.toString());
+    state.products = data.items || [];
+    state.productsTotal = Number(data.total) || 0;
+    const pages = Math.max(1, Math.ceil(state.productsTotal / state.productsLimit));
+    if (state.productsPage >= pages) { state.productsPage = pages - 1; return loadProducts(); }
+    renderProducts();
+    const el = $('#products-page');
+    if (el) el.textContent = `第 ${state.productsPage + 1} / ${pages} 页 · 共 ${state.productsTotal} 个`;
+  } catch { /* ignore */ }
+}
+
+function renderProducts() {
+  const grid = $('#product-grid');
+  const sum = $('#products-summary');
+  if (!grid) return;
+  const items = state.products || [];
+  if (sum) sum.textContent = state.productsTotal ? `共 ${state.productsTotal} 个` : '';
+  if (!items.length) { grid.innerHTML = '<p class="col-span-full text-[12px] text-ios-gray">这段时间没有产物。</p>'; return; }
+  grid.innerHTML = items.map((it) => {
+    const url = productUrl(it);
+    const fn = it.filename || it.name || '';
+    const kind = it.kind || '';
+    const extVid = /\.(mp4|webm|mov|mkv)$/i.test(fn);
+    const extImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(fn);
+    const extAud = /\.(mp3|wav|m4a|flac)$/i.test(fn);
+    const isVid = extVid || (!extImg && !extAud && kind === 'videos');
+    const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
+    const isAud = extAud || (!extVid && !extImg && kind === 'audio');
+    let media = '';
+    if (url && isImg) media = `<img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full rounded-lg bg-black/10 object-contain" style="max-height:200px" />`;
+    else if (url && isVid) media = `<video src="${esc(url)}" controls preload="metadata" muted playsinline class="w-full rounded-lg bg-black object-contain" style="max-height:200px"></video>`;
+    else if (url && isAud) media = `<audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio>`;
+    else media = `<div class="flex h-[120px] items-center justify-center rounded-lg bg-black/10 text-[11px] text-ios-gray">${esc((fn.split('.').pop() || 'file').toUpperCase())}</div>`;
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2 space-y-1">
+      ${media}
+      <div class="text-[11px] break-all">${esc(fn)}</div>
+      <div class="text-[10px] text-ios-gray">${esc(it.worker || '')}${it.instance ? ' · ' + esc(it.instance) : ''} · ${esc(shortTime(it.completed))}</div>
+      ${url ? `<a class="btn-tiny inline-block" href="${esc(url)}" target="_blank" rel="noopener">下载 / 打开</a>` : ''}
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
@@ -1681,9 +1753,8 @@ async function poll() {
     if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
     if (state.tab === 'queue') loadQueueTasks();
-    if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
-      loadFailures();
-    }
+    if (state.tab === 'products') loadProducts();
+    if (state.tab === 'management' && Date.now() - (state._failuresAt || 0) > 15000) loadFailures();
     if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
     // 静默重试，不打断用户
@@ -1705,7 +1776,7 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  const VALID_TABS = ['monitor', 'tasks', 'queue', 'management'];
+  const VALID_TABS = ['monitor', 'queue', 'products', 'management'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.hostSelected) state.hostSelected = ui.hostSelected;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
@@ -1721,10 +1792,13 @@ async function boot() {
   });
   window.addEventListener('resize', () => $$('.segmented').forEach(moveThumb));
 
+  initDateDefaults();
   // 恢复上次停留的页签对应的内容
   if (state.tab !== 'monitor') {
     $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== state.tab));
     if (state.tab === 'monitor') loadSeries();
+    if (state.tab === 'queue') loadQueueTasks();
+    if (state.tab === 'products') loadProducts();
   }
   const autoBtn = $('#auto-toggle');
   if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
@@ -1846,6 +1920,45 @@ async function boot() {
       if (state.queuePage + 1 < pages) { state.queuePage += 1; loadQueueTasks(); }
       return;
     }
+    if (action === 'queue-date-week') {
+      state.queueDateFrom = bjToday(6); state.queueDateTo = bjToday(0);
+      const f = $('#queue-date-from'); if (f) f.value = state.queueDateFrom;
+      const t = $('#queue-date-to'); if (t) t.value = state.queueDateTo;
+      state.queuePage = 0;
+      loadQueueTasks();
+      return;
+    }
+    if (action === 'products-refresh') { loadProducts(); return; }
+    if (action === 'products-prev' && state.productsPage > 0) { state.productsPage -= 1; loadProducts(); return; }
+    if (action === 'products-next') {
+      const pages = Math.max(1, Math.ceil((state.productsTotal || 0) / state.productsLimit));
+      if (state.productsPage + 1 < pages) { state.productsPage += 1; loadProducts(); }
+      return;
+    }
+    if (action === 'products-date-today') {
+      state.productsDateFrom = bjToday(0); state.productsDateTo = bjToday(0);
+      const f = $('#products-date-from'); if (f) f.value = state.productsDateFrom;
+      const t = $('#products-date-to'); if (t) t.value = state.productsDateTo;
+      state.productsPage = 0;
+      loadProducts();
+      return;
+    }
+    if (action === 'products-date-week') {
+      state.productsDateFrom = bjToday(6); state.productsDateTo = bjToday(0);
+      const f = $('#products-date-from'); if (f) f.value = state.productsDateFrom;
+      const t = $('#products-date-to'); if (t) t.value = state.productsDateTo;
+      state.productsPage = 0;
+      loadProducts();
+      return;
+    }
+    if (action === 'products-date-clear') {
+      state.productsDateFrom = ''; state.productsDateTo = '';
+      const f = $('#products-date-from'); if (f) f.value = '';
+      const t = $('#products-date-to'); if (t) t.value = '';
+      state.productsPage = 0;
+      loadProducts();
+      return;
+    }
     if (action === 'queue-date-today') {
       // 今天（北京时间）快速选择：起止都设为今天
       const d = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -1882,6 +1995,16 @@ async function boot() {
     renderArchive();
   });
 
+  $('#products-date-from')?.addEventListener('change', (e) => {
+    state.productsDateFrom = e.target.value || '';
+    state.productsPage = 0;
+    loadProducts();
+  });
+  $('#products-date-to')?.addEventListener('change', (e) => {
+    state.productsDateTo = e.target.value || '';
+    state.productsPage = 0;
+    loadProducts();
+  });
   $('#queue-date-from')?.addEventListener('change', (e) => {
     state.queueDateFrom = e.target.value || '';
     state.queuePage = 0;

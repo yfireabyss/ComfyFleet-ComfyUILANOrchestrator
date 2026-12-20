@@ -63,11 +63,11 @@
         <button class="seg-item" data-tab="monitor" aria-selected="true">
           <span class="seg-num">1</span>监控
         </button>
-        <button class="seg-item" data-tab="tasks" aria-selected="false">
-          <span class="seg-num">2</span>任务
-        </button>
         <button class="seg-item" data-tab="queue" aria-selected="false">
-          <span class="seg-num">3</span>队列
+          <span class="seg-num">2</span>队列
+        </button>
+        <button class="seg-item" data-tab="products" aria-selected="false">
+          <span class="seg-num">3</span>产物
         </button>
         <button class="seg-item" data-tab="management" aria-selected="false">
           <span class="seg-num">4</span>管理
@@ -124,22 +124,6 @@
     </div>
   </section>
 
-  <!-- ============================ 2. 任务 ============================ -->
-  <section data-panel="tasks" class="hidden space-y-3 sm:space-y-4">
-    <!-- 失败任务以前是无声无息的：档案里有 error，但看板不显示 -->
-    <div class="card" id="failures-card" hidden>
-      <div class="card-head">
-        <div class="flex flex-wrap items-baseline gap-2">
-          <h2 class="card-title">最近失败</h2>
-          <span id="failed-summary" class="text-[11px] font-normal text-ios-gray"></span>
-        </div>
-        <p class="card-sub">失败的任务不会进成品。确认原因后可点「重跑」原样重新提交。</p>
-      </div>
-      <div id="failed-list" class="space-y-2 p-4 pt-0"></div>
-    </div>
-
-  </section>
-
   <!-- ============================ 3. 队列 ============================ -->
   <section data-panel="queue" class="hidden space-y-3 sm:space-y-4">
     <div class="card">
@@ -157,6 +141,7 @@
           <span class="text-[11px] text-ios-gray">~</span>
           <input type="date" id="queue-date-to" class="field !py-1.5 !text-[12px] w-auto" aria-label="结束日期" title="结束日期" />
           <button class="btn-tiny" data-action="queue-date-today">今天</button>
+          <button class="btn-tiny" data-action="queue-date-week">近一周</button>
           <button class="btn-tiny" data-action="queue-date-clear">清除</button>
         </div>
         <div class="flex items-center gap-2">
@@ -167,8 +152,49 @@
       </div>
     </div>
   </section>
+  <!-- ============================ 3. 产物 ============================ -->
+  <section data-panel="products" class="hidden space-y-3 sm:space-y-4">
+    <div class="card">
+      <div class="card-head flex flex-wrap items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">产物 <span id="products-summary" class="font-normal text-ios-gray"></span></h2>
+        </div>
+        <button class="btn-tiny shrink-0" data-action="products-refresh">刷新</button>
+      </div>
+      <div id="product-grid" class="grid grid-cols-2 gap-2 p-4 pt-0 sm:grid-cols-3"></div>
+      <!-- 底部：检索栏（日期范围，默认近一周）+ 翻页 -->
+      <div class="flex flex-wrap items-center justify-between gap-2 px-4 pb-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="date" id="products-date-from" class="field !py-1.5 !text-[12px] w-auto" aria-label="开始日期" title="开始日期" />
+          <span class="text-[11px] text-ios-gray">~</span>
+          <input type="date" id="products-date-to" class="field !py-1.5 !text-[12px] w-auto" aria-label="结束日期" title="结束日期" />
+          <button class="btn-tiny" data-action="products-date-today">今天</button>
+          <button class="btn-tiny" data-action="products-date-week">近一周</button>
+          <button class="btn-tiny" data-action="products-date-clear">清除</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button class="btn-tiny" data-action="products-prev">上一页</button>
+          <span id="products-page" class="text-[11px] text-ios-gray">—</span>
+          <button class="btn-tiny" data-action="products-next">下一页</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ============================ 4. 管理 ============================ -->
   <section data-panel="management" class="hidden space-y-3 sm:space-y-4">
+    <!-- 失败任务以前是无声无息的：档案里有 error，但看板不显示 -->
+    <div class="card" id="failures-card" hidden>
+      <div class="card-head">
+        <div class="flex flex-wrap items-baseline gap-2">
+          <h2 class="card-title">最近失败</h2>
+          <span id="failed-summary" class="text-[11px] font-normal text-ios-gray"></span>
+        </div>
+        <p class="card-sub">失败的任务不会进成品。确认原因后可点「重跑」原样重新提交。</p>
+      </div>
+      <div id="failed-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
     <!-- Worker 连接（主机标识/主机名/IP/版本/更新失败） -->
     <div class="card" id="worker-card">
       <div class="card-head">
@@ -273,6 +299,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1605"></script>
+<script type="module" src="app.js?v=20261220-1705"></script>
 </body>
 </html>

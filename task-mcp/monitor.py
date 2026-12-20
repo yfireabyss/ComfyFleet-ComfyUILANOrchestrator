@@ -229,7 +229,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 领取后提交 ComfyUI，产物上传 serv；完成后校验并唤醒提交对话）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 领取后提交 ComfyUI，产物上传 serv）。产物生成并通过校验后，task-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（不填则无法通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -272,15 +272,32 @@ def _call_tool(name, args):
             prompt = args.get("prompt")
             if not prompt:
                 raise ValueError("prompt is required")
+            conv = str(args.get("conversation_id") or "").strip()
+            msg = str(args.get("message") or "")
             r = _serv("POST", "/api/queue-tasks", {
                 "prompt": prompt,
                 "target_worker": args.get("target_worker") or "",
                 "target_instance": args.get("target_instance") or "",
-                "message": args.get("message") or "",
-                "conversation_id": args.get("conversation_id") or "",
+                "message": msg,
+                "conversation_id": conv,
                 "max_attempts": args.get("max_attempts") or 3,
                 "source": "mcp",
             })
+            if not conv and r.get("id"):
+                try:
+                    import conversation_map as _cm
+                    needles = [msg[:24], msg[:60], str(args.get("target_instance") or "")[:0]]
+                    root = os.path.dirname(os.path.dirname(HERE)) if os.path.basename(os.path.dirname(HERE)) == "releases" else HERE
+                    conv = _cm.discover_and_report(
+                        "submit_task", needles,
+                        os.path.join(root, "conversation_map.json"),
+                        SERV.rstrip("/") + f"/api/queue-tasks/{int(r['id'])}/conversation",
+                        int(r["id"]), extra={"message": msg[:60]})
+                    if conv:
+                        r["conversation_id"] = conv
+                        print(f"[task-mcp] task #{r['id']} 自动关联对话 {conv}", flush=True)
+                except Exception as exc:
+                    print(f"[task-mcp] 自动发现提交对话失败: {exc}", flush=True)
             return _tool_result(json.dumps(r, ensure_ascii=False))
         if name == "list_tasks":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})

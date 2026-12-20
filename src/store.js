@@ -154,9 +154,17 @@ export async function ensureSchema() {
     created_at BIGINT NULL,
     started_at BIGINT NULL,
     finished_at BIGINT NULL,
+    conversation_id VARCHAR(128) NULL,
+    wake_status VARCHAR(16) NULL,
+    wake_detail VARCHAR(600) NULL,
+    woken_at BIGINT NULL,
     KEY idx_status (status),
     KEY idx_when (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN conversation_id VARCHAR(128) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN wake_status VARCHAR(16) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN wake_detail VARCHAR(600) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
   // 生成任务队列（ComfyUI workflow 任务）：serv 持有队列，worker 领取后提交给本机 ComfyUI
   await pool.query(`CREATE TABLE IF NOT EXISTS queue_tasks (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -751,17 +759,19 @@ function jobRow(r) {
     error: r.error || '', source: r.source || '', worker: r.worker || '', instance: r.instance || '',
     prompt_id: r.prompt_id || '', created_at: Number(r.created_at) || 0,
     started_at: Number(r.started_at) || 0, finished_at: Number(r.finished_at) || 0,
+    conversation_id: r.conversation_id || '', wake_status: r.wake_status || '',
+    wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
   };
 }
 
 export async function createJob(j) {
   const now = Date.now();
   const [res] = await pool.query(
-    `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at)
-     VALUES (?,?,?,?, 'pending', ?,?,?,?,?)`,
+    `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, conversation_id)
+     VALUES (?,?,?,?, 'pending', ?,?,?,?,?,?)`,
     [String(j.kind || 'task'), String(j.title || '').slice(0, 180), String(j.description || ''),
      JSON.stringify(j.payload || {}), String(j.source || 'api'), String(j.worker || ''),
-     String(j.instance || ''), String(j.prompt_id || ''), now]);
+     String(j.instance || ''), String(j.prompt_id || ''), now, String(j.conversation_id || '')]);
   return { id: Number(res.insertId), status: 'pending' };
 }
 
@@ -1090,4 +1100,92 @@ export async function reapStaleJobs() {
      WHERE status='running' AND COALESCE(started_at, created_at, 0) < ?`,
     [now, now - 40 * 60 * 1000]);
   return Number(res.affectedRows) || 0;
+}
+
+/** job-mcp 完成后唤醒提交对话的结果记录。 */
+export async function setJobWake(id, { ok, detail }) {
+  const now = Date.now();
+  await pool.query(
+    'UPDATE jobs SET wake_status=?, wake_detail=?, woken_at=? WHERE id=?',
+    [ok ? 'ok' : 'failed', String(detail || '').slice(0, 560), ok ? now : null, Number(id)]);
+}
+
+/** 日期范围（北京时间自然日）→ [startMs, endExclusiveMs)。 */
+function rangeMs(dateFrom, dateTo) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  const out = {};
+  if (re.test(String(dateFrom || ''))) out.start = new Date(`${dateFrom}T00:00:00+08:00`).getTime();
+  if (re.test(String(dateTo || ''))) out.end = new Date(`${dateTo}T00:00:00+08:00`).getTime() + 24 * 3600 * 1000;
+  return out;
+}
+
+/** 统一产物列表：队列产物（serv 集中存储）+ 历史成品（tasks 表里的 comfy_history.outputs）。 */
+export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, offset = 0 } = {}) {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const off = Math.max(0, Number(offset) || 0);
+  const { start, end } = rangeMs(dateFrom, dateTo);
+  const items = [];
+  // 1) 队列任务产物
+  {
+    const conds = ["artifacts IS NOT NULL", "artifacts <> '[]'"];
+    const args = [];
+    if (start !== undefined) { conds.push('COALESCE(produced_at, created_at) >= ?'); args.push(start); }
+    if (end !== undefined) { conds.push('COALESCE(produced_at, created_at) < ?'); args.push(end); }
+    const [rows] = await pool.query(`SELECT * FROM queue_tasks WHERE ${conds.join(' AND ')} ORDER BY id DESC`, args);
+    for (const r of rows) {
+      const at = Number(r.produced_at || r.created_at) || 0;
+      let arts = [];
+      try { arts = JSON.parse(r.artifacts || '[]'); } catch { arts = []; }
+      for (const a of arts) {
+        items.push({ source: 'queue', task_id: Number(r.id), filename: a.filename || a.name || '',
+          name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
+          instance: r.instance || '', completed: at, size: Number(a.size) || 0 });
+      }
+    }
+  }
+  // 2) 历史成品（tasks 表 record JSON 里的 comfy_history.outputs）
+  {
+    const conds = ["outputs IS NOT NULL", "outputs <> '[]'"];
+    const args = [];
+    if (start !== undefined) { conds.push('finished_at >= ?'); args.push(start); }
+    if (end !== undefined) { conds.push('finished_at < ?'); args.push(end); }
+    const [rows] = await pool.query(`SELECT worker, instance, finished_at, outputs FROM tasks WHERE ${conds.join(' AND ')} ORDER BY finished_at DESC`, args);
+    for (const r of rows) {
+      let outs = [];
+      try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
+      for (const o of outs) {
+        items.push({ source: 'legacy', filename: o.filename || '', subfolder: o.subfolder || '',
+          type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
+          instance: r.instance || '', completed: Number(r.finished_at) || 0 });
+      }
+    }
+  }
+  items.sort((a, b) => (b.completed || 0) - (a.completed || 0));
+  return { total: items.length, items: items.slice(off, off + lim) };
+}
+
+/** MCP 自动发现提交对话后回填对照（jobs / queue_tasks）。 */
+export async function setJobConversation(id, conversationId) {
+  await pool.query('UPDATE jobs SET conversation_id=? WHERE id=?', [String(conversationId || ''), Number(id)]);
+}
+export async function setQueueTaskConversation(id, conversationId) {
+  await pool.query('UPDATE queue_tasks SET conversation_id=? WHERE id=?', [String(conversationId || ''), Number(id)]);
+}
+/** 任务 ↔ 对话 id 对照表（全部在 serv：jobs + queue_tasks 里 conversation_id 非空的行）。 */
+export async function listConversationMap(limit = 50) {
+  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+  const [jobs] = await pool.query(
+    `SELECT id, kind, title, status, conversation_id, COALESCE(finished_at, created_at) AS at
+     FROM jobs WHERE conversation_id IS NOT NULL AND conversation_id <> '' ORDER BY id DESC LIMIT ?`, [lim]);
+  const [tasks] = await pool.query(
+    `SELECT id, kind, COALESCE(NULLIF(message,''), '') AS title, status, conversation_id,
+       COALESCE(produced_at, finished_at, created_at) AS at
+     FROM queue_tasks WHERE conversation_id IS NOT NULL AND conversation_id <> '' ORDER BY id DESC LIMIT ?`, [lim]);
+  const out = [
+    ...jobs.map((r) => ({ map_kind: 'job', id: Number(r.id), kind: r.kind || '', title: r.title || '',
+      status: r.status || '', conversation_id: r.conversation_id || '', at: Number(r.at) || 0 })),
+    ...tasks.map((r) => ({ map_kind: 'queue_task', id: Number(r.id), kind: r.kind || '', title: r.title || '',
+      status: r.status || '', conversation_id: r.conversation_id || '', at: Number(r.at) || 0 })),
+  ].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, lim);
+  return out;
 }

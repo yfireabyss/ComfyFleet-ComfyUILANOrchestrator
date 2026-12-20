@@ -109,7 +109,7 @@ def _parse_events(out):
 TOOLS = [
     {
         "name": "submit_job",
-        "description": "提交一个 job 给 job-mcp（用 DSH headless 的 goal 模式执行，完成后结果写回 serv 的 jobs 表）。",
+        "description": "提交一个 job 给 job-mcp（用 DSH headless 的 goal 模式执行，完成后结果写回 serv 的 jobs 表）。任务完成后 job-mcp 会唤醒并通知提交该任务的对话——请把你所在对话的 DSH 会话 id 填进 conversation_id（不填则无法通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -119,6 +119,7 @@ TOOLS = [
                 "worker": {"type": "string", "description": "可选：相关 worker 名"},
                 "instance": {"type": "string", "description": "可选：相关 ComfyUI 实例名"},
                 "prompt_id": {"type": "string", "description": "可选：相关 ComfyUI prompt_id"},
+                "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（任务完成后 job-mcp 会唤醒该对话并通知结果）"},
             },
             "required": ["description"],
         },
@@ -251,6 +252,25 @@ def _has_failed_line(out):
     return False
 
 
+def _wake_conversation(job):
+    """job 完成后唤醒提交它的 DSH 对话并告知结果（--session-id 追加一条系统通知）。"""
+    conv = str(job.get("conversation_id") or "").strip()
+    if not conv:
+        return False, "任务未带 conversation_id，跳过唤醒"
+    result = str(job.get("result") or job.get("error") or "").strip()[-400:]
+    msg = (f"系统通知：你提交的 job #{job.get('id')}「{job.get('title') or ''}」已结束（{job.get('status')}）。"
+           f"结果摘要：{result or '（无）'}")
+    cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
+           "--permission-mode", "workspace-write", "--session-id", conv, msg]
+    try:
+        r = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=600)
+        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+        ok = r.returncode == 0
+        return ok, (f"已唤醒会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
+    except Exception as exc:
+        return False, f"唤醒失败: {exc}"
+
+
 def _run_job(job, callback):
     """执行一个 job —— 固定使用同一个 DSH 会话（session-id 持久化在 dsh_session.json）。
 
@@ -310,6 +330,18 @@ def _run_job(job, callback):
             with _LOCK:
                 _RUNNING.pop(jid, None)
         _report_result(callback, ok, summary, session)
+        # 完成后唤醒提交该 job 的对话（结果写回 serv 后重新取最新 job，拿 conversation_id/result/status）
+        try:
+            latest = _serv_json(f"/api/jobs/{jid}")
+            if latest.get("conversation_id"):
+                wok, wd = _wake_conversation(latest)
+                print(f"[job-mcp] job #{jid} wake ok={wok} {str(wd)[:120]}", flush=True)
+                try:
+                    _serv_json(f"/api/jobs/{jid}/wake", {"ok": wok, "detail": wd})
+                except Exception:
+                    pass
+        except Exception as exc:
+            print(f"[job-mcp] job #{jid} 唤醒处理失败: {exc}", flush=True)
 
 
 def _cancel_local(jid):
@@ -340,12 +372,29 @@ def _call_tool(name, args):
             desc = str(args.get("description") or "").strip()
             if not desc:
                 raise ValueError("description is required")
+            conv = str(args.get("conversation_id") or "").strip()
             j = _serv_json("/api/jobs", {
                 "kind": args.get("kind") or "task", "title": args.get("title") or "",
                 "description": desc, "worker": args.get("worker") or "",
                 "instance": args.get("instance") or "", "prompt_id": args.get("prompt_id") or "",
+                "conversation_id": conv,
                 "source": "mcp",
             })
+            # 没显式传对话 id 时：自动扫描本机 DSH 会话日志，找提交这个 job 的对话 → 写本地对照表 + 回填 serv
+            if not conv and j.get("id"):
+                try:
+                    import conversation_map as _cm
+                    needles = [str(args.get("title") or "")[:24], desc[:24], desc[:60]]
+                    conv = _cm.discover_and_report(
+                        "submit_job", needles,
+                        os.path.join(_job_root(), "conversation_map.json"),
+                        SERV.rstrip("/") + f"/api/jobs/{int(j['id'])}/conversation",
+                        int(j["id"]), extra={"title": args.get("title") or "", "kind": args.get("kind") or "task"})
+                    if conv:
+                        j["conversation_id"] = conv
+                        print(f"[job-mcp] job #{j['id']} 自动关联对话 {conv}", flush=True)
+                except Exception as exc:
+                    print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
             return _tool_result(json.dumps(j, ensure_ascii=False))
         if name == "list_jobs":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})

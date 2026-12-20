@@ -864,6 +864,37 @@ async function handleApi(req, res, url) {
     } catch (err) { return sendJson(res, 500, { error: `服务事件读取失败：${String(err)}` }); }
   }
 
+  // ── 任务 ↔ 提交对话 对照表（MCP 自动发现后回填；全部任务都记在 serv） ──
+  if (route === '/api/conversation-map' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try { return sendJson(res, 200, { items: await taskStore.listConversationMap(u.searchParams.get('limit') || 50) }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  if (route.startsWith('/api/jobs/') && route.endsWith('/conversation') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/conversation'.length));
+    const b = await readBody(req);
+    try { await taskStore.setJobConversation(id, b?.conversation_id || ''); return sendJson(res, 200, { ok: true }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  const qconvM = route.match(/^\/api\/queue-tasks\/(\d+)\/conversation$/);
+  if (qconvM && req.method === 'POST') {
+    const id = Number(qconvM[1]);
+    const b = await readBody(req);
+    try { await taskStore.setQueueTaskConversation(id, b?.conversation_id || ''); return sendJson(res, 200, { ok: true }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+
+  // ── 产物（统一列表：队列产物 + 历史成品；支持日期范围与翻页） ──
+  if (route === '/api/products' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, await taskStore.listProducts({
+        dateFrom: u.searchParams.get('date_from') || '', dateTo: u.searchParams.get('date_to') || '',
+        limit: u.searchParams.get('limit') || 20, offset: u.searchParams.get('offset') || 0,
+      }));
+    } catch (err) { return sendJson(res, 500, { error: `产物读取失败：${String(err)}` }); }
+  }
+
   // ── 生成任务队列：提交 / 查询 / 取消 / 领取 / 上报 / 产物（ComfyUI workflow 任务） ──
   const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
   if (route === '/api/queue-tasks' && req.method === 'GET') {
@@ -889,7 +920,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
-  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|artifact))?$/);
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|conversation|artifact))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);
     const act = qtM[2] || '';
@@ -985,6 +1016,14 @@ async function handleApi(req, res, url) {
 
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
   // job-mcp 启动时调用：回收上一次 job-mcp 进程中断遗留的 running job
+  if (route.startsWith('/api/jobs/') && route.endsWith('/wake') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/wake'.length));
+    const b = await readBody(req);
+    try {
+      await taskStore.setJobWake(id, { ok: b?.ok === true, detail: b?.detail || '' });
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   if (route === '/api/jobs/recover' && req.method === 'POST') {
     const b = await readBody(req);
     try {
@@ -1007,6 +1046,7 @@ async function handleApi(req, res, url) {
         kind: b?.kind || 'task', title: b?.title || '', description: desc,
         payload: b?.payload || {}, source: b?.source || 'api',
         worker: b?.worker || '', instance: b?.instance || '', prompt_id: b?.prompt_id || '',
+        conversation_id: b?.conversation_id || '',
       });
       const full = await taskStore.getJob(job.id);
       const ok = await fixer.triggerJob(full);
