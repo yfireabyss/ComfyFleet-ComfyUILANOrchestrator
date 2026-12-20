@@ -41,6 +41,8 @@ const state = {
   hostSelected: '',
   workerConns: [],
   workerEvents: [],
+  launchConfigs: [],
+  restartCommands: [],
   manifest: null,
   // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
   rerunSent: new Set(),
@@ -369,6 +371,7 @@ function selectTab(tab) {
   saveUi();
   if (tab === 'monitor') loadSeries();
   if (tab === 'tasks') loadFailures();
+  if (tab === 'management') loadComfyMgmt();
 }
 
 // ─────────────────────────────────────────────── 总览
@@ -1378,6 +1381,67 @@ function renderWorkerEvents() {
   }).join('');
 }
 
+async function loadComfyMgmt() {
+  try {
+    const [cfgs, cmds] = await Promise.all([
+      api('api/comfy-launch-configs'),
+      api('api/comfy-restart-commands?worker=&limit=12'),
+    ]);
+    state.launchConfigs = cfgs.configs || [];
+    state.restartCommands = cmds.commands || [];
+    renderComfyMgmt();
+  } catch {
+    /* 忽略，下次轮询再试 */
+  }
+}
+
+function renderComfyMgmt() {
+  const box = $('#comfy-mgmt');
+  if (!box) return;
+  const machines = state.monitor.machines || [];
+  const insts = [];
+  for (const m of machines) {
+    for (const c of m.comfy || []) {
+      insts.push({ worker: m.name, workerLabel: m.workerLabel || m.name, instance: c.name });
+    }
+  }
+  if (!insts.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有可管理的 ComfyUI 实例。</p>';
+    return;
+  }
+  const cfgs = state.launchConfigs || [];
+  const cmds = state.restartCommands || [];
+  box.innerHTML = insts.map(({ worker, workerLabel, instance }) => {
+    const key = `${worker}|${instance}`;
+    const list = cfgs.filter((c) => c.worker === worker && c.instance === instance);
+    const active = list.find((c) => c.active);
+    const lastCmd = cmds.find((c) => c.worker === worker && c.instance === instance);
+    const options = list.map((c) =>
+      `<option value="${c.id}" ${c.id === active?.id ? 'selected' : ''}>${esc(c.name)}${c.active ? '（生效中）' : ''}</option>`).join('');
+    const cmdTone = lastCmd
+      ? (lastCmd.status === 'failed' ? 'text-ios-red' : lastCmd.status === 'done' ? 'text-ios-green' : 'text-ios-gray')
+      : '';
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-2" data-cfg-key="${esc(key)}">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium text-[13px]">${esc(workerLabel)} · ${esc(instance)}</span>
+        <span class="text-[11px] text-ios-gray">生效版本：${active ? esc(active.name) : '未设置'}</span>
+        ${lastCmd ? `<span class="text-[11px] ${cmdTone}">重启：${esc(lastCmd.status)}${lastCmd.message ? ' · ' + esc(lastCmd.message) : ''}</span>` : ''}
+      </div>
+      ${active ? `<div class="text-[11px] text-ios-gray break-all font-mono">${esc(active.args)}</div>` : ''}
+      <div class="flex flex-wrap items-center gap-2">
+        <select class="field !py-1 !text-[12px] w-auto" data-cfg-select="${esc(key)}">${options || '<option value="">（还没有版本）</option>'}</select>
+        <button class="btn-tiny" data-action="activate-config">设为生效</button>
+        <button class="btn-tiny" data-action="restart-comfy" data-worker="${esc(worker)}" data-instance="${esc(instance)}">重启 ComfyUI</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input class="field !py-1 !text-[12px] w-28" placeholder="版本名（如 v2）" data-cfg-name />
+        <input class="field !py-1 !text-[12px] flex-1 min-w-[200px]" placeholder="启动参数（如 --port 8188 --listen 0.0.0.0 …）" data-cfg-args value="${active ? esc(active.args) : ''}" />
+        <button class="btn-tiny" data-action="save-config">保存新版本</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
@@ -1439,6 +1503,7 @@ async function poll() {
     if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
       loadFailures();
     }
+    if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
     // 静默重试，不打断用户
   }
@@ -1526,6 +1591,40 @@ async function boot() {
       if (state.expanded.has(id)) state.expanded.delete(id);
       else state.expanded.add(id);
       renderArchive();
+    }
+    if (action === 'activate-config') {
+      const row = event.target.closest('[data-cfg-key]');
+      const key = row?.dataset.cfgKey || '';
+      const [worker, instance] = key.split('|');
+      const sel = row?.querySelector('[data-cfg-select]');
+      const id = Number(sel?.value || 0);
+      if (!id) { toast('先选择一个启动参数版本', 'error'); return; }
+      api('api/comfy-launch-configs/activate', { method: 'POST', body: { id } })
+        .then(() => { toast('已切换生效版本', 'good'); loadComfyMgmt(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'restart-comfy') {
+      const btn = event.target.closest('[data-action="restart-comfy"]');
+      const worker = btn?.dataset.worker;
+      const instance = btn?.dataset.instance;
+      if (!worker || !instance) return;
+      api('api/comfy-instance/restart', { method: 'POST', body: { worker, instance, requested_by: 'web' } })
+        .then((r) => { toast(`重启申请已提交（#${r.id}）· serv 会下发给 worker`, 'good'); loadComfyMgmt(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'save-config') {
+      const row = event.target.closest('[data-cfg-key]');
+      const key = row?.dataset.cfgKey || '';
+      const [worker, instance] = key.split('|');
+      const name = row?.querySelector('[data-cfg-name]')?.value.trim() || '';
+      const args = row?.querySelector('[data-cfg-args]')?.value.trim() || '';
+      if (!name || !args) { toast('版本名和启动参数都要填', 'error'); return; }
+      api('api/comfy-launch-configs', { method: 'POST', body: { worker, instance, name, args, note: '' } })
+        .then(() => { toast(`已保存启动参数版本 ${name}`, 'good'); loadComfyMgmt(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
     }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;

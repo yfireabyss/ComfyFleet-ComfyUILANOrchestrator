@@ -33,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import collectors  # noqa: E402
+import comfy_restart  # noqa: E402
 import host_history  # noqa: E402
 import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
@@ -413,6 +414,8 @@ def _refresh_loop():
                       f"{traceback.format_exc()[:500]}", flush=True)
         # 把显卡 ComfyUI 的任务队列上报 serv（去重，已存在丢弃）
         report_comfy_queues()
+        # 领取并执行 serv 下发的 ComfyUI 重启指令（web 提交的申请）
+        comfy_restart.poll_commands(STATE.get("serv_url") or "", STATE.get("name") or "")
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))

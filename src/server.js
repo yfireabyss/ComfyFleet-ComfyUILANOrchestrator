@@ -684,6 +684,54 @@ async function handleApi(req, res, url) {
   // ── 监控 API ─────────────────────────────────────────────────────────
   // 标准 REST：客户端要数据就来拿，服务端不主动推。
   // 资源层级：/api/machines → /api/machines/:name → /api/machines/:name/xxx
+  // ── ComfyUI 启动参数版本 & 重启指令（2026-12-20）──
+  if (route === '/api/comfy-launch-configs' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      const configs = await taskStore.listLaunchConfigs(
+        u.searchParams.get('worker') || '', u.searchParams.get('instance') || '');
+      return sendJson(res, 200, { configs });
+    } catch (err) { return sendJson(res, 500, { error: `启动参数读取失败：${String(err)}` }); }
+  }
+  if (route === '/api/comfy-launch-configs' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const id = await taskStore.saveLaunchConfig(b || {});
+      return sendJson(res, 200, { ok: true, id });
+    } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/comfy-launch-configs/activate' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { return sendJson(res, 200, { ok: true, ...(await taskStore.activateLaunchConfig(b?.id)) }); }
+    catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  // web 提交重启申请：serv 生成 pending 指令，worker 轮询领取后执行并回报状态
+  if (route === '/api/comfy-instance/restart' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { const cmd = await taskStore.createRestartCommand(b || {}); return sendJson(res, 200, { ok: true, ...cmd }); }
+    catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/comfy-restart-commands' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      const commands = await taskStore.listRestartCommands(
+        u.searchParams.get('worker') || '', u.searchParams.get('limit') || 20);
+      return sendJson(res, 200, { commands });
+    } catch (err) { return sendJson(res, 500, { error: `重启指令读取失败：${String(err)}` }); }
+  }
+  // worker 轮询待执行指令（pending → sent）
+  if (route === '/api/worker/commands' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try { return sendJson(res, 200, { commands: await taskStore.takePendingCommands(u.searchParams.get('worker') || '') }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  // worker 上报指令执行状态：running / done / failed
+  if (route === '/api/worker/commands/status' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { await taskStore.updateCommandStatus(b?.id, b?.status, b?.message); return sendJson(res, 200, { ok: true }); }
+    catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+
   if (route.startsWith('/api/machines')) {
     const url = new URL(req.url, 'http://x');
     const parts = route.split('/').filter(Boolean); // ['api','machines',name?,sub?]

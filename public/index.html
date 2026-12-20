@@ -189,6 +189,15 @@
       <div id="release-info" class="space-y-1 p-4 pt-0 text-[12px] text-ios-gray"></div>
     </div>
 
+    <!-- ComfyUI 启动参数版本 & 重启 -->
+    <div class="card" id="comfy-mgmt-card">
+      <div class="card-head">
+        <h2 class="card-title">ComfyUI 启动参数与重启</h2>
+        <p class="card-sub">每个实例可保存多个启动参数版本；切换生效版本、提交重启申请，serv 下发指令给 worker 执行并反馈启动状态。</p>
+      </div>
+      <div id="comfy-mgmt" class="space-y-3 p-4 pt-0"></div>
+    </div>
+
     <!-- 连接与更新历史 -->
     <div class="card" id="worker-events-card">
       <div class="card-head">
@@ -221,6 +230,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1005"></script>
+<script type="module" src="app.js?v=20261220-1025"></script>
 </body>
 </html>

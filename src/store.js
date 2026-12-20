@@ -85,6 +85,35 @@ export async function ensureSchema() {
     at BIGINT NULL,
     KEY idx_worker_at (worker, at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // ComfyUI 启动参数版本（多版本、可切换；每个 worker+instance 只有一个 active）
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_launch_configs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NOT NULL,
+    instance VARCHAR(32) NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    args TEXT NULL,
+    note VARCHAR(255) NULL,
+    active TINYINT(1) NOT NULL DEFAULT 0,
+    created_at BIGINT NULL,
+    KEY idx_wi (worker, instance)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // ComfyUI 重启指令（web 提交申请 → serv 下发 → worker 执行 → 状态反馈）
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_restart_commands (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NOT NULL,
+    instance VARCHAR(32) NOT NULL,
+    config_id BIGINT NULL,
+    config_name VARCHAR(64) NULL,
+    args TEXT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    message VARCHAR(600) NULL,
+    requested_by VARCHAR(64) NULL,
+    created_at BIGINT NULL,
+    updated_at BIGINT NULL,
+    finished_at BIGINT NULL,
+    KEY idx_worker_status (worker, status),
+    KEY idx_when (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // worker 上报的显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在直接丢弃）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_queue_seen (
     prompt_id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -351,4 +380,126 @@ export async function phaseStats(limit = 200) {
     phases[phase] = row;
   }
   return { phases, task_count: records };
+}
+
+// ───────────────────────────── ComfyUI 启动参数版本 & 重启指令 ─────────────────────────────
+
+export async function listLaunchConfigs(worker, instance) {
+  const where = [];
+  const args = [];
+  if (worker) { where.push('worker = ?'); args.push(String(worker)); }
+  if (instance) { where.push('instance = ?'); args.push(String(instance)); }
+  const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const [rows] = await pool.query(`SELECT * FROM comfy_launch_configs ${w} ORDER BY worker, instance, id DESC`, args);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker, instance: r.instance, name: r.name,
+    args: r.args || '', note: r.note || '', active: !!r.active, created_at: Number(r.created_at) || 0,
+  }));
+}
+
+/** 新建或更新一个启动参数版本（同 worker+instance+name 覆盖 args/note）。 */
+export async function saveLaunchConfig({ worker, instance, name, args, note }) {
+  const w = String(worker || '').trim();
+  const inst = String(instance || '').trim();
+  const nm = String(name || '').trim();
+  if (!w || !inst || !nm) throw new Error('缺少 worker / instance / name');
+  const [rows] = await pool.query(
+    'SELECT id FROM comfy_launch_configs WHERE worker=? AND instance=? AND name=?', [w, inst, nm]);
+  if (rows.length) {
+    await pool.query('UPDATE comfy_launch_configs SET args=?, note=?, created_at=? WHERE id=?',
+      [String(args ?? ''), String(note ?? '').slice(0, 240), Date.now(), rows[0].id]);
+    return Number(rows[0].id);
+  }
+  const [res] = await pool.query(
+    'INSERT INTO comfy_launch_configs (worker, instance, name, args, note, active, created_at) VALUES (?,?,?,?,?,0,?)',
+    [w, inst, nm, String(args ?? ''), String(note ?? '').slice(0, 240), Date.now()]);
+  return Number(res.insertId);
+}
+
+/** 切换某个 worker+instance 的生效启动参数版本。 */
+export async function activateLaunchConfig(id) {
+  const [rows] = await pool.query('SELECT * FROM comfy_launch_configs WHERE id=?', [Number(id)]);
+  if (!rows.length) throw new Error('启动参数版本不存在');
+  const r = rows[0];
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query('UPDATE comfy_launch_configs SET active=0 WHERE worker=? AND instance=?', [r.worker, r.instance]);
+    await conn.query('UPDATE comfy_launch_configs SET active=1 WHERE id=?', [r.id]);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  return { id: Number(r.id), worker: r.worker, instance: r.instance, name: r.name };
+}
+
+/** web 提交重启申请：生成一条 pending 指令（带启动参数快照）。 */
+export async function createRestartCommand({ worker, instance, config_id, args, requested_by }) {
+  const w = String(worker || '').trim();
+  const inst = String(instance || '').trim();
+  if (!w || !inst) throw new Error('缺少 worker / instance');
+  let cfg = null;
+  if (config_id) {
+    const [rows] = await pool.query('SELECT * FROM comfy_launch_configs WHERE id=?', [Number(config_id)]);
+    cfg = rows[0] || null;
+  } else {
+    const [rows] = await pool.query(
+      'SELECT * FROM comfy_launch_configs WHERE worker=? AND instance=? AND active=1 LIMIT 1', [w, inst]);
+    cfg = rows[0] || null;
+  }
+  const arg = String(cfg ? (cfg.args || '') : (args || '')).trim();
+  if (!arg) throw new Error('没有可用的启动参数（先保存/激活一个启动参数版本）');
+  const now = Date.now();
+  const [res] = await pool.query(
+    `INSERT INTO comfy_restart_commands (worker, instance, config_id, config_name, args, status, message, requested_by, created_at, updated_at)
+     VALUES (?,?,?,?,?, 'pending', '已提交，等待 worker 执行', ?, ?, ?)`,
+    [w, inst, cfg ? cfg.id : null, cfg ? cfg.name : 'inline', arg, String(requested_by || 'web'), now, now]);
+  return { id: Number(res.insertId), status: 'pending' };
+}
+
+/** worker 轮询待执行指令：取 pending → 标记 sent 并返回。 */
+export async function takePendingCommands(worker) {
+  const w = String(worker || '').trim();
+  const [rows] = await pool.query(
+    "SELECT * FROM comfy_restart_commands WHERE worker=? AND status='pending' ORDER BY id ASC LIMIT 5", [w]);
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  await pool.query(
+    `UPDATE comfy_restart_commands SET status='sent', updated_at=? WHERE id IN (${ids.map(() => '?').join(',')})`,
+    [Date.now(), ...ids]);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker, instance: r.instance, config_name: r.config_name,
+    args: r.args || '', action: 'restart',
+  }));
+}
+
+/** worker 上报指令执行状态：running / done / failed。 */
+export async function updateCommandStatus(id, status, message) {
+  const st = String(status || '').trim();
+  if (!['sent', 'running', 'done', 'failed'].includes(st)) throw new Error('非法状态');
+  const now = Date.now();
+  const terminal = st === 'done' || st === 'failed';
+  await pool.query(
+    `UPDATE comfy_restart_commands SET status=?, message=?, updated_at=?, finished_at=? WHERE id=?`,
+    [st, String(message || '').slice(0, 580), now, terminal ? now : null, Number(id)]);
+  return { ok: true };
+}
+
+export async function listRestartCommands(worker, limit = 20) {
+  const w = String(worker || '').trim();
+  const args = [];
+  const where = w ? 'WHERE worker = ?' : '';
+  if (w) args.push(w);
+  args.push(Math.min(100, Math.max(1, Number(limit) || 20)));
+  const [rows] = await pool.query(
+    `SELECT * FROM comfy_restart_commands ${where} ORDER BY id DESC LIMIT ?`, args);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker, instance: r.instance, config_name: r.config_name || '',
+    args: r.args || '', status: r.status, message: r.message || '',
+    requested_by: r.requested_by || '', created_at: Number(r.created_at) || 0,
+    updated_at: Number(r.updated_at) || 0, finished_at: Number(r.finished_at) || 0,
+  }));
 }
