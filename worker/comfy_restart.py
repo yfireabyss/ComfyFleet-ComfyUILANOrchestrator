@@ -295,7 +295,21 @@ def restart_service(inst, args_str, wait_timeout=180):
                          " -RedirectStandardOutput " + _psq(win_log_out) +
                          " -RedirectStandardError " + _psq(win_log_err))
             enc = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-            subprocess.run([ps_exe, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=30)
+            # ⚠ WSL 里直接 Start-Process 拉起的 Windows 进程仍属于 WSL 会话，WSL 一关闭/重启就被杀
+            # （2026-12-20 实测：重启 WSL 后 8188/8189 全没了）。改用 WMI Win32_Process.Create：
+            # 进程父级是 WMI 服务（WmiPrvSE），独立于 WSL，WSL 重启/关闭都不影响。
+            wmi_cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand " + enc
+            ps_wmi = ("Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine="
+                      + _psq(wmi_cmd) + "}")
+            enc2 = base64.b64encode(ps_wmi.encode("utf-16-le")).decode("ascii")
+            try:
+                rw = subprocess.run([ps_exe, "-NoProfile", "-EncodedCommand", enc2], capture_output=True, timeout=30)
+                ok_wmi = (b"ReturnValue" in (rw.stdout or b"")) and (b" 0 " in (rw.stdout or b"") or b"0" in (rw.stdout or b""))
+            except Exception:
+                ok_wmi = False
+            if not ok_wmi:
+                # 兜底：旧方式（至少 worker 重启不掉；WSL 关闭仍会掉）
+                subprocess.run([ps_exe, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=30)
         else:
             subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
                              stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
