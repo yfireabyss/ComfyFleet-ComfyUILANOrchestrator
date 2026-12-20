@@ -160,19 +160,19 @@ console.log('\n【二】刷新后停在原页签');
   const store = {};
   const env1 = makeEnv(store);
   const api1 = loadApp(env1);
-  api1.selectTab('charts');
-  check('切到曲线页后存储的是 charts', JSON.parse(store['cf-ui']).tab === 'charts', store['cf-ui']);
+  api1.selectTab('products');
+  check('切到产物页后存储的是 products', JSON.parse(store['cf-ui']).tab === 'products', store['cf-ui']);
 
   // 模拟刷新：全新实例，同一个 localStorage
   const env2 = makeEnv(store);
   const api2 = loadApp(env2);
   const ui = api2.loadUi();
-  check('刷新后读回 tab=charts', ui.tab === 'charts', JSON.stringify(ui));
+  check('刷新后读回 tab=products', ui.tab === 'products', JSON.stringify(ui));
 
   // 初始化时静默选中，不触发 onPick
   api2.pickTabSilently(ui.tab);
-  check('页签高亮到 charts', env2.tabItems.charts.dataset.sel === 'true',
-    JSON.stringify(env2.tabItems.charts.dataset));
+  check('页签高亮到 products', env2.tabItems.products.dataset.sel === 'true',
+    JSON.stringify(env2.tabItems.products.dataset));
   check('monitor 没有被误选', env2.tabItems.monitor.dataset.sel !== 'true',
     JSON.stringify(env2.tabItems.monitor.dataset));
 }
