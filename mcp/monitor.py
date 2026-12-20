@@ -373,15 +373,6 @@ TOOLS = [
             "required": ["id"],
         },
     },
-    {
-        "name": "cancel_job",
-        "description": "取消一个 job（pending 直接取消；running 会终止它的 DSH 进程）。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"id": {"type": "integer", "description": "job id"}},
-            "required": ["id"],
-        },
-    },
 ]
 
 

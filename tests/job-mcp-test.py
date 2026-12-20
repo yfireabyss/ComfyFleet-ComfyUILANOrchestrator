@@ -25,9 +25,9 @@ class TestMcpProtocol(unittest.TestCase):
     def test_tools_list(self):
         r = jm._rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [t["name"] for t in r["result"]["tools"]]
-        for n in ("submit_job", "list_jobs", "get_job", "cancel_job"):
+        for n in ("submit_job", "list_jobs", "get_job"):
             self.assertIn(n, names)
-        self.assertEqual(sorted(names), ["cancel_job", "cancel_task", "extract_audio", "get_job", "get_task", "list_deliverables", "list_jobs", "list_tasks", "submit_job", "submit_task"])
+        self.assertEqual(sorted(names), ["extract_audio", "get_job", "get_task", "list_deliverables", "list_jobs", "list_tasks", "submit_job", "submit_task"])
 
     def test_submit_job_calls_serv(self):
         calls = []

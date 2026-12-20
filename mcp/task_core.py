@@ -404,11 +404,6 @@ TOOLS = [
         "description": "查看某个生成任务的完整信息。",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
     },
-    {
-        "name": "cancel_task",
-        "description": "取消一个生成任务（pending/running/produced 均可取消）。",
-        "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
-    },
 ]
 
 
@@ -457,8 +452,7 @@ def _call_tool(name, args):
         if name == "get_task":
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks/{int(args.get('id'))}"), ensure_ascii=False))
         if name == "cancel_task":
-            r = _serv("POST", f"/api/queue-tasks/{int(args.get('id'))}/cancel", {})
-            return _tool_result(json.dumps(r, ensure_ascii=False))
+            return _tool_result("error: MCP 不提供取消队列任务（防止误取消他人任务）；请让用户在 队列 页面手动取消", True)
         raise ValueError(f"unknown tool: {name}")
     except Exception as exc:
         return _tool_result(f"error: {exc}", True)

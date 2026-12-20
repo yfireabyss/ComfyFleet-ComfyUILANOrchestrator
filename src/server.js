@@ -1064,7 +1064,14 @@ async function handleApi(req, res, url) {
         return sendJson(res, 200, t);
       }
       if (act === 'cancel' && req.method === 'POST') {
+        const cbody = await readBody(req).catch(() => ({}));
         const before = await taskStore.getQueueTask(qid);
+        // 归属校验：带 conversation_id 的取消请求必须与任务提交对话一致
+        if (before && before.conversation_id && cbody?.conversation_id && String(cbody.conversation_id) !== String(before.conversation_id)) {
+          return sendJson(res, 403, { error: '只能取消本对话提交的任务（任务归属对话不一致）' });
+        }
+        // 取消审计日志（谁取消的：conversation_id / by / reason）
+        console.log(`[cancel] qid=${qid} title=${before?.title || ''} owner=${before?.conversation_id || '-'} by=${cbody?.conversation_id || cbody?.by || 'web/api'} reason=${cbody?.reason || '-'} status_before=${before?.status || '-'}`);
         const r = await taskStore.cancelQueueTask(qid);
         if (!r) return sendJson(res, 404, { error: '任务不存在' });
         if (before?.conversation_id && r.status === 'withdrawn') {

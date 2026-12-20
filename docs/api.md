@@ -374,3 +374,7 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 - 队列任务（queue_tasks）新增 `task_uid` 列：创建时可用 `task_id`（别名 `task_uid`）传入；不传则 serv 自动生成 `T-YYYYMMDD-xxxxxx`
 - `POST /api/queue-tasks` 返回 `{ok, id, status, task_uid}`；`GET /api/queue-tasks/<id>` 返回 `task_uid`；MCP `submit_task` 支持 `task_id` 参数
 - 35-AIMovies 约定：任务目录三位序号 `001–999` **循环使用**；每个任务的唯一识别码是 `task_id`（`doubao_video/tools/task_sequence.py create <任务名>` 生成并写入任务目录 `.task_id`），提交队列时传 `task_id`
+
+### 取消队列任务的权限（防误取消）
+- **job MCP 不再提供 `cancel_task` / `cancel_job` 工具**（对话里的 agent 没有取消权限；误取消他人任务的事故后移除）。
+- `POST /api/queue-tasks/<id>/cancel`：仍供网页「取消」按钮使用；带 `conversation_id` 的请求必须与该任务的提交对话一致（否则 403）；每次取消在 serv 日志打印 `[cancel] qid=... owner=... by=... reason=...` 审计行（可在 `docker logs comfyfleet-dev` 查到谁取消的）。
