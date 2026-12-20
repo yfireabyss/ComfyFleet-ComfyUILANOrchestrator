@@ -233,3 +233,61 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 
 打真实运行的服务，覆盖接口可用性、返回结构与取值范围、错误处理、页面与静态资源。
 当前 61 项全部通过。
+
+
+---
+
+## 智能任务调度管理系统（2026-12-20 新增接口）
+
+### 生成任务队列（serv 持有队列，worker 领取执行，产物集中存储）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/queue-tasks` | 提交任务：`{prompt: <ComfyUI API workflow 对象>, target_worker?, target_instance?, message?, conversation_id?, max_attempts?}` → `{ok, id, status:'pending'}` |
+| GET | `/api/queue-tasks?limit=&offset=&status=&date=YYYY-MM-DD` | 队列列表（分页 + 状态 + 按北京时间日期检索）→ `{tasks, total}` |
+| GET | `/api/queue-tasks/:id` | 单个任务（prompt/状态/尝试次数/产物/wake 状态/错误） |
+| POST | `/api/queue-tasks/:id/cancel` | 取消（pending/running/produced） |
+| POST | `/api/queue-tasks/:id/result` | worker 上报完成：`{ok, error?, comfy_prompt_id?, artifacts?}`；失败且 `attempts<max_attempts` 自动退回 pending 重试 |
+| POST | `/api/queue-tasks/:id/verify` | 校验结果：`{ok, reason}`；ok → verified；不合法可重试则退回 pending 否则 failed |
+| POST | `/api/queue-tasks/:id/wake` | 唤醒结果：`{ok, detail}`（task-mcp 回调） |
+| PUT | `/api/queue-tasks/:id/artifact?name=&filename=&kind=&subfolder=&type=` | worker 上传产物（原始二进制体）→ 存 `artifacts/<id>/` |
+| GET | `/api/artifacts/:id/:name` | 下载/预览产物 |
+
+状态机：`pending`（待领取）→ `running`（执行中）→ `produced`（已产出待校验）→ `verified`（完成）；失败重试未耗尽回 `pending`，耗尽或校验不通过为 `failed`；任意可 `cancelled`。
+
+### worker 领取/回收
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/worker/queue-claim` | `{worker, instance}` 原子领取一个匹配任务（FOR UPDATE SKIP LOCKED，attempts+1）→ `{task:{id, prompt, instance, attempts, max_attempts} | null}` |
+| POST | `/api/worker/queue-progress` | `{task_id, comfy_prompt_id, message}` |
+| POST | `/api/worker/queue-recover` | `{worker}` worker 启动时把名下 running 任务退回队列 |
+| （serv 定时） | reaper | running 且 2 分钟没提交 ComfyUI / 4 小时没进展 → 自动回收重排 |
+
+### task-mcp（dev 本机 8800，MCP Streamable HTTP `/mcp`）
+
+工具：`submit_task`（提交生成任务到 serv 队列）、`list_tasks`、`get_task`、`cancel_task`。
+后台循环：拉 `produced` 任务 → 下载产物校验（非空 + 文件头 + ffprobe 可解码）→ `verify` →
+若带 `conversation_id` 则用 `dsh --profile headless --json --session-id <conv>` 唤醒该对话 → `wake` 上报。
+
+### job-mcp（dev 本机 8799，MCP `/mcp`）
+
+工具：`list_jobs`、`get_job`、`cancel_job`（**不暴露提交**；job 只由 serv 发起）。
+
+### ComfyUI 服务事件/修复（worker 端口守护）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/worker/comfy-event` | worker 上报 `down` / `auto-start` / `repair` / `recovered`；`repair` 时 serv 建 `kind=comfy-repair` 的 job 发 job-mcp（带主机/IP/实例/端口/上次启动参数/错误/次数） |
+| GET | `/api/comfy-service-events?limit=` | 服务事件列表 |
+
+### ComfyUI 启动参数版本与重启
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/comfy-launch-configs` | 查询/保存启动参数版本（同 worker+instance+name 覆盖） |
+| POST | `/api/comfy-launch-configs/activate` | `{id}` 切换生效版本 |
+| POST | `/api/comfy-instance/restart` | `{worker, instance, config_id?, args?}` 提交重启申请 |
+| GET | `/api/comfy-restart-commands?worker=&limit=` | 重启指令状态列表 |
+| GET | `/api/worker/commands?worker=` | worker 轮询待执行指令（pending→sent） |
+| POST | `/api/worker/commands/status` | worker 回传 `{id, status, message}` |

@@ -119,6 +119,16 @@ export function normalizeFleet(raw) {
     seen.add(key);
   }
   const workers = (raw.workers || []).map(normalizeWorker);
+  // worker 名唯一性校验（多 worker 时重名会让 monitor 快照互相覆盖）
+  {
+    const seenW = new Set();
+    for (const w of workers) {
+      const key = String(w.name || '').toLowerCase();
+      if (!key) continue;
+      if (seenW.has(key)) throw new ConfigError(`duplicate worker name: ${w.name}`);
+      seenW.add(key);
+    }
+  }
   return {
     fleet: { ...FLEET_DEFAULTS, ...(raw.fleet || {}) },
     collect: { ...COLLECT_DEFAULTS, ...(raw.collect || {}) },

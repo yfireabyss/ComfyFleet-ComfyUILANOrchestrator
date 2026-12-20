@@ -1355,7 +1355,10 @@ async function handleApi(req, res, url) {
             payload: { incident_id: inc.id, worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText },
             source: 'comfy-error', worker, instance: rec.instance || '', prompt_id: rec.prompt_id,
           });
-          fixer.triggerJob(job).then((ok) => {
+          // ⚠ 必须把完整 job（含 description/title/payload）交给 job-mcp ——
+          // createJob 只返回 {id, status}，直接传会导致任务内容为空（实测踩过）
+          const fullJob = await taskStore.getJob(job.id);
+          fixer.triggerJob(fullJob).then((ok) => {
             if (!ok) return;
           }).catch(() => {});
         }
