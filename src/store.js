@@ -223,6 +223,7 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_detail VARCHAR(600) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN cancelled_at BIGINT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN title VARCHAR(200) NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_cancel_commands (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     worker VARCHAR(64) NULL, instance VARCHAR(48) NULL, task_id BIGINT NULL,
@@ -901,25 +902,41 @@ function queueRow(r) {
     finished_at: Number(r.finished_at) || 0, updated_at: Number(r.updated_at) || 0,
     wake_status: r.wake_status || '', wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
     cancelled_at: Number(r.cancelled_at) || 0,
+    title: r.title || r.message || '',
   };
 }
 
 /** 提交一个生成任务到队列。prompt 为 ComfyUI API 格式 workflow（对象或 JSON 字符串）。 */
+/** 从 workflow 里推任务名：取 SaveVideo/SaveImage 节点的 filename_prefix 文件名部分。 */
+export function deriveTaskTitle(promptObj) {
+  try {
+    for (const node of Object.values(promptObj || {})) {
+      const fp = node?.inputs?.filename_prefix;
+      if (typeof fp === 'string' && fp.trim()) {
+        const base = fp.trim().split(/[\\/]/).pop();
+        if (base) return base.slice(0, 160);
+      }
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
 export async function createQueueTask(p) {
   const promptObj = typeof p.prompt === 'string' ? JSON.parse(p.prompt) : p.prompt;
   if (!promptObj || typeof promptObj !== 'object' || Array.isArray(promptObj)) {
     throw new Error('prompt 必须是 ComfyUI API 格式的 workflow 对象');
   }
   const now = Date.now();
+  const title = String(p.title || deriveTaskTitle(promptObj) || p.message || '未命名任务').slice(0, 180);
+  const message = String(p.message || '').slice(0, 900);
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, message, created_at, updated_at)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?)`,
+       conversation_id, source, title, message, created_at, updated_at)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'),
-     String(p.message || p.title || '').slice(0, 900), now, now]);
-  return { id: Number(res.insertId), status: 'pending' };
+     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now]);
+  return { id: Number(res.insertId), status: 'pending', title };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1417,14 +1434,15 @@ export async function listHistoryArchive(kind = '', limit = 50) {
 }
 
 /** 接管显卡上正在跑但 serv 没记录的直提任务（建一条 running 状态队列任务，结束时由 worker 按 prompt_id 回报）。 */
-export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt, message }) {
+export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt, message, title }) {
   const now = Date.now();
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, worker, instance, status, attempts, max_attempts, comfy_prompt_id,
-       source, message, created_at, claimed_at, updated_at)
-     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?)`,
+       source, title, message, created_at, claimed_at, updated_at)
+     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?,?)`,
     [JSON.stringify(prompt || {}), String(worker || ''), String(instance || ''), String(comfy_prompt_id || ''),
-     String(message || '').slice(0, 300), now, now, now]);
+     String(title || deriveTaskTitle(prompt) || message || '未命名任务').slice(0, 180), String(message || '').slice(0, 300),
+     now, now, now]);
   return getQueueTask(Number(res.insertId));
 }
 
@@ -1435,4 +1453,10 @@ export async function queueRunningTasksByWorker(worker) {
     [String(worker || '')]);
   return rows.map((r) => ({ id: Number(r.id), worker: r.worker || '', instance: r.instance || '', status: r.status,
     comfy_prompt_id: r.comfy_prompt_id || '', attempts: Number(r.attempts) || 0, max_attempts: Number(r.max_attempts) || 3 }));
+}
+
+/** 改队列任务的标题（历史数据重命名/纠正用）。 */
+export async function setQueueTaskTitle(id, title) {
+  await pool.query('UPDATE queue_tasks SET title=?, updated_at=? WHERE id=?',
+    [String(title || '').slice(0, 180), Date.now(), Number(id)]);
 }

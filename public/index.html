@@ -287,6 +287,17 @@
   </section>
 
   
+<!-- 产物预览弹窗（已完成任务 → 预览产物） -->
+<div id="artifact-modal" class="fixed inset-0 z-[68] hidden items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true">
+  <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl bg-white p-3 shadow-xl dark:bg-neutral-900">
+    <div class="mb-2 flex items-center gap-2">
+      <h3 id="artifact-modal-title" class="min-w-0 flex-1 truncate text-[13px] font-semibold">产物预览</h3>
+      <button id="artifact-modal-close" type="button" class="btn-tiny">关闭</button>
+    </div>
+    <div id="artifact-modal-body" class="min-h-[80px] flex-1 space-y-2 overflow-auto"></div>
+  </div>
+</div>
+
 <!-- 已清理信息（历史库归档）弹窗 -->
 <div id="cleared-modal" class="fixed inset-0 z-[68] hidden items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true">
   <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl bg-white p-3 shadow-xl dark:bg-neutral-900">
@@ -336,6 +347,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261221-0035"></script>
+<script type="module" src="app.js?v=20261221-0135"></script>
 </body>
 </html>

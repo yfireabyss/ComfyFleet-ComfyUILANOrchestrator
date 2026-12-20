@@ -45,6 +45,7 @@ const state = {
   jobs: [],
   queueTasks: [],
   queueJobs: [],
+  expandedQueue: new Set(),
   queueTotal: 0,
   queuePage: 0,
   queueLimit: 20,
@@ -1658,7 +1659,8 @@ function renderQueueTasks() {
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
     const when = it.created_at ? new Date(it.created_at) : null;
     const whenText = when ? `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
-    const title = isQ ? (it.message || '') : (it.title || '');
+    const title = isQ ? (it.title || it.message || '') : (it.title || '');
+    const progress = isQ && it.message && it.message !== title ? it.message : '';
     const subParts = isQ
       ? [it.instance ? `实例 ${it.instance}` : '', `尝试 ${it.attempts}/${it.max_attempts}`,
          it.comfy_prompt_id ? `prompt ${it.comfy_prompt_id.slice(0, 8)}` : '']
@@ -1666,24 +1668,61 @@ function renderQueueTasks() {
     const sub = subParts.filter(Boolean).join(' · ');
     const errText = ['failed', 'error'].includes(st) ? (isQ ? (it.error || '') : (it.error || it.result || '')).replace(/\s+/g, ' ') : '';
     const detail = (isQ ? [it.error, it.result] : [it.result, it.error]).filter(Boolean).join('\n');
+    const cardKey = `${row.kind}:${it.id}`;
+    const expanded = state.expandedQueue.has(cardKey);
+    const fmtTime = (ms) => ms ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+    const fields = isQ ? [
+      ['状态', QUEUE_STATUS[st]?.label || st],
+      ['目标', it.target_instance || '自动'],
+      ['执行实例', it.instance || '—'],
+      ['主机', it.worker || '—'],
+      ['尝试', `${it.attempts}/${it.max_attempts}`],
+      ['prompt', it.comfy_prompt_id || '—'],
+      ['来源', it.source || '—'],
+      ['对话', it.conversation_id || '—'],
+      ['创建', fmtTime(it.created_at)],
+      ['领取', fmtTime(it.claimed_at)],
+      ['产出', fmtTime(it.produced_at)],
+      ['校验', fmtTime(it.verified_at)],
+      ['完成', fmtTime(it.finished_at)],
+      ['撤回', fmtTime(it.cancelled_at)],
+      ['进度', it.message || '—'],
+    ] : [
+      ['状态', QUEUE_STATUS[st]?.label || st],
+      ['类型', it.kind || '—'],
+      ['分配对话', it.slot || '—'],
+      ['DSH 会话', it.dsh_session || '—'],
+      ['提交对话', it.conversation_id || '—'],
+      ['创建', fmtTime(it.created_at)],
+      ['开始', fmtTime(it.started_at)],
+      ['完成', fmtTime(it.finished_at)],
+    ];
+    const fieldsHtml = fields.map(([k, v]) => `<div class="flex gap-1 min-w-0"><span class="shrink-0 text-ios-gray">${esc(k)}</span><span class="min-w-0 break-all">${esc(String(v ?? '—'))}</span></div>`).join('');
+    const expandedHtml = `<div class="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg bg-black/5 p-2 text-[10px] sm:grid-cols-3">${fieldsHtml}</div>
+      ${(isQ ? it.error : '') ? `<div class="mt-1 whitespace-pre-wrap break-all rounded-lg bg-black/5 p-2 text-[10px] text-ios-red">${esc((isQ ? it.error : it.error || it.result || '').slice(0, 600))}</div>` : ''}
+      ${!isQ && (it.description || it.result) ? `<div class="mt-1 max-h-56 space-y-1 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/5 p-2 text-[10px] text-ios-gray">${it.description ? `<div>描述：${esc(String(it.description).slice(0, 800))}</div>` : ''}${it.result ? `<div>结果：${esc(String(it.result).slice(0, 800))}</div>` : ''}</div>` : ''}`;
+    const previewBtn = (isQ && (it.artifacts || []).length && ['verified', 'produced'].includes(st))
+      ? `<button class="btn-tiny" data-action="preview-task-artifacts" data-task-id="${it.id}">预览产物</button>` : '';
     const arts = isQ ? (it.artifacts || []).map((a) =>
       `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
     return `<div class="flex items-stretch gap-2 overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
-      <div class="min-w-0 flex-1 py-1.5 pl-2">
+      <div class="min-w-0 flex-1 py-1.5 pl-2" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
         <div class="flex items-center gap-1.5 text-[12px] leading-5">
           <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
           <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
-          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)}</span>
+          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
         </div>
         <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
           <span>${esc(sub)}</span>
+          ${progress ? `<span class="truncate">· ${esc(progress)}</span>` : ''}
           ${arts ? `<span>${arts}</span>` : ''}
         </div>
         ${errText ? `<div class="mt-0.5 truncate text-[11px] text-ios-red">${esc(errText.slice(0, 80))}</div>` : ''}
-        ${(detail && detail.length > 80) ? `<details class="mt-0.5 text-[10px] text-ios-gray"><summary class="cursor-pointer">详情</summary><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all">${esc(detail.slice(0, 1200))}</pre></details>` : ''}
+        ${expanded ? expandedHtml : ''}
       </div>
-      <div class="flex shrink-0 items-center gap-1 pr-2">
+      <div class="flex shrink-0 flex-col items-end justify-center gap-1 pr-2">
+        ${previewBtn}
         ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
         ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
       </div>
@@ -1821,6 +1860,36 @@ function openClearedModal() {
 function closeClearedModal() {
   const m = $('#cleared-modal'); if (!m) return;
   m.classList.add('hidden'); m.classList.remove('flex');
+}
+
+function openArtifactModal(task) {
+  const m = $('#artifact-modal'); const body = $('#artifact-modal-body'); const title = $('#artifact-modal-title');
+  if (!m || !body) return;
+  const arts = task.artifacts || [];
+  if (title) title.textContent = `产物预览 · ${task.title || task.message || ('#' + task.id)}`;
+  if (!arts.length) { body.innerHTML = '<p class="text-[12px] text-ios-gray">没有产物。</p>'; }
+  else {
+    body.innerHTML = arts.map((a) => {
+      const url = a.url || '';
+      const fn = a.filename || a.name || '';
+      const isVid = /\.(mp4|webm|mov|mkv)$/i.test(fn) || a.kind === 'videos';
+      const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(fn) || a.kind === 'images' || a.kind === 'gifs';
+      const isAud = /\.(mp3|wav|m4a|flac)$/i.test(fn) || a.kind === 'audio';
+      let media = '';
+      if (isVid) media = `<video src="${esc(url)}" controls playsinline preload="metadata" class="max-h-[55vh] w-full rounded-xl bg-black"></video>`;
+      else if (isImg) media = `<img src="${esc(url)}" alt="${esc(fn)}" class="max-h-[55vh] w-full rounded-xl object-contain bg-black/10" />`;
+      else if (isAud) media = `<audio src="${esc(url)}" controls class="w-full"></audio>`;
+      return `<div class="space-y-1"><div>${media}</div>
+        <div class="flex items-center gap-2 text-[11px]"><span class="min-w-0 flex-1 truncate">${esc(fn)}</span>
+        ${url ? `<a class="underline shrink-0" href="${esc(url)}" target="_blank" rel="noopener">下载 / 打开</a>` : ''}</div></div>`;
+    }).join('');
+  }
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeArtifactModal() {
+  const m = $('#artifact-modal'); if (!m) return;
+  m.classList.add('hidden'); m.classList.remove('flex');
+  const body = $('#artifact-modal-body'); if (body) body.innerHTML = '';
 }
 
 function openPlayModal(url, name) {
@@ -1965,6 +2034,8 @@ async function boot() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProductMenu(); });
   $('#play-modal-close')?.addEventListener('click', closePlayModal);
   $('#cleared-modal-close')?.addEventListener('click', closeClearedModal);
+  $('#artifact-modal-close')?.addEventListener('click', closeArtifactModal);
+  $('#artifact-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeArtifactModal(); });
   $('#cleared-modal-refresh')?.addEventListener('click', loadClearedInfo);
   $('#cleared-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeClearedModal(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeClearedModal(); });
@@ -2130,6 +2201,20 @@ async function boot() {
       api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} })
         .then(() => { toast(`任务 #${id} 已取消`, 'good'); loadQueueTasks(); })
         .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'toggle-queue-card') {
+      const key = event.target.closest('[data-card-key]')?.dataset.cardKey;
+      if (key) {
+        if (state.expandedQueue.has(key)) state.expandedQueue.delete(key); else state.expandedQueue.add(key);
+        renderQueueTasks();
+      }
+      return;
+    }
+    if (action === 'preview-task-artifacts') {
+      const id = Number(event.target.closest('[data-task-id]')?.dataset.taskId || 0);
+      const t = (state.queueTasks || []).find((x) => Number(x.id) === id);
+      if (t) openArtifactModal(t);
       return;
     }
     if (action === 'show-cleared') { openClearedModal(); return; }

@@ -1018,7 +1018,7 @@ async function handleApi(req, res, url) {
       const t = await taskStore.createQueueTask({
         prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
         conversation_id: b.conversation_id || '', source: b.source || 'api',
-        message: b.message || b.title || '', max_attempts: b.max_attempts,
+        title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
       });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
@@ -1027,7 +1027,7 @@ async function handleApi(req, res, url) {
     const b = await readBody(req, 64 * 1024 * 1024);
     try {
       const t = await taskStore.adoptQueueTask({ worker: b?.worker, instance: b?.instance,
-        comfy_prompt_id: b?.comfy_prompt_id, prompt: b?.prompt, message: b?.message });
+        comfy_prompt_id: b?.comfy_prompt_id, prompt: b?.prompt, message: b?.message, title: b?.title });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err) }); }
   }
