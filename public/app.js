@@ -1623,6 +1623,14 @@ const QUEUE_STATUS = {
   deleted: { label: '已删除', bg: '#636366' },
 };
 const QUEUE_PRIO = { running: 0, locked: 1, pending: 2, produced: 3, error: 4, failed: 5, verified: 6, done: 6, withdrawn: 7, cancelled: 8, deleted: 9 };
+// job 是「DSH 对话执行的任务」（不在显卡上跑）；标签与颜色和显卡队列任务区分开
+const JOB_STATUS = {
+  pending: { label: '待执行', bg: '#8e8e93' },
+  running: { label: '对话执行中', bg: '#30b0c7' },
+  done: { label: '已完成', bg: '#34c759' },
+  failed: { label: '失败', bg: '#ff3b30' },
+  cancelled: { label: '已撤回', bg: '#af52de' },
+};
 
 function renderQueueTasks() {
   const box = $('#queue-task-list');
@@ -1645,19 +1653,24 @@ function renderQueueTasks() {
   const stats = $('#queue-stats');
   if (stats) {
     const counts = {};
-    for (const r of allRows) counts[r.status] = (counts[r.status] || 0) + 1;
+    for (const r of allRows) { const k = `${r.kind}:${r.status}`; counts[k] = (counts[k] || 0) + 1; }
     stats.innerHTML = Object.keys(counts)
-      .sort((a, b) => (QUEUE_PRIO[a] ?? 9) - (QUEUE_PRIO[b] ?? 9) || b.localeCompare(a))
-      .map((st) => { const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
-        return `<span class="font-semibold" style="color:${c.bg}">${esc(c.label)} ${counts[st]}</span>`; })
-      .join('');
+      .sort((a, b) => {
+        const [ka, sa] = a.split(':'); const [kb, sb] = b.split(':');
+        return ((QUEUE_PRIO[sa] ?? 9) - (QUEUE_PRIO[sb] ?? 9)) || (ka === 'queue' ? -1 : 1) || a.localeCompare(b);
+      })
+      .map((k) => {
+        const [kind, st] = k.split(':');
+        const c = kind === 'job' ? (JOB_STATUS[st] || { label: st, bg: '#8e8e93' }) : (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' });
+        return `<span class="font-semibold" style="color:${c.bg}">${esc(c.label)} ${counts[k]}</span>`;
+      }).join('');
   }
   if (!rows.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
   box.innerHTML = rows.map((row) => {
     const isQ = row.kind === 'queue';
     const it = isQ ? row.t : row.j;
     const st = row.status;
-    const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
+    const c = isQ ? (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' }) : (JOB_STATUS[st] || { label: st, bg: '#8e8e93' });
     const idLabel = isQ ? `#${it.id}` : `job#${it.id}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
