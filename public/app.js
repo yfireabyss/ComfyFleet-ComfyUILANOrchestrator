@@ -2031,8 +2031,8 @@ async function poll() {
     renderAll();
     if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
-    if (state.tab === 'queue') loadQueueTasks();
-    if (state.tab === 'products') loadProducts();
+    if (state.tab === 'queue') await loadQueueTasks();
+    if (state.tab === 'products') await loadProducts();
     if (state.tab === 'management' && Date.now() - (state._failuresAt || 0) > 15000) loadFailures();
     if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
@@ -2057,6 +2057,9 @@ async function boot() {
   const ui = loadUi();
   const VALID_TABS = ['monitor', 'queue', 'products', 'management'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
+  // 支持 URL hash 直接指定页签（#queue / #products / #monitor / #management），便于分享与自动化验证
+  const hashTab = String(location.hash || '').replace(/^#/, '');
+  if (VALID_TABS.includes(hashTab)) state.tab = hashTab;
   if (ui.hostSelected) state.hostSelected = ui.hostSelected;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
@@ -2434,4 +2437,4 @@ async function boot() {
 // 那两者本来就差一拍，比出来的结果没有意义。
 window.__cfState = state;
 
-boot();
+await boot();

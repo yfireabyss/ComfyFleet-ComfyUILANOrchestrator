@@ -235,6 +235,7 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN cancelled_at BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN title VARCHAR(200) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN linked_job_id BIGINT NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_cancel_commands (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     worker VARCHAR(64) NULL, instance VARCHAR(48) NULL, task_id BIGINT NULL,
@@ -915,6 +916,7 @@ function queueRow(r) {
     wake_status: r.wake_status || '', wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
     cancelled_at: Number(r.cancelled_at) || 0,
     title: r.title || r.message || '',
+    linked_job_id: Number(r.linked_job_id) || 0,
   };
 }
 
@@ -1077,6 +1079,13 @@ export async function verifyQueueTask(id, { ok, reason }) {
     await pool.query(
       `UPDATE queue_tasks SET status='verified', verified_at=?, finished_at=?, updated_at=?, error='' WHERE id=?`,
       [now, now, now, Number(id)]);
+    // 恢复任务关联了原 job：把产物挂回该 job（job 卡片也能「预览产物」）
+    if (Number(r.linked_job_id) > 0) {
+      try {
+        const arts = JSON.parse(r.artifacts || '[]');
+        await pool.query('UPDATE jobs SET artifacts=? WHERE id=?', [JSON.stringify(arts), Number(r.linked_job_id)]);
+      } catch { /* ignore */ }
+    }
     return { status: 'verified' };
   }
   const attempts = Number(r.attempts) || 0;
