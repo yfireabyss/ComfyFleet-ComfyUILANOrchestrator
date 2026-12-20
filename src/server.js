@@ -181,6 +181,7 @@ const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
 
 // ── API Token 鉴权（防任意对话/进程直接 curl serv 取消/操作他人任务）──
 function getApiToken() {
+  if (process.env.CF_DISABLE_AUTH === '1') return '';   // 仅测试/本地调试用
   if (process.env.CF_API_TOKEN) return String(process.env.CF_API_TOKEN).trim();
   try {
     const f = path.join(APP_ROOT, '.cf-token');
