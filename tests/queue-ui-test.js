@@ -128,8 +128,7 @@ console.log('【五-2】未完成显示提交时间按状态排，已完成显�
   const iPending = html.indexOf('#2'); const iV1 = html.indexOf('#1'); const iV3 = html.indexOf('#3');
   check('待领取排在已完成前面', iPending < iV1 && iPending < iV3);
   check('已完成按完成时间倒序（#3 9000 > #1 5000）', iV3 < iV1);
-  check('待领取显示「提交」时间', /提交 12\/20|提交 \d+\/\d+/.test(html.slice(iPending - 10, iPending + 220)) || html.includes('提交'));
-  check('已完成显示「完成」时间', html.includes('完成 '));
+  check('时间前不再显示灰色「提交/完成」文字', !html.includes('提交 ') && !html.includes('完成 '));
 }
 
 console.log('【六】状态统计放页面底部元素');

@@ -1688,7 +1688,7 @@ function renderQueueTasks() {
     const whenMs = doneSt ? (it.finished_at || it.verified_at || it.produced_at || it.updated_at) : it.created_at;
     const when = whenMs ? new Date(Number(whenMs)) : null;
     const whenText = when ? `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
-    const whenLabel = doneSt ? '完成' : '提交';
+    // 卡片上只显示时间（不显示灰色「提交/完成」文字）
     const title = isQ ? (it.title || it.message || '') : (it.title || '');
     const progress = isQ && it.message && it.message !== title && !['pending', 'locked'].includes(st) ? it.message : '';
     const subParts = isQ
@@ -1741,7 +1741,7 @@ function renderQueueTasks() {
           <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
           <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
-          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenLabel)} ${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
+          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
         </div>
         <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
           <span>${esc(sub)}</span>
