@@ -18,6 +18,7 @@ class Stub:
     def __init__(self):
         self.calls = []          # (method, path, body)
         self.routes = {}         # path -> handler(body) -> dict/list or None
+        self.files = {}          # /view?filename=xxx 返回的原始字节（模拟 ComfyUI 产物文件）
         self.comfy_base = ''
         outer = self
 
@@ -41,9 +42,26 @@ class Stub:
             def do_GET(self):
                 p = urllib.parse.urlparse(self.path)
                 outer.calls.append(('GET', p.path, p.query))
+                # /view：按 filename 返回原始文件字节（worker 下载产物用）
+                if p.path == '/view':
+                    fn = (urllib.parse.parse_qs(p.query).get('filename') or [''])[0]
+                    data = outer.files.get(fn, b'')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 h = outer.routes.get(p.path) or outer.routes.get('*')
                 res = h({}, p) if h else {}
                 self._send(200, res)
+
+            def do_PUT(self):
+                p = urllib.parse.urlparse(self.path)
+                n = int(self.headers.get('Content-Length') or 0)
+                raw = self.rfile.read(n) if n else b''
+                outer.calls.append(('PUT', p.path, (p.query, raw)))
+                self._send(200, {'ok': True})
 
             def do_POST(self):
                 p = urllib.parse.urlparse(self.path)
@@ -171,6 +189,35 @@ class WorkerQueueTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]['ok'], False)
         self.assertNotIn('4070', task_queue._ACTIVE)
+
+
+    def test_on_comfy_done_collects_audio_and_files_artifacts(self):
+        """speech 节点：audio（TTS wav）与 files（ASR txt）都要上传成任务产物。"""
+        self.comfy.routes['/history/pid-speech'] = lambda b, p: {'pid-speech': {
+            'status': {'status_str': 'success', 'messages': []},
+            'outputs': {
+                '1': {'audio': [{'filename': 'tts_x.wav', 'subfolder': 'speech', 'type': 'output'}]},
+                '2': {'text': ['测试语音合成。'],
+                      'files': [{'filename': 'asr_x.txt', 'subfolder': 'speech', 'type': 'output'}]},
+            },
+        }}
+        self.comfy.files['tts_x.wav'] = b'RIFFfake-wav'
+        self.comfy.files['asr_x.txt'] = '测试语音合成。\n'.encode('utf-8')
+        results = []
+        self.serv.routes['/api/queue-tasks/12/result'] = lambda b, p: (results.append(b) or {})
+        with task_queue._LOCK:
+            task_queue._ACTIVE['5060ti'] = {'task_id': 12, 'comfy_prompt_id': 'pid-speech',
+                                            'port': self.comfy.port, 'worker': '10600', 'instance': '5060ti'}
+            task_queue._PROMPT_MAP['pid-speech'] = {'task_id': 12, 'comfy_prompt_id': 'pid-speech',
+                                                    'port': self.comfy.port, 'worker': '10600', 'instance': '5060ti'}
+        task_queue.on_comfy_done({'prompt_id': 'pid-speech', 'comfy_history': {}}, self.serv.base)
+        puts = [(urllib.parse.parse_qs(body[0]), body[1]) for m, path, body in self.serv.calls if m == 'PUT']
+        kinds = {q.get('kind', [''])[0]: raw for q, raw in puts}
+        self.assertIn('audio', kinds, puts)
+        self.assertIn('files', kinds, puts)
+        self.assertEqual(kinds['audio'], b'RIFFfake-wav')
+        self.assertEqual(kinds['files'].decode('utf-8'), '测试语音合成。\n')
+        self.assertEqual(results[-1]['ok'], True)
 
 
 if __name__ == '__main__':
