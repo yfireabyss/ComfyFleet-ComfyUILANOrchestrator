@@ -2154,6 +2154,13 @@ async function boot() {
       const next = dx < 0 ? ORDER[(idx + 1) % ORDER.length] : ORDER[(idx - 1 + ORDER.length) % ORDER.length];
       pickTabSilently(next);   // 顶部页签高亮/滑块跟随
       selectTab(next);
+      // 滑动过渡：左滑（下一 tab）→ 新页从右侧滑入；右滑（上一 tab）→ 从左侧滑入
+      const panel = $$('[data-panel]').find((p) => p.dataset.panel === next);
+      if (panel) {
+        panel.classList.remove('cf-slide-in-left', 'cf-slide-in-right');
+        void panel.offsetWidth;
+        panel.classList.add(dx < 0 ? 'cf-slide-in-left' : 'cf-slide-in-right');
+      }
     }, { passive: true });
   })();
 

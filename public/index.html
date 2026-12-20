@@ -24,6 +24,12 @@
       "Microsoft YaHei", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "Consolas", monospace;
   }
+  /* 滑动切换页签的过渡动画（方向与手势一致） */
+  @keyframes cfSlideInRight { from { transform: translateX(56px); opacity: .45; } to { transform: translateX(0); opacity: 1; } }
+  @keyframes cfSlideInLeft { from { transform: translateX(-56px); opacity: .45; } to { transform: translateX(0); opacity: 1; } }
+  .cf-slide-in-right { animation: cfSlideInRight .22s ease-out; }
+  .cf-slide-in-left { animation: cfSlideInLeft .22s ease-out; }
+  html, body { overflow-x: hidden; }
 </style>
 <link rel="stylesheet" href="styles.css?v=20261220-0635" />
 </head>
@@ -369,6 +375,6 @@ window.addEventListener('unhandledrejection', function (e) {
   } catch (_) {}
 });
 </script>
-<script type="module" src="app.js?v=20261221-1650"></script>
+<script type="module" src="app.js?v=20261221-1700"></script>
 </body>
 </html>
