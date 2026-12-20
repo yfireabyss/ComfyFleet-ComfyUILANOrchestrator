@@ -422,7 +422,6 @@ function renderOverview() {
     { label: 'CPU 占用', value: `${Math.round(maxCpu)}%`, tone: maxCpu > 85 ? 'warn' : '' },
     { label: '内存占用', value: `${Math.round(maxMem)}%`, tone: maxMem > 90 ? 'bad' : maxMem > 75 ? 'warn' : '' },
     { label: 'GPU 最高温', value: maxGpuTemp ? `${Math.round(maxGpuTemp)}°` : '—', tone: maxGpuTemp > 85 ? 'bad' : maxGpuTemp > 75 ? 'warn' : 'good' },
-    { label: '采样中的任务', value: `${running}`, tone: running ? 'good' : '' },
   ];
   box.innerHTML = cards.map((c) =>
     `<div class="stat ${c.tone}"><span class="stat-value">${esc(c.value)}</span>` +
@@ -456,8 +455,8 @@ function bar(pct, color = 'bg-ios-blue') {
 
 function metricRow(label, value, extra = '') {
   return `<div class="flex items-baseline justify-between gap-2 text-[12px]">
-    <span class="text-ios-gray">${esc(label)}</span>
-    <span class="font-mono">${esc(value)}</span></div>${extra}`;
+    <span class="shrink-0 whitespace-nowrap text-ios-gray">${esc(label)}</span>
+    <span class="min-w-0 text-right font-mono">${esc(value)}</span></div>${extra}`;
 }
 
 // 每张显卡一个固定配色，方便一眼分清是哪张卡
@@ -554,7 +553,7 @@ function hostCard(machine) {
         return hot ? `${hot[1]}°C（CPU 最高）` : '—';
       })()
     : boardTemps.length
-      ? boardTemps.map(([k, v]) => `${esc(k)} ${v}°C（ACPI 热区，非 CPU 温度）`).join(' · ')
+      ? boardTemps.map(([k, v]) => `${v}°C（ACPI 热区）`).join(' · ')
       : '无温度数据（未装 LibreHardwareMonitor）';
 
   const online = machine.online !== false;
@@ -585,7 +584,7 @@ function hostCard(machine) {
       <div>
         <div class="mb-1.5 text-[12px] font-semibold">任务进度</div>
         ${(() => {
-          const rows = (machine.comfy || []).filter((c) => c.current && c.current.prompt_id)
+          const rows = (machine.comfy || []).filter((c) => c.current)
             .map((c) => comfyProgressBlock(machine, c)).join('');
           return rows ? `<div class="space-y-2">${rows}</div>`
             : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
