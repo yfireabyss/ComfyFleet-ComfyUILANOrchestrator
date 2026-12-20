@@ -16,6 +16,7 @@
  */
 
 import fs from 'node:fs';
+import { enrichSnapshot } from './eta.js';
 import path from 'node:path';
 
 const HISTORY_DIR = process.env.CF_HISTORY_DIR || 'history';
@@ -158,6 +159,8 @@ export class MonitorStore {
       data.name = machine.name;
       data.workerLabel = machine.label || machine.name;
       data.latencyMs = Date.now() - started;
+      // ETA 预测统一在 serv 端计算（worker 只发 eta_raw 原始采集数据）
+      try { enrichSnapshot(data); } catch { /* 忽略 */ }
       this.latest.set(machine.name, data);
       this.online.set(machine.name, true);
       this._record(machine.name, data);

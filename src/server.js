@@ -1453,6 +1453,19 @@ async function handleApi(req, res, url) {
     if (!sub && req.method === 'GET') {
       const data = monitor.latest.get(name);
       if (!data) return sendJson(res, 503, { error: '还没有采集到数据', machine: name });
+      // 「已运行」总时长：用 serv 队列任务的 claimed_at（worker 重启不会重置）
+      try {
+        const running = await taskStore.queueRunningTasksByWorker(name);
+        const byPrompt = new Map();
+        for (const t of running || []) {
+          if (t.comfy_prompt_id) byPrompt.set(String(t.comfy_prompt_id), Number(t.claimed_at) || 0);
+        }
+        for (const c of data.comfy || []) {
+          const pid = c?.current?.prompt_id ? String(c.current.prompt_id) : '';
+          const at = pid ? byPrompt.get(pid) : 0;
+          if (at && c.current) c.current.task_elapsed_s = Math.max(0, Math.round((Date.now() - at) / 1000));
+        }
+      } catch { /* ignore */ }
       return sendJson(res, 200, data);
     }
 

@@ -759,8 +759,8 @@ function comfyProgressBlock(machine, comfy) {
     <div class="task-bar"><div style="width:${pct}%"></div></div>
     <div class="text-[11px] text-ios-gray">${progressText}</div>
     <div class="task-eta">
-      <span class="task-eta-label">预计完成</span>
-      <span class="font-mono font-semibold">${esc(etaText)} ${confidenceTag(eta.confidence)}</span>
+      <span class="task-eta-label">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>
+      <span class="font-mono font-semibold">预计完成 ${esc(etaText)} ${confidenceTag(eta.confidence)}</span>
     </div>
   </div>`;
 }

@@ -1,0 +1,139 @@
+/**
+ * serv 端 ETA 预测（worker 只采集原始数据：eta_raw）。
+ * 视频按帧 / 图片按步 / 阶段历史均值 / 经验先验；多采样节点按「(当前段-1+当前段比例)/总段数」算总体进度。
+ */
+const DEFAULTS = { 加载模型: 8.0, 编码提示词: 2.0, 'VAE 解码': 3.0, 保存输出: 1.0 };
+const OTHER = 1.0;
+const SEG_FACTOR = 0.10;
+
+function num(v, d = 0) { const n = Number(v); return Number.isFinite(n) ? n : d; }
+function isSamplerType(ct) { ct = String(ct || ''); return !!ct && !ct.startsWith('KSamplerSelect') && /^(KSampler|SamplerCustom|KSamplerAdvanced)/.test(ct); }
+
+export function computeEta(raw, nowMs) {
+  if (!raw) return null;
+  const now = num(nowMs, Date.now());
+  const cur = raw.current || null;
+  const curPhase = cur ? (cur.phase || null) : null;
+  const phaseStats = raw.phase_stats || {};
+  const taskStart = num(raw.task_start, 0) || now;
+  const elapsedS = Math.max(0, Math.round((now - taskStart) / 1000));
+  const phaseStarted = num(raw.phase_started, 0) || taskStart;
+  const pendingPhases = raw.pending_phases || {};
+  const pendingCount = Object.values(pendingPhases).reduce((a, b) => a + num(b), 0);
+  const graphSteps = num(raw.graph_steps, 0);
+  const graphFrames = num(raw.graph_frames, 0);
+  const segCount = Math.max(1, num(raw.segment_count, 1));
+  const videoWork = !!raw.video_work;
+  const segmentFactor = 1 + SEG_FACTOR * Math.max(0, segCount - 1);
+  const frameRateHist = num(raw.frame_rate, 0);
+
+  let stepRate = null, stepSrc = '', rateConf = 'low';
+  const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
+  if (sts.length >= 2) {
+    const last = sts[sts.length - 1];
+    const base = sts.length >= 3 ? sts[1] : sts[0];
+    const span = num(last.step) - num(base.step);
+    if (span > 0) {
+      stepRate = ((num(last.at) - num(base.at)) / 1000) / span;
+      stepSrc = sts.length >= 3 ? '实测稳态步速' : '实测步速（尚含启动开销）';
+      rateConf = sts.length >= 3 ? 'high' : 'medium';
+    }
+  }
+  const live = raw.live || {};
+  if (!stepRate && num(live.rate_s) > 0) { stepRate = num(live.rate_s); stepSrc = '实测步速（日志）'; rateConf = live.rate_stable ? 'high' : 'medium'; }
+  if (!stepRate) { const hr = num((phaseStats['采样'] || {}).avg_step_s, 0); if (hr > 0) { stepRate = hr; stepSrc = '历史平均步速'; rateConf = 'medium'; } }
+  if (!stepRate) { stepRate = num(raw.default_step_s, 44) || 44; stepSrc = '经验步速'; }
+
+  const breakdown = [];
+  let totalLeft = 0, liveSamplingUsed = false, rate = null, sawSampling = false;
+
+  function samplingCurrent() {
+    const steps = num(cur && cur.steps, 0);
+    const step = num(cur && cur.step, NaN);
+    const pct = num(cur && cur.percent, NaN);
+    let frac = 0;
+    if (steps > 0 && Number.isFinite(step)) frac = Math.min(1, Math.max(0, step / steps));
+    else if (Number.isFinite(pct)) frac = Math.min(1, Math.max(0, pct / 100));
+    const sidx = Math.max(1, num(cur && cur.sampler_index, 1));
+    const stot = Math.max(1, num(cur && cur.sampler_total, 1));
+    if (videoWork && graphFrames) {
+      const measured = (sts.length >= 2 || num(live.rate_s) > 0);
+      let perFrame = measured ? (stepRate * graphSteps * stot / graphFrames) : (frameRateHist * segmentFactor);
+      if (measured) liveSamplingUsed = true;
+      const doneFrames = Math.min(graphFrames, ((sidx - 1) + frac) / stot * graphFrames);
+      const left = Math.max(0, (graphFrames - doneFrames) * perFrame);
+      totalLeft += left; rate = Math.round(perFrame * 1000) / 1000;
+      breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.round(graphFrames - doneFrames)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（${measured ? '实测步速' : '历史归纳'}）`, seconds: Math.round(left * 10) / 10 });
+    } else {
+      const totalSteps = steps > 0 ? steps : (graphSteps || num(raw.total_steps, 0));
+      const done = steps > 0 && Number.isFinite(step) ? step : frac * totalSteps;
+      const left = Math.max(0, (totalSteps - done) * stepRate);
+      totalLeft += left; rate = Math.round(stepRate * 1000) / 1000;
+      breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.max(0, Math.round(totalSteps - done))}/${totalSteps} 步 × ${stepRate.toFixed(2)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 });
+    }
+    sawSampling = true;
+  }
+
+  if (curPhase === '采样' || (cur && isSamplerType(cur.class_type))) samplingCurrent();
+  else if (curPhase) {
+    const stat = phaseStats[curPhase];
+    const budget = (stat && num(stat.avg_s) > 0) ? num(stat.avg_s) : DEFAULTS[curPhase];
+    if (budget !== undefined) {
+      const spent = Math.max(0, (now - phaseStarted) / 1000);
+      const left = Math.max(0, budget - spent);
+      totalLeft += left;
+      breakdown.push({ phase: curPhase, kind: 'current', detail: `该阶段${stat && num(stat.avg_s) > 0 ? '历史平均' : '经验值'} ${num(budget).toFixed(1)} 秒（已用 ${Math.round(spent)} 秒）`, seconds: Math.round(left * 10) / 10 });
+    }
+  }
+
+  for (const phase of Object.keys(pendingPhases)) {
+    const count = num(pendingPhases[phase], 0);
+    if (!count) continue;
+    if (phase === '采样') {
+      if (sawSampling) continue;
+      if (videoWork && graphFrames) {
+        const perFrame = frameRateHist * segmentFactor;
+        const left = graphFrames * perFrame;
+        totalLeft += left;
+        breakdown.push({ phase, kind: 'pending', detail: `${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（历史归纳）`, seconds: Math.round(left * 10) / 10 });
+        continue;
+      }
+      const totalSteps = graphSteps || num(raw.total_steps, 0);
+      if (totalSteps) { const left = totalSteps * stepRate; totalLeft += left; breakdown.push({ phase, kind: 'pending', detail: `${totalSteps} 步 × ${stepRate.toFixed(2)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 }); continue; }
+    }
+    const stat = phaseStats[phase];
+    let left, detail;
+    if (stat && num(stat.avg_s) > 0) { left = num(stat.avg_s); detail = `该阶段历史平均 ${num(stat.avg_s).toFixed(1)} 秒（${count} 个节点）`; }
+    else if (DEFAULTS[phase] !== undefined) { left = DEFAULTS[phase]; detail = `该阶段经验值 ${left.toFixed(1)} 秒（${count} 个节点）`; }
+    else { left = OTHER * count; detail = `${count} 个节点 × 粗算 ${OTHER.toFixed(1)} 秒`; }
+    totalLeft += left;
+    breakdown.push({ phase, kind: 'pending', detail, seconds: Math.round(left * 10) / 10 });
+  }
+
+  const phaseConf = Object.keys(phaseStats).length ? 'medium' : 'low';
+  let confidence = liveSamplingUsed ? 'high' : (sawSampling ? rateConf : phaseConf);
+  if (confidence === 'high' && rateConf !== 'high' && sawSampling && !liveSamplingUsed) confidence = rateConf;
+  let basis;
+  if (sawSampling && videoWork && graphFrames) basis = liveSamplingUsed ? `按实测步速推算（${graphFrames} 帧）` : `按总帧数推算（${graphFrames} 帧，历史归纳的每帧耗时）`;
+  else if (sawSampling) basis = `按${stepSrc}推算`;
+  else if (Object.keys(phaseStats).length) basis = '按各阶段历史耗时逐段估算';
+  else basis = '按经验值粗略估算';
+  let left = Math.round(totalLeft);
+  if (!breakdown.length) {
+    left = Math.round(DEFAULTS['加载模型'] * 4 + (num(raw.total_steps, 0) || graphSteps) * stepRate + DEFAULTS['VAE 解码'] * 4);
+    basis = '按经验值粗略估算'; confidence = 'low';
+  }
+  return { eta_end: now + left * 1000, eta_s: left, confidence, basis, remaining_nodes: pendingCount, rate,
+    elapsed_s: elapsedS, task_elapsed_s: elapsedS, breakdown };
+}
+
+export function enrichSnapshot(data) {
+  if (!data || !Array.isArray(data.comfy)) return data;
+  const now = Date.now();
+  for (const c of data.comfy) {
+    if (!c || !c.eta_raw) continue;
+    const eta = computeEta(c.eta_raw, now);
+    if (eta) { c.eta = eta; if (c.current) c.current.task_elapsed_s = eta.task_elapsed_s; }
+  }
+  return data;
+}
