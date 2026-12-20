@@ -487,7 +487,17 @@ def _notify_text(conv, msg):
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         ok = r.returncode == 0
-        return ok, (f"已通知会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
+        if ok:
+            return True, f"已通知会话 {conv}"
+        # headless 不能 compose web（standard preset）会话 → 走 DSH web 网关 RPC 兜底
+        try:
+            import web_wake
+            wok, wmsg = web_wake.notify(conv, msg)
+            if wok:
+                return True, wmsg
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；{wmsg}"
+        except Exception as exc:
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；web 兜底异常: {exc}"
     except Exception as exc:
         return False, f"通知失败: {exc}"
 

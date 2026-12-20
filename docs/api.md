@@ -325,3 +325,12 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 - 队列页：未完成任务显示「提交」时间，按状态优先级排序（同状态提交时间倒序）；已完成任务显示「完成」时间并统一按完成时间倒序；job 状态单独命名（对话执行中/待执行/已完成/失败/已撤回）与显卡任务区分
 - 产物预览弹窗右下角只有「下载」；时长角标在视频左上角
 - 主机信息来自 Windows 真机（PowerShell 采 Win32_Processor/OperatingSystem + LHM WMI 温度）
+
+### web（standard preset）会话通知/唤醒（web_wake）
+- headless 不能 compose standard preset 的 web 会话 → 用 `mcp/web_wake.py` 兜底：
+  1) 从 `~/.dsh-web-3080.log` 取最近的启动 token（`?token=...`）
+  2) `GET http://127.0.0.1:3080/?token=...` 换 `dsh-auth-*` Cookie
+  3) `POST http://127.0.0.1:3080/api/session/prompt`，body：
+     `{"type":"client-request","rpcId":"<uuid>","method":"session/prompt","payload":{"args":{"request":{"requestId":"...","sessionId":"session-...","mode":"queue","content":[{"type":"text","text":"..."}],"clientTimeZone":"Asia/Shanghai"}}}}`（Cookie 头）
+  4) 成功返回 `{"result":{"ok":true,"value":{"accepted":true}}}`
+- job-mcp `/notify` 与 task 校验唤醒循环的 `wake_text` 都先试 headless，失败自动回退 web_wake（实测 web 会话通知返回 ok）
