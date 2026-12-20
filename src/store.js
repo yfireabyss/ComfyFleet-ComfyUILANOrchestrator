@@ -303,3 +303,52 @@ export async function queryQueueSeen(limit = 100) {
   const [rows] = await pool.query('SELECT * FROM comfy_queue_seen ORDER BY first_seen DESC LIMIT ?', [limit]);
   return rows;
 }
+
+/** 任务档案列表（/api/tasks）—— 从 tasks 表读完整 record JSON（任务管理在 serv）。 */
+export async function listRecords(limit = 100, instance = '') {
+  const where = instance ? 'WHERE instance = ? OR worker = ?' : '';
+  const args = instance ? [instance, instance] : [];
+  const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM tasks ${where}`, args);
+  const [rows] = await pool.query(
+    `SELECT prompt_id, worker, instance, record FROM tasks ${where} ORDER BY finished_at DESC LIMIT ?`,
+    [...args, limit],
+  );
+  const records = [];
+  for (const r of rows) {
+    let rec = null;
+    try { rec = JSON.parse(r.record); } catch { continue; }
+    if (!rec || typeof rec !== 'object') continue;
+    rec.worker = r.worker || rec.worker || '';
+    if (!rec.instance) rec.instance = r.instance || '';
+    records.push(rec);
+  }
+  return { count: Number(cnt?.n) || 0, records };
+}
+
+/** 各阶段耗时统计（/api/tasks/phases）—— 从 tasks 表的档案里算（原 worker 本地统计迁到 serv）。 */
+export async function phaseStats(limit = 200) {
+  const [rows] = await pool.query('SELECT record FROM tasks ORDER BY finished_at DESC LIMIT ?', [limit]);
+  const agg = {};
+  let records = 0;
+  for (const r of rows) {
+    let rec = null;
+    try { rec = JSON.parse(r.record); } catch { continue; }
+    if (!rec) continue;
+    records += 1;
+    for (const [phase, entry] of Object.entries(rec.phases || {})) {
+      const it = agg[phase] || (agg[phase] = { tasks: 0, total_s: 0, count: 0, step_total: 0, step_tasks: 0 });
+      it.tasks += 1;
+      it.total_s += entry.avg_s || 0;
+      it.count += entry.count || 0;
+      if (entry.avg_step_s) { it.step_total += entry.avg_step_s; it.step_tasks += 1; }
+    }
+  }
+  const phases = {};
+  for (const [phase, it] of Object.entries(agg)) {
+    const row = { tasks: it.tasks, nodes: it.count };
+    if (it.tasks) row.avg_s = Number((it.total_s / it.tasks).toFixed(2));
+    if (it.step_tasks) row.avg_step_s = Number((it.step_total / it.step_tasks).toFixed(3));
+    phases[phase] = row;
+  }
+  return { phases, task_count: records };
+}

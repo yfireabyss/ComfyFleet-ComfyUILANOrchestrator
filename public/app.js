@@ -712,13 +712,11 @@ function etaBreakdown(eta) {
 
 function renderTasks() {
   const live = $('#live-tasks');
-  const queue = $('#queue-list');
   const recent = $('#recent-list');
   if (!live) return;
 
   const machines = state.monitor.machines || [];
   const items = [];
-  const queues = [];
   const recents = [];
   // 可点击产物的索引 —— data 属性里只放下标，避开 JSON 转义的麻烦
   state.previewItems = [];
@@ -730,8 +728,6 @@ function renderTasks() {
       if (cur || running) {
         items.push({ machine: m, comfy: c, cur });
       }
-      for (const q of c.queue_running || []) queues.push({ machine: m.workerLabel || m.name, comfy: c, item: q, running: true });
-      for (const q of c.queue_pending || []) queues.push({ machine: m.workerLabel || m.name, comfy: c, item: q, running: false });
       // 「最近完成」改走档案里的产物列表（state.outputs）——
       // metrics 里的 recent 只有最近几条，翻不了页。
     }
@@ -739,8 +735,6 @@ function renderTasks() {
 
   live.innerHTML = items.length ? items.map(({ machine, comfy, cur }) => {
     const eta = comfy.eta || {};
-    const qRun = (comfy.queue_running || []).length;
-    const qPend = (comfy.queue_pending || []).length;
     // 显示**预计完成时刻**，不是倒计时。
     // 倒计时每次心跳刷新都会被重新校准，数字会跳；
     // 绝对时刻不会跳，刷新页面看到的也是同一个值。
@@ -779,8 +773,6 @@ function renderTasks() {
         ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
         <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
         ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
-        <!-- 队列数要在任务卡片上直接看到，否则只能跑去别处查 -->
-        <span class="task-meta">运行 ${qRun} · 排队 ${qPend}</span>
       </div>
       <div class="task-bar"><div style="width:${pct}%"></div></div>
       <div class="text-[11px] text-ios-gray">${progressText}</div>
@@ -791,13 +783,6 @@ function renderTasks() {
       </div>
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
-
-  queue.innerHTML = queues.length ? queues.map((q) =>
-    `<div class="queue-row">
-      <span class="task-meta">${esc(String(q.item.prompt_id || '').slice(0, 12))}</span>
-      <span>${esc(q.machine)}</span>
-      <span class="text-ios-gray">${q.running ? '执行中' : '排队中'} · ${esc(q.comfy.name)}</span>
-    </div>`).join('') : '<p class="text-[12px] text-ios-gray">队列为空。</p>';
 
   recent.innerHTML = state.outputs.length ? state.outputs.map((it) => {
     // ⚠ 机器名用真实的（10600），不是显示名（10600 工作站）——
