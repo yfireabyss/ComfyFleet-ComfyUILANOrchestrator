@@ -1629,11 +1629,18 @@ async function handleApi(req, res, url) {
       try {
         const msgs = rec.comfy_history.status.messages || [];
         let errText = '';
+        let interrupted = false;
         for (const ev of msgs) {
-          if (Array.isArray(ev) && ev[0] === 'execution_error') {
+          if (!Array.isArray(ev)) continue;
+          if (ev[0] === 'execution_interrupted') interrupted = true;
+          if (ev[0] === 'execution_error') {
             errText = `${ev[1]?.node_type || ''}：${ev[1]?.exception_message || ''}`.slice(0, 700);
             break;
           }
+        }
+        // 被主动中断（撤回/取消/重启）不是程序错误：不记报错事件、不建报错修复 job
+        if (interrupted && !errText) {
+          return sendJson(res, 200, { ok: true, prompt_id: rec.prompt_id, interrupted: true });
         }
         if (!errText) errText = 'ComfyUI 任务执行失败';
         const inc = await taskStore.recordErrorIncident({
