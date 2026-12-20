@@ -1784,6 +1784,45 @@ function closeProductMenu() {
   state._menuItem = null;
 }
 
+async function loadClearedInfo() {
+  const box = $('#cleared-list');
+  if (!box) return;
+  box.innerHTML = '<p class="text-ios-gray">加载中…</p>';
+  try {
+    const data = await api('api/history-archive?limit=100');
+    const items = data.items || [];
+    if (!items.length) { box.innerHTML = '<p class="text-ios-gray">还没有清理过的信息。</p>'; return; }
+    const KIND = { queue_task: '队列任务', job: 'job', task: '任务档案' };
+    box.innerHTML = items.map((it) => {
+      const d = it.data || {};
+      const title = d.message || d.title || d.description || '';
+      const st = d.status || '';
+      const when = it.archived_at ? new Date(it.archived_at).toLocaleString('zh-CN') : '';
+      const err = (d.error || '').toString().replace(/\s+/g, ' ').slice(0, 80);
+      return `<div class="rounded-xl p-2" style="background:rgba(120,120,128,0.08)">
+        <div class="flex items-center gap-1.5">
+          <span class="shrink-0 font-semibold text-ios-gray">${esc(KIND[it.kind] || it.kind)}</span>
+          <span class="shrink-0 font-mono">#${esc(String(it.ref_id))}</span>
+          <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
+          <span class="ml-auto shrink-0 font-mono text-[10px] text-ios-gray">${esc(when)}</span>
+        </div>
+        <div class="mt-0.5 text-[10px] text-ios-gray">原状态 ${esc(st)}${err ? ' · ' + esc(err) : ''}</div>
+        <details class="mt-0.5 text-[10px] text-ios-gray"><summary class="cursor-pointer">原始记录</summary><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all">${esc(JSON.stringify(d).slice(0, 1500))}</pre></details>
+      </div>`;
+    }).join('');
+  } catch (err) { box.innerHTML = `<p class="text-ios-red">读取失败：${esc(err.message || String(err))}</p>`; }
+}
+
+function openClearedModal() {
+  const m = $('#cleared-modal'); if (!m) return;
+  m.classList.remove('hidden'); m.classList.add('flex');
+  loadClearedInfo();
+}
+function closeClearedModal() {
+  const m = $('#cleared-modal'); if (!m) return;
+  m.classList.add('hidden'); m.classList.remove('flex');
+}
+
 function openPlayModal(url, name) {
   const modal = $('#play-modal');
   const video = $('#play-modal-video');
@@ -1925,6 +1964,10 @@ async function boot() {
   $('#product-menu')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeProductMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProductMenu(); });
   $('#play-modal-close')?.addEventListener('click', closePlayModal);
+  $('#cleared-modal-close')?.addEventListener('click', closeClearedModal);
+  $('#cleared-modal-refresh')?.addEventListener('click', loadClearedInfo);
+  $('#cleared-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeClearedModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeClearedModal(); });
   $('#play-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closePlayModal(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePlayModal(); });
   // 初始化时直接选中上次停留的页签，**不用 rAF 延迟**，
@@ -2089,6 +2132,7 @@ async function boot() {
         .catch((err) => toast(err.message, 'error'));
       return;
     }
+    if (action === 'show-cleared') { openClearedModal(); return; }
     if (action === 'clear-failures') {
       if (!confirm('确定清理失败信息？\n失败的任务/job 会归档到历史库（不删除），web 不再显示。')) return;
       api('api/clear-failures', { method: 'POST', body: {} })

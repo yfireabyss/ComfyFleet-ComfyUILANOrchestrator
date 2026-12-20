@@ -151,8 +151,11 @@
           <button class="btn-tiny" data-action="queue-next">下一页</button>
         </div>
       </div>
-      <!-- 各种状态的统计（放在页面最底下） -->
-      <div id="queue-stats" class="flex flex-wrap gap-x-3 gap-y-1 px-4 pb-3 text-[11px]"></div>
+      <!-- 各种状态的统计（放在页面最底下）+ 已清理信息入口 -->
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-3 text-[11px]">
+        <div id="queue-stats" class="flex flex-wrap gap-x-3 gap-y-1 text-[11px]"></div>
+        <button class="btn-tiny ml-auto shrink-0" data-action="show-cleared">已清理信息</button>
+      </div>
     </div>
   </section>
   <!-- ============================ 3. 产物 ============================ -->
@@ -284,6 +287,18 @@
   </section>
 
   
+<!-- 已清理信息（历史库归档）弹窗 -->
+<div id="cleared-modal" class="fixed inset-0 z-[68] hidden items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true">
+  <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl bg-white p-3 shadow-xl dark:bg-neutral-900">
+    <div class="mb-2 flex items-center gap-2">
+      <h3 class="flex-1 text-[13px] font-semibold">已清理信息（历史库）</h3>
+      <button id="cleared-modal-refresh" type="button" class="btn-tiny">刷新</button>
+      <button id="cleared-modal-close" type="button" class="btn-tiny">关闭</button>
+    </div>
+    <div id="cleared-list" class="min-h-[80px] flex-1 space-y-1.5 overflow-auto text-[11px]"></div>
+  </div>
+</div>
+
 <!-- 产物长按菜单（下载 / 删除） -->
 <div id="product-menu" class="fixed inset-0 z-[65] hidden items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true">
   <div class="w-full max-w-sm space-y-2 rounded-t-2xl bg-white p-3 shadow-xl dark:bg-neutral-900">
@@ -321,6 +336,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261221-0015"></script>
+<script type="module" src="app.js?v=20261221-0035"></script>
 </body>
 </html>
