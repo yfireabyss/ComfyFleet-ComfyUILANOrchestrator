@@ -11,6 +11,7 @@ serv 收到 ComfyUI 任务报错后：
 import json
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -105,10 +106,55 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+
+def _post_json(url, payload):
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as r:
+            r.read()
+    except Exception:
+        pass
+
+
+def _local_ip(serv):
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(serv)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((u.hostname, u.port or 80))
+            return sock.getsockname()[0]
+        finally:
+            sock.close()
+    except Exception:
+        return ""
+
+
+def _version():
+    try:
+        from version import VERSION
+        return VERSION
+    except Exception:
+        return "?"
+
+
+def _register(serv, name):
+    _post_json(serv.rstrip("/") + "/api/mcp/register", {
+        "name": name, "hostname": socket.gethostname(), "ip": _local_ip(serv), "version": _version(),
+    })
+
+
+def _heartbeat_loop(serv, name, interval=20):
+    while True:
+        _post_json(serv.rstrip("/") + "/api/mcp/heartbeat", {"name": name, "version": _version()})
+        time.sleep(interval)
+
+
 if __name__ == "__main__":
     # 自动更新（与 worker 同样的签名清单链路；更新基址 /api/mcp）
     serv = os.environ.get("CF_SERV_URL", SERV)
-    name = os.environ.get("CF_MCP_NAME", "mcp-fixer")
+    name = os.environ.get("CF_MCP_NAME", "job-mcp")
     try:
         import updater
         updater.on_started(serv, name)
@@ -117,6 +163,9 @@ if __name__ == "__main__":
         raise
     except Exception as exc:
         print(f"[mcp] 自动更新检查失败: {exc}", flush=True)
+    # 登记 + 心跳（web 管理页显示已连接 MCP 数量与信息）
+    _register(serv, name)
+    threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[bridge] listening {host}:{PORT} project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

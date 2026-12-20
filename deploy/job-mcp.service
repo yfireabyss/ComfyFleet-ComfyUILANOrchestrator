@@ -1,0 +1,22 @@
+[Unit]
+Description=ComfyFleet job-mcp (DSH goal-mode fix service, runs on dev)
+After=network.target
+
+[Service]
+Type=simple
+User=fireabyss
+Group=fireabyss
+Environment=HOME=/home/fireabyss
+Environment=CF_SERV_URL=http://192.168.188.11:8787
+Environment=CF_UPDATE_BASE=/api/mcp
+Environment=CF_UPDATE_RESULT_PATH=/api/mcp/update-result
+Environment=CF_MCP_NAME=job-mcp
+Environment=CF_PROJECT_DIR=/home/fireabyss/31-Projects/comfyfleet-dev
+Environment=CF_BRIDGE_HOST=0.0.0.0
+Environment=CF_BRIDGE_PORT=8799
+ExecStart=/usr/bin/python3 /home/fireabyss/job-mcp/launcher.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

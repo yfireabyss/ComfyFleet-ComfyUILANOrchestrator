@@ -41,6 +41,7 @@ const state = {
   hostSelected: '',
   workerConns: [],
   workerEvents: [],
+  mcps: [],
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -1385,19 +1386,22 @@ function renderWorkerEvents() {
 
 async function loadComfyMgmt() {
   try {
-    const [cfgs, cmds, hangs, incs] = await Promise.all([
+    const [cfgs, cmds, hangs, incs, mcps] = await Promise.all([
       api('api/comfy-launch-configs'),
       api('api/comfy-restart-commands?worker=&limit=12'),
       api('api/hang-alerts?limit=12').catch(() => ({ items: [] })),
       api('api/incidents?limit=10').catch(() => ({ items: [] })),
+      api('api/mcps').catch(() => ({ services: [] })),
     ]);
     state.launchConfigs = cfgs.configs || [];
     state.restartCommands = cmds.commands || [];
     state.hangAlerts = hangs.items || [];
     state.incidents = incs.items || [];
+    state.mcps = mcps.services || [];
     renderComfyMgmt();
     renderHangAlerts();
     renderIncidents();
+    renderMcps();
   } catch {
     /* 忽略，下次轮询再试 */
   }
@@ -1506,6 +1510,31 @@ function renderIncidents() {
       </div>
       <div class="text-[11px] text-ios-gray break-all">${esc((it.error || '').slice(0, 200))}</div>
       ${it.summary ? `<div class="text-[11px] text-ios-gray break-all">修复反馈：${esc(it.summary.slice(0, 300))}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderMcps() {
+  const box = $('#mcp-list');
+  const cnt = $('#mcp-count');
+  if (!box) return;
+  const items = state.mcps || [];
+  const now = Date.now();
+  const online = items.filter((m) => now - (m.last_seen || 0) < 60000).length;
+  if (cnt) cnt.textContent = items.length ? `已连接 ${items.length} 个 · 在线 ${online} 个` : '';
+  if (!items.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有 job-mcp 登记（dev 本机的 job-mcp 服务启动时会登记）。</p>';
+    return;
+  }
+  box.innerHTML = items.map((m) => {
+    const isOnline = now - (m.last_seen || 0) < 60000;
+    const failed = m.update_status === 'failed';
+    return `<div class="queue-row">
+      <span class="font-medium">${esc(m.name)}</span>
+      <span class="${isOnline ? 'text-ios-green' : 'text-ios-red'} text-[11px]">${isOnline ? '在线' : '离线'}</span>
+      <span class="text-ios-gray">${esc(m.hostname || '')}${m.ip ? ' · ' + esc(m.ip) : ''}</span>
+      <span class="font-mono text-ios-gray">v${esc(m.version || '?')}</span>
+      ${failed ? `<span class="text-ios-red">更新失败${m.update_error ? '：' + esc(m.update_error) : ''}</span>` : ''}
     </div>`;
   }).join('');
 }

@@ -443,6 +443,30 @@ async function handleApi(req, res, url) {
   // ── worker 自动更新与连接登记（2026-12-20）──
   // worker 启动时 POST /api/worker/register（带主机标识 name + 版本），
   // serv 回最新版本信息；worker 自己下载 /api/worker/release/<file> 校验 sha256 后切换。
+  // MCP 修复服务登记 / 心跳 / 更新结果 / 列表（web 管理页显示已连接 MCP 数量与信息）
+  if (route === '/api/mcp/register' && req.method === 'POST') {
+    const b = await readBody(req);
+    let ip = String(b?.ip || '');
+    const remote = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    if (remote && remote !== '127.0.0.1' && remote !== '::1') ip = remote;
+    try { await taskStore.mcpRegister({ ...(b || {}), ip }); } catch { /* 忽略 */ }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === '/api/mcp/heartbeat' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { await taskStore.mcpHeartbeat(String(b?.name || ''), b?.version); } catch { /* 忽略 */ }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === '/api/mcp/update-result' && req.method === 'POST') {
+    const b = await readBody(req);
+    try { await taskStore.mcpUpdateResult(b || {}); } catch { /* 忽略 */ }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === '/api/mcps' && req.method === 'GET') {
+    try { return sendJson(res, 200, { services: await taskStore.queryMcps() }); }
+    catch (err) { return sendJson(res, 500, { error: `MCP 列表读取失败：${String(err)}` }); }
+  }
+
   // ── MCP 修复服务的发布链路（与 worker 同样的签名清单 + 发布包；本机 dev 上的 MCP 服务自动更新）──
   if (route === '/api/mcp/manifest.json' && req.method === 'GET') {
     try {

@@ -106,8 +106,9 @@ def _ver_tuple(v):
 
 
 def _report(serv, payload):
+    path = os.environ.get("CF_UPDATE_RESULT_PATH", "/api/worker/update-result")
     try:
-        _http_json(serv.rstrip("/") + "/api/worker/update-result", payload, timeout=10)
+        _http_json(serv.rstrip("/") + path, payload, timeout=10)
     except Exception as exc:
         _log(f"上报更新结果失败: {exc}")
 

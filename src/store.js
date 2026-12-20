@@ -136,6 +136,17 @@ export async function ensureSchema() {
     KEY idx_worker (worker),
     KEY idx_active (active)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // MCP 修复服务连接登记（本机 dev 上的 MCP 服务启动/心跳时上报）
+  await pool.query(`CREATE TABLE IF NOT EXISTS mcp_connections (
+    name VARCHAR(64) NOT NULL PRIMARY KEY,
+    hostname VARCHAR(128) NULL,
+    ip VARCHAR(64) NULL,
+    version VARCHAR(32) NULL,
+    started_at BIGINT NULL,
+    last_seen BIGINT NULL,
+    update_status VARCHAR(16) NULL,
+    update_error VARCHAR(400) NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // ComfyUI 报错 → 自动拉起 DSH 对话修复的事件记录
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_error_incidents (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -616,5 +627,40 @@ export async function listErrorIncidents(limit = 20) {
     id: Number(r.id), worker: r.worker || '', instance: r.instance || '', prompt_id: r.prompt_id || '',
     error: r.error || '', status: r.status || '', dsh_session: r.dsh_session || '', summary: r.summary || '',
     created_at: Number(r.created_at) || 0, updated_at: Number(r.updated_at) || 0, fixed_at: Number(r.fixed_at) || 0,
+  }));
+}
+
+// ───────────────────────────── MCP 修复服务登记 ─────────────────────────────
+
+export async function mcpRegister(p) {
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO mcp_connections (name, hostname, ip, version, started_at, last_seen)
+     VALUES (?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), ip=VALUES(ip),
+       version=VALUES(version), started_at=VALUES(started_at), last_seen=VALUES(last_seen)`,
+    [String(p.name || '?'), String(p.hostname || ''), String(p.ip || ''),
+     String(p.version || ''), now, now]);
+}
+
+export async function mcpHeartbeat(name, version) {
+  await pool.query(
+    `UPDATE mcp_connections SET last_seen=?, version=COALESCE(?, version) WHERE name=?`,
+    [Date.now(), version ? String(version) : null, String(name)]);
+}
+
+export async function mcpUpdateResult(p) {
+  const ok = p.ok === true;
+  await pool.query(
+    'UPDATE mcp_connections SET update_status=?, update_error=? WHERE name=?',
+    [ok ? 'ok' : 'failed', ok ? null : String(p.error || '').slice(0, 380), String(p.name || '')]);
+}
+
+export async function queryMcps() {
+  const [rows] = await pool.query('SELECT * FROM mcp_connections ORDER BY last_seen DESC');
+  return rows.map((r) => ({
+    name: r.name, hostname: r.hostname || '', ip: r.ip || '', version: r.version || '',
+    started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
+    update_status: r.update_status || '', update_error: r.update_error || '',
   }));
 }
