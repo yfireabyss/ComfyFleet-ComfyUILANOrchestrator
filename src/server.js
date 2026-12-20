@@ -185,6 +185,46 @@ async function readBody(req, limit = 32 * 1024 * 1024) {
   }
 }
 
+const ARTIFACT_CTYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' };
+
+/** 流式返回产物文件，支持 HTTP Range（<video> 预览/拖动进度条必须）—— 不再整文件 readFileSync 进内存。 */
+function serveArtifactFile(req, res, file) {
+  let stat;
+  try { stat = fs.statSync(file); } catch { return false; }
+  if (!stat.isFile()) return false;
+  const ctype = ARTIFACT_CTYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const range = req.headers.range ? String(req.headers.range).trim() : '';
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (m) {
+    let start = m[1] === '' ? null : parseInt(m[1], 10);
+    let end = m[2] === '' ? null : parseInt(m[2], 10);
+    if (start === null && end !== null) { start = Math.max(0, stat.size - end); end = stat.size - 1; }
+    if (start === null) start = 0;
+    if (end === null || end >= stat.size) end = stat.size - 1;
+    if (start > end || start >= stat.size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return true;
+    }
+    res.writeHead(206, {
+      'Content-Type': ctype, 'Content-Length': end - start + 1,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') { res.end(); return true; }
+    fs.createReadStream(file, { start, end }).pipe(res);
+    return true;
+  }
+  res.writeHead(200, {
+    'Content-Type': ctype, 'Content-Length': stat.size,
+    'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+  });
+  if (req.method === 'HEAD') { res.end(); return true; }
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+
 async function readRawBody(req, limit = 512 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -973,36 +1013,24 @@ async function handleApi(req, res, url) {
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   // 旧成品（迁移到 t430 /var/comfyfleet/artifacts/legacy）—— 统一由 serv 提供
-  if (route.startsWith('/api/artifacts/legacy/') && req.method === 'GET') {
+  if (route.startsWith('/api/artifacts/legacy/') && (req.method === 'GET' || req.method === 'HEAD')) {
     let rel = '';
     try { rel = decodeURIComponent(route.slice('/api/artifacts/legacy/'.length)); } catch { rel = ''; }
     const base = path.join(ARTIFACT_ROOT, 'legacy');
     const file = path.resolve(base, rel);
     if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法路径' });
-    try {
-      const data = fs.readFileSync(file);
-      const ext = path.extname(file).toLowerCase();
-      const ctype = ({ '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' })[ext] || 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
-      return res.end(data);
-    } catch { return sendJson(res, 404, { error: '产物不存在（可能还在迁移中）' }); }
+    if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在（可能还在迁移中）' });
+    return;
   }
-  if (route.startsWith('/api/artifacts/') && req.method === 'GET') {
+  if (route.startsWith('/api/artifacts/') && (req.method === 'GET' || req.method === 'HEAD')) {
     const m = route.match(/^\/api\/artifacts\/(\d+)\/(.+)$/);
     if (!m) return sendJson(res, 400, { error: '非法产物路径' });
     let name = '';
     try { name = decodeURIComponent(m[2]); } catch { name = m[2]; }
     name = path.basename(name);
     const file = path.join(ARTIFACT_ROOT, m[1], name);
-    try {
-      const data = fs.readFileSync(file);
-      const ext = path.extname(name).toLowerCase();
-      const ctype = ({ '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' })[ext] || 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
-      return res.end(data);
-    } catch { return sendJson(res, 404, { error: '产物不存在' }); }
+    if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在' });
+    return;
   }
   if (route === '/api/worker/queue-claim' && req.method === 'POST') {
     const b = await readBody(req);
