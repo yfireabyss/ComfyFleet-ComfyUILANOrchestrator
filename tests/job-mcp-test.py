@@ -23,17 +23,29 @@ class TestMcpProtocol(unittest.TestCase):
     def test_tools_list(self):
         r = jm._rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [t["name"] for t in r["result"]["tools"]]
-        for n in ("list_jobs", "get_job", "cancel_job"):
+        for n in ("submit_job", "list_jobs", "get_job", "cancel_job"):
             self.assertIn(n, names)
-        # job 只能由 serv 发起：MCP 不暴露提交工具
-        self.assertNotIn("submit_job", names)
-        self.assertEqual(sorted(names), ["cancel_job", "get_job", "list_jobs"])
+        self.assertEqual(sorted(names), ["cancel_job", "get_job", "list_jobs", "submit_job"])
 
-    def test_submit_job_not_callable(self):
-        r = jm._rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                     "params": {"name": "submit_job", "arguments": {"description": "x"}}})
-        self.assertTrue(r["result"]["isError"])
-        self.assertIn("unknown tool", r["result"]["content"][0]["text"])
+    def test_submit_job_calls_serv(self):
+        calls = []
+        old = jm._serv_json
+
+        def fake(path, payload=None, timeout=15):
+            calls.append((path, payload))
+            return {"ok": True, "id": 42, "status": "pending", "dispatched": True}
+
+        jm._serv_json = fake
+        try:
+            r = jm._rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                         "params": {"name": "submit_job", "arguments": {"description": "跑个测试", "title": "t1"}}})
+        finally:
+            jm._serv_json = old
+        self.assertFalse(r["result"]["isError"])
+        self.assertIn("42", r["result"]["content"][0]["text"])
+        self.assertEqual(calls[0][0], "/api/jobs")
+        self.assertEqual(calls[0][1]["description"], "跑个测试")
+        self.assertEqual(calls[0][1]["source"], "mcp")
 
     def test_list_and_cancel_tools(self):
         calls = []

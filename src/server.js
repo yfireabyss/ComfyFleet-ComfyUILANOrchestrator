@@ -984,6 +984,14 @@ async function handleApi(req, res, url) {
   }
 
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
+  // job-mcp 启动时调用：回收上一次 job-mcp 进程中断遗留的 running job
+  if (route === '/api/jobs/recover' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const n = await taskStore.recoverRunningJobs(b?.reason || 'job-mcp 重启中断，请重新提交');
+      return sendJson(res, 200, { ok: true, recovered: n });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   if (route === '/api/jobs' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try {
@@ -1641,7 +1649,10 @@ export function createServer() {
   // 任务记录统一存 t430 的 MySQL —— 任务管理在 serv，不在 worker
   taskStore.ensureSchema().catch((err) => console.error('任务库初始化失败:', err.message));
   // 队列 reaper：running 但长期没进展的任务回收重排（每 60 秒）
-  const reaper = setInterval(() => { taskStore.reapStaleQueueTasks().catch(() => {}); }, 60 * 1000);
+  const reaper = setInterval(() => {
+    taskStore.reapStaleQueueTasks().catch(() => {});
+    taskStore.reapStaleJobs().catch(() => {});
+  }, 60 * 1000);
   if (reaper.unref) reaper.unref();
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

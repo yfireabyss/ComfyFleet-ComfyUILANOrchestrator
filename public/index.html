@@ -126,17 +126,6 @@
 
   <!-- ============================ 2. 任务 ============================ -->
   <section data-panel="tasks" class="hidden space-y-3 sm:space-y-4">
-    <div class="card">
-      <div class="card-head flex items-start gap-3">
-        <div class="min-w-0 flex-1">
-          <h2 class="card-title">正在执行</h2>
-          <p class="card-sub">每个 GPU 实例当前在跑什么、跑到第几步、还要多久。ETA 按采样速度推算。</p>
-        </div>
-        <button class="btn-secondary shrink-0" data-action="refresh-monitor">刷新</button>
-      </div>
-      <div id="live-tasks" class="space-y-2 p-4 pt-0"></div>
-    </div>
-
     <!-- 失败任务以前是无声无息的：档案里有 error，但看板不显示 -->
     <div class="card" id="failures-card" hidden>
       <div class="card-head">
@@ -284,6 +273,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1545"></script>
+<script type="module" src="app.js?v=20261220-1605"></script>
 </body>
 </html>

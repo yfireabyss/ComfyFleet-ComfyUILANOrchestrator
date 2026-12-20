@@ -571,7 +571,24 @@ function hostCard(machine) {
     </div>
 
     <div class="space-y-3 p-4 pt-0">
-      <!-- 主机 -->
+      <!-- 任务进度（来自任务页「正在执行」—— 合并到监控页最上方） -->
+      <div>
+        <div class="mb-1.5 text-[12px] font-semibold">任务进度</div>
+        ${(() => {
+          const rows = (machine.comfy || []).filter((c) => c.current && c.current.prompt_id)
+            .map((c) => comfyProgressBlock(machine, c)).join('');
+          return rows ? `<div class="space-y-2">${rows}</div>`
+            : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
+        })()}
+      </div>
+
+      <!-- GPU -->
+      ${machine.gpus?.length ? `<div>
+        <div class="mb-1.5 text-[12px] font-semibold">显卡</div>
+        <div class="grid gap-2 sm:grid-cols-2">${machine.gpus.map(gpuBlock).join('')}</div>
+      </div>` : ''}
+
+      <!-- CPU / 主机（放在显卡下面） -->
       <div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
         <div class="mb-2 text-[12px] font-semibold">主机</div>
         <div class="space-y-1.5">
@@ -583,12 +600,6 @@ function hostCard(machine) {
 
         </div>
       </div>
-
-      <!-- GPU -->
-      ${machine.gpus?.length ? `<div>
-        <div class="mb-1.5 text-[12px] font-semibold">显卡</div>
-        <div class="grid gap-2 sm:grid-cols-2">${machine.gpus.map(gpuBlock).join('')}</div>
-      </div>` : ''}
 
       <!-- speech -->
       ${machine.speech ? `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
@@ -706,84 +717,61 @@ function etaBreakdown(eta) {
   </div>`;
 }
 
+function comfyProgressBlock(machine, comfy) {
+  const cur = comfy.current;
+  const eta = comfy.eta || {};
+  // 显示**预计完成时刻**，不是倒计时
+  const endText = etaEndText(eta);
+  const etaText = endText || '估算中';
+  // 进度：只认定时检测到的实测数据（采样 step/steps/percent）；没有就显示等待检测
+  let pct = cur?.percent;
+  let progressText = '';
+  if (pct === null || pct === undefined) {
+    const spent = cur?.elapsed_s;
+    const phase = cur?.phase || '执行中';
+    const samplePart = (eta.breakdown || []).find((b) => b.phase === '采样');
+    const frameMatch = String(samplePart?.detail || '').match(/(\d+)\s*帧/);
+    const totalFrames = frameMatch ? frameMatch[1] : null;
+    progressText = phase === '采样'
+      ? `采样中 · 等待进度检测${totalFrames ? `（共 ${totalFrames} 帧）` : ''} · 已用 ${fmtDuration(spent)}`
+      : `${esc(phase)} · 已用 ${fmtDuration(spent)}${totalFrames ? ` · 共 ${totalFrames} 帧` : ''}`;
+    pct = 0;
+  } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
+    progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
+  } else {
+    progressText = `${pct}%`;
+  }
+  return `<div class="task-row">
+    <div class="task-top">
+      <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
+      ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
+      <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
+      ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
+    </div>
+    <div class="task-bar"><div style="width:${pct}%"></div></div>
+    <div class="text-[11px] text-ios-gray">${progressText}</div>
+    <div class="task-eta">
+      <span class="task-eta-label">预计完成</span>
+      <span class="font-mono font-semibold">${esc(etaText)} ${confidenceTag(eta.confidence)}</span>
+    </div>
+  </div>`;
+}
+
 function renderTasks() {
   const live = $('#live-tasks');
   const recent = $('#recent-list');
   if (!live) return;
-
   const machines = state.monitor.machines || [];
   const items = [];
-  const recents = [];
-  // 可点击产物的索引 —— data 属性里只放下标，避开 JSON 转义的麻烦
-  state.previewItems = [];
-
   for (const m of machines) {
     for (const c of m.comfy || []) {
-      const cur = c.current;
-      const running = c.queue_running?.length || 0;
-      if (cur || running) {
-        items.push({ machine: m, comfy: c, cur });
-      }
-      // 「最近完成」改走档案里的产物列表（state.outputs）——
-      // metrics 里的 recent 只有最近几条，翻不了页。
+      if (c.current) items.push({ machine: m, comfy: c });
     }
   }
-
-  live.innerHTML = items.length ? items.map(({ machine, comfy, cur }) => {
-    const eta = comfy.eta || {};
-    // 显示**预计完成时刻**，不是倒计时。
-    // 倒计时每次心跳刷新都会被重新校准，数字会跳；
-    // 绝对时刻不会跳，刷新页面看到的也是同一个值。
-    const endText = etaEndText(eta);
-    const etaText = endText || '估算中';
-
-    // 进度：采样阶段有 step/steps/percent 用真值；
-    // 加载模型/编码这些阶段没有步数，用 ETA 的「已用 ÷ 预计总时长」推一个整体进度。
-    // ⚠ 之前没 percent 时整段跳过，卡片上进度条和帧数直接消失 ——
-    // 用户以为任务没在跑，其实只是处在加载阶段。
-    let pct = cur?.percent;
-    let progressText = '';
-    if (pct === null || pct === undefined) {
-      // ⚠ 进度只认**定时检测到的实测数据**（worker 从 ComfyUI 的 tqdm 进度行解析
-      // 出的真实步数，换算成帧）。没有检测到就不显示数字 ——
-      // 以前拿 ETA 反推百分比是数据拟合/猜（「整体约 X%」），实测会对不上。
-      const spent = cur?.elapsed_s;
-      const phase = cur?.phase || '执行中';
-      const samplePart = (eta.breakdown || []).find((b) => b.phase === '采样');
-      const frameMatch = String(samplePart?.detail || '').match(/(\d+)\s*帧/);
-      const totalFrames = frameMatch ? frameMatch[1] : null;
-      progressText = phase === '采样'
-        ? `采样中 · 等待进度检测${totalFrames ? `（共 ${totalFrames} 帧）` : ''} · 已用 ${fmtDuration(spent)}`
-        : `${esc(phase)} · 已用 ${fmtDuration(spent)}${totalFrames ? ` · 共 ${totalFrames} 帧` : ''}`;
-      pct = 0;
-    } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
-      progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
-    } else {
-      progressText = `${pct}%`;
-    }
-
-    return `<div class="task-row">
-      <div class="task-top">
-        <span class="task-name">${esc(machine.workerLabel || machine.name)}</span>
-        <span class="task-meta font-medium" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
-        ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
-        <span class="task-meta">${esc(cur ? cur.phase : '运行中')}</span>
-        ${cur?.class_type ? `<span class="task-meta">${esc(cur.class_type)}</span>` : ''}
-      </div>
-      <div class="task-bar"><div style="width:${pct}%"></div></div>
-      <div class="text-[11px] text-ios-gray">${progressText}</div>
-      <div class="task-eta">
-        <span class="task-eta-label">预计完成</span>
-        <span class="font-mono font-semibold">${esc(etaText)}
-          ${confidenceTag(eta.confidence)}</span>
-      </div>
-    </div>`;
-  }).join('') : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
-
+  live.innerHTML = items.length ? items.map(({ machine, comfy }) => comfyProgressBlock(machine, comfy)).join('')
+    : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
   if (!recent) return;
   recent.innerHTML = state.outputs.length ? state.outputs.map((it) => {
-    // ⚠ 机器名用真实的（10600），不是显示名（10600 工作站）——
-    // serv 的产物代理只认真实名，用显示名会 404。
     state.previewItems.push({ machine: it.machine, instance: it.instance, file: it });
     const idx = state.previewItems.length - 1;
     const url = outputUrl(it.machine, it.instance, it);

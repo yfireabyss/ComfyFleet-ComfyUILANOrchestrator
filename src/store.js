@@ -1072,3 +1072,22 @@ export async function reapStaleQueueTasks() {
     [now, now - 4 * 3600 * 1000]);
   return (Number(r1.affectedRows) || 0) + (Number(r2.affectedRows) || 0);
 }
+
+/** job-mcp 启动时回收：把上次进程中断遗留的 running job 标成 failed。 */
+export async function recoverRunningJobs(reason = 'job-mcp 重启中断') {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `UPDATE jobs SET status='failed', error=?, finished_at=? WHERE status='running'`,
+    [String(reason || 'job-mcp 重启中断').slice(0, 580), now]);
+  return Number(res.affectedRows) || 0;
+}
+
+/** 定时 reaper：running 超过 40 分钟没更新（DSH 单次上限 30 分钟）→ 标 failed。 */
+export async function reapStaleJobs() {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `UPDATE jobs SET status='failed', error='执行超时回收（40 分钟无更新）', finished_at=?
+     WHERE status='running' AND COALESCE(started_at, created_at, 0) < ?`,
+    [now, now - 40 * 60 * 1000]);
+  return Number(res.affectedRows) || 0;
+}
