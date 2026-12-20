@@ -27,7 +27,7 @@ class TestMcpProtocol(unittest.TestCase):
         names = [t["name"] for t in r["result"]["tools"]]
         for n in ("submit_job", "list_jobs", "get_job", "cancel_job"):
             self.assertIn(n, names)
-        self.assertEqual(sorted(names), ["cancel_job", "cancel_task", "get_job", "get_task", "list_jobs", "list_tasks", "submit_job", "submit_task"])
+        self.assertEqual(sorted(names), ["cancel_job", "cancel_task", "extract_audio", "get_job", "get_task", "list_deliverables", "list_jobs", "list_tasks", "submit_job", "submit_task"])
 
     def test_submit_job_calls_serv(self):
         calls = []
@@ -87,12 +87,21 @@ class TestSession(unittest.TestCase):
         self.assertEqual(kind, "completed")
 
     def test_dsh_cmd_session_flag(self):
+        # 默认每次新会话（规避 DSH 0.3.0-rc.3 会话日志 corrupt）；CF_JOB_MCP_REUSE_SESSION=1 才复用 --session-id
         c1 = jm._dsh_cmd("p", "session-abc")
-        self.assertIn("--session-id", c1)
-        self.assertIn("session-abc", c1)
+        self.assertNotIn("--session-id", c1)
         self.assertIn("--json", c1)
-        c2 = jm._dsh_cmd("p", "")
-        self.assertNotIn("--session-id", c2)
+        old = os.environ.get("CF_JOB_MCP_REUSE_SESSION")
+        try:
+            os.environ["CF_JOB_MCP_REUSE_SESSION"] = "1"
+            c2 = jm._dsh_cmd("p", "session-abc")
+            self.assertIn("--session-id", c2)
+            self.assertIn("session-abc", c2)
+        finally:
+            if old is None:
+                os.environ.pop("CF_JOB_MCP_REUSE_SESSION", None)
+            else:
+                os.environ["CF_JOB_MCP_REUSE_SESSION"] = old
 
 
 class TestHelpers(unittest.TestCase):
