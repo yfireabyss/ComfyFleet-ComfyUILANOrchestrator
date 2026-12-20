@@ -501,41 +501,6 @@ function gpuBlock(gpu, index) {
   </div>`;
 }
 
-function comfyBlock(comfy) {
-  const cur = comfy.current;
-  const eta = comfy.eta || {};
-  const phase = cur ? cur.phase : (comfy.queue_running?.length ? '运行中（阶段未知）' : '空闲');
-  const pct = cur?.percent;
-
-  const endText = etaEndText(eta);
-  const etaText = endText
-    ? `${esc(endText)}<span class="text-ios-gray"> · ${esc(eta.basis || '')}</span>`
-    : '<span class="text-ios-gray">还在估算</span>';
-
-  const nodeInfo = cur?.class_type
-    ? `节点 ${cur.node} · ${esc(cur.class_type)}`
-    : '';
-
-  return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
-    <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <span class="text-[12px] font-medium">${esc(comfy.name)}</span>
-      <span class="text-[11px] ${comfy.online ? 'text-ios-green' : 'text-ios-red'}">${comfy.online ? '在线' : '离线'}</span>
-    </div>
-    <div class="mt-1 text-[13px] font-semibold">${esc(phase)}</div>
-    ${nodeInfo ? `<div class="text-[11px] text-ios-gray">${nodeInfo}</div>` : ''}
-    ${pct !== null && pct !== undefined ? `<div class="mt-1.5">${bar(pct)}</div>
-      <div class="mt-1 text-[11px] text-ios-gray">${cur.step}/${cur.steps} 步 · ${pct}%</div>` : ''}
-    <div class="mt-1.5 flex items-baseline justify-between gap-2 text-[11px]">
-      <span class="text-ios-gray">预计完成</span>
-      <span class="font-mono">${etaText}</span>
-    </div>
-    <div class="mt-1 flex items-baseline justify-between gap-2 text-[11px] text-ios-gray">
-      <span>运行 ${comfy.queue_running?.length || 0} · 排队 ${comfy.queue_pending?.length || 0}</span>
-      <span>v${esc(comfy.version || '?')}</span>
-    </div>
-  </div>`;
-}
-
 function hostCard(machine) {
   const host = machine.host || {};
   const cpu = host.cpu || {};
@@ -564,6 +529,15 @@ function hostCard(machine) {
       : '无温度数据（未装 LibreHardwareMonitor）';
 
   const online = machine.online !== false;
+  // 多主机适配：每台 worker（主机）都带自己的连接登记信息（IP / 版本 / 更新失败）
+  const conn = (state.workerConns || []).find((c) => c.name === machine.name) || {};
+  const hostname = host.hostname || conn.hostname || machine.name;
+  const subParts = [hostname];
+  if (conn.ip) subParts.push(conn.ip);
+  if (conn.version) subParts.push(`v${conn.version}`);
+  if (host.os) subParts.push(host.os);
+  if (machine.latencyMs !== undefined) subParts.push(`延迟 ${machine.latencyMs}ms`);
+  const updateFailed = conn.update_status === 'failed';
 
   return `<div class="card">
     <div class="card-head flex items-start gap-3">
@@ -572,7 +546,8 @@ function hostCard(machine) {
           <span class="size-2 shrink-0 rounded-full ${online ? 'bg-ios-green' : 'bg-ios-red'}"></span>
           <span class="truncate">${esc(machine.workerLabel || machine.name)}</span>
         </h2>
-        <p class="card-sub">${esc(host.hostname || machine.name)} · ${esc(host.os || '')}${machine.latencyMs !== undefined ? ` · 延迟 ${machine.latencyMs}ms` : ''}</p>
+        <p class="card-sub">${subParts.map(esc).join(' · ')}</p>
+        ${updateFailed ? `<p class="card-sub mt-0.5 text-ios-red">更新失败${conn.update_error ? '：' + esc(conn.update_error) : ''}</p>` : ''}
         ${(host.cpu_model || host.board_model) ? `<p class="card-sub mt-0.5">${[host.cpu_model, host.board_model].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
       </div>
     </div>
@@ -601,12 +576,6 @@ function hostCard(machine) {
       ${machine.gpus?.length ? `<div>
         <div class="mb-1.5 text-[12px] font-semibold">显卡</div>
         <div class="grid gap-2 sm:grid-cols-2">${machine.gpus.map(gpuBlock).join('')}</div>
-      </div>` : ''}
-
-      <!-- ComfyUI -->
-      ${machine.comfy?.length ? `<div>
-        <div class="mb-1.5 text-[12px] font-semibold">ComfyUI</div>
-        <div class="grid gap-2 sm:grid-cols-2">${machine.comfy.map(comfyBlock).join('')}</div>
       </div>` : ''}
 
       <!-- speech -->

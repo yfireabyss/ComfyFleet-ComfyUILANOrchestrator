@@ -41,7 +41,7 @@
       <div class="min-w-0">
         <h1 class="text-[15px] font-semibold leading-tight tracking-[-0.01em] sm:text-[17px]">ComfyFleet
           <span id="version" class="ml-1 align-middle text-[10px] font-medium text-ios-gray"></span></h1>
-        <p class="truncate text-[11px] leading-tight text-ios-gray sm:text-[12px]">主机与 ComfyUI 实时监控</p>
+        <p class="truncate text-[11px] leading-tight text-ios-gray sm:text-[12px]">Worker 与主机实时监控</p>
       </div>
 
       <div class="ml-auto flex shrink-0 items-center gap-2">
@@ -111,7 +111,7 @@
       <div class="card-head flex items-start gap-3">
         <div class="min-w-0 flex-1">
           <h2 class="card-title">正在执行</h2>
-          <p class="card-sub">每台 ComfyUI 当前在跑什么、跑到第几步、还要多久。ETA 按采样速度推算。</p>
+          <p class="card-sub">每个 GPU 实例当前在跑什么、跑到第几步、还要多久。ETA 按采样速度推算。</p>
         </div>
         <button class="btn-secondary shrink-0" data-action="refresh-monitor">刷新</button>
       </div>
@@ -197,6 +197,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-0915"></script>
+<script type="module" src="app.js?v=20261220-0935"></script>
 </body>
 </html>
