@@ -1,0 +1,70 @@
+# 多 worker 支持复核 + worker 自动更新 + 连接登记（2026-12-20）
+
+## 一、3 个 worker 时当前代码能不能撑住（复核结论）
+
+| 项 | 现状 | 结论 |
+|---|---|---|
+| serv 的 worker 清单 | 配置 `workers: [{name,label,url,timeout}]` 是数组（t430 的 `config/nodes.json`），MonitorStore 按 worker 名索引 | ✅ 直接加两项即可 |
+| 任务记录表 `tasks` | 主键 `prompt_id`（ComfyUI 生成的 uuid，全局唯一）；另有 `worker`、`instance` 列 | ✅ 多 worker 可共存；`prompt_id` 不冲突 |
+| 产物查询 `/api/outputs` | 读 `tasks`，返回带 `machine`(worker) + `instance` | ✅ |
+| 失败查询 `/api/failures` | 读 `tasks` 的 error + dismissed=0 | ⚠ 前端失败行只显示 `instance`，两个 worker 同名实例（如都有 5060ti）会分不清 → 应显示 `worker / instance` |
+| 产物/重跑/放弃接口 | `/api/machines/:worker/...` 按 worker 寻址；产物代理带 `instance` 参数 | ✅ |
+| worker 名冲突 | 配置里没有强制唯一性校验（monitor 直接按 name 建索引） | ⚠ 需要加唯一性校验（加第二台时重名会互相顶掉） |
+| `dismissed.json`（worker 本地） | 已不用（放弃标记改存 MySQL `tasks.dismissed`） | ✅ 可删 |
+| worker 上报（`--serv`） | 只上报完成的任务记录 | ✅ 多 worker 各自 POST `/api/task-records` |
+
+**结论**：3 个 worker 在「监控 + 任务记录（MySQL）」这条线上基本可用；需要补：
+1. `instance` 展示加上 worker 名（失败行、任务行等）避免同名混淆
+2. worker 名唯一性校验
+3. 控制器：worker 清单/连接状态改为（或补充）worker 主动登记（见下）
+
+## 二、worker 自动更新（设计）
+
+```
+serv 存放：worker-releases/
+  manifest.json   { "version": "2026.12.20-1", "file": "worker-2026.12.20-1.tar.gz", "sha256": "...", "notes": "" }
+  worker-2026.12.20-1.tar.gz   （worker/*.py 打包）
+
+worker 启动（带 --serv + --name 主机标识）：
+  1. POST /api/worker/register  {name, host, hostname, ip, version, started_at}
+     → serv 记录连接 + 当前版本；返回 { latest_version, update_url, sha256 }
+  2. 若 latest_version != 当前版本（且不是刚刚失败过的版本）：
+     下载 → 校验 sha256 → 解压到 worker/versions/<ver>/ → 切换 current 指针 → 自重启
+  3. 启动后上报 POST /api/worker/update-result {name, from, to, ok, error}
+     - ok=true：把该版本记为 last_good
+     - ok=false：自动回退到 last_good 版本并重启；serv 记 update_status=failed
+  4. 启动时发现上次「更新中」标记未完成（崩溃）→ 直接用 last_good 启动 + 标记失败
+  5. 定时心跳 POST /api/worker/heartbeat {name, version, uptime_s} → serv 更新 last_seen
+
+worker 目录约定：
+  worker/                     当前代码（或 current 指针）
+  worker/versions/<ver>/      历史版本目录（保留 last_good + 当前）
+  worker/version.json         {current, last_good}
+```
+
+## 三、serv 的 worker 连接登记（MySQL）
+
+新表 `worker_connections`：
+```
+worker        VARCHAR(64) PK     -- 主机标识（worker name，唯一）
+hostname      VARCHAR(128)       -- 主机名（worker 上报）
+ip            VARCHAR(64)        -- 来源 IP
+version       VARCHAR(32)        -- worker 版本号
+started_at    BIGINT             -- 启动时刻
+last_seen     BIGINT             -- 最近心跳
+online        TINYINT(1)         -- 心跳超时判定
+update_status VARCHAR(16)        -- ''/pending/failed/ok
+update_error  VARCHAR(400)
+```
+连接历史表 `worker_connection_events`（worker, event, at, detail）记录上线/下线/版本变化/更新结果。
+Web：顶部/监控页显示 worker 连接数量、每台主机信息、版本号；**更新情况只在失败时显示「更新失败」**。
+
+worker 启动连接 serv 时必须带主机标识：`--name 10600`（现有）+ 上报 hostname/IP/version。
+
+## 四、待做清单
+
+1. `tasks`/frontend：失败行显示 worker + instance；worker 名唯一性校验
+2. worker 登记 + 心跳（POST /api/worker/register、/heartbeat）+ MySQL `worker_connections` / events 表
+3. worker 自动更新（serv 发 release + manifest，worker 启动检查/下载/切换/回退/上报）
+4. web：worker 连接数量、主机信息、版本号、只显示「更新失败」
+5. 队列（serv MySQL 队列表 + worker 领任务）+ MCP 提交/校验/唤醒 + web 队列页（原建议第 1~4 步）
