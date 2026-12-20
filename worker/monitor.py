@@ -40,6 +40,11 @@ import host_history  # noqa: E402
 import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
 import task_view  # noqa: E402
+try:
+    import serv_auth
+    serv_auth.install()
+except Exception:
+    pass
 
 try:
     from fastapi import FastAPI, HTTPException, Query, Request

@@ -378,3 +378,11 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 ### 取消队列任务的权限（防误取消）
 - **job MCP 不再提供 `cancel_task` / `cancel_job` 工具**（对话里的 agent 没有取消权限；误取消他人任务的事故后移除）。
 - `POST /api/queue-tasks/<id>/cancel`：仍供网页「取消」按钮使用；带 `conversation_id` 的请求必须与该任务的提交对话一致（否则 403）；每次取消在 serv 日志打印 `[cancel] qid=... owner=... by=... reason=...` 审计行（可在 `docker logs comfyfleet-dev` 查到谁取消的）。
+
+### API Token 鉴权（2026-12-20 起）
+- serv（:8787）所有 `/api/*` 请求必须带 token：`X-CF-Token: <token>` 或 Cookie `cf_token=<token>` 或 `?token=`；否则 401。
+- token 存放：环境变量 `CF_API_TOKEN` 或 `APP_ROOT/.cf-token` / `~/.cf-token`（600，**不入 git**，已在 .gitignore）。
+- 网页自动带：首页 HTML 注入 `window.__CF_TOKEN__` 并 `Set-Cookie: cf_token=...`（同源 fetch/EventSource/媒体自动带 Cookie；`api()` 额外带 `X-CF-Token`）。
+- job-mcp 与 worker 自动带：`mcp/serv_auth.py` / `worker/serv_auth.py` 读取 `~/.cf-token`（或 `CF_API_TOKEN`），对 :8787 请求自动加 `X-CF-Token` 头（monitor 启动时 install）。
+- 自动更新用的公开只读路由无需 token：`GET /api/(mcp|task-mcp|worker)/(manifest.json|manifest.sig|release/...)`。
+- 取消任务：MCP 不提供 cancel 工具；`/api/queue-tasks/:id/cancel` 带 `conversation_id` 时校验归属（不一致 403），并打印 `[cancel] ... by=...` 审计日志。

@@ -291,9 +291,12 @@ function toast(message, kind = '') {
 }
 
 async function api(path, { method = 'GET', body } = {}) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (window.__CF_TOKEN__) headers['X-CF-Token'] = window.__CF_TOKEN__;
   const resp = await fetch(path, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await resp.json().catch(() => ({}));

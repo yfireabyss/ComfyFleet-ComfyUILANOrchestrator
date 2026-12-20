@@ -179,6 +179,31 @@ function sendJson(res, status, body) {
 
 const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
 
+// ── API Token 鉴权（防任意对话/进程直接 curl serv 取消/操作他人任务）──
+function getApiToken() {
+  if (process.env.CF_API_TOKEN) return String(process.env.CF_API_TOKEN).trim();
+  try {
+    const f = path.join(APP_ROOT, '.cf-token');
+    if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
+  } catch { /* ignore */ }
+  try {
+    const f = path.join(process.env.HOME || '/home/fireabyss', '.cf-token');
+    if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
+  } catch { /* ignore */ }
+  return '';
+}
+function tokenAuthorized(req, url, token) {
+  if (!token) return true;
+  const h = req.headers || {};
+  if (String(h['x-cf-token'] || '') === token) return true;
+  if (String(h.authorization || '') === `Bearer ${token}`) return true;
+  const c = String(h.cookie || '');
+  if (new RegExp(`(?:^|;\\s*)cf_token=${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:;|$)`).test(c)) return true;
+  if (url && url.searchParams.get('token') === token) return true;
+  return false;
+}
+
+
 /** 任务状态变更通知：serv → MCP（/notify）→ 源对话（追加一条消息唤醒对话）。fire & forget。 */
 function notifyMcpConversation(kind, conversationId, text) {
   if (!conversationId) return;
@@ -1912,7 +1937,7 @@ function handleEvents(req, res) {
   });
 }
 
-function serveStatic(req, res, url) {
+function serveStatic(req, res, url, apiToken = '') {
   const requested = url.pathname === '/' ? '/index.html' : url.pathname;
   const file = path.join(PUBLIC_DIR, path.normalize(requested).replace(/^([/\\])+/, ''));
   if (!file.startsWith(PUBLIC_DIR)) {
@@ -1926,12 +1951,21 @@ function serveStatic(req, res, url) {
     }
     // no-store, not no-cache: this is served from the same machine, so there is nothing to
     // gain from caching, and a stale index.html/app.js after an update is very confusing.
-    res.writeHead(200, {
+    const isHtml = path.extname(file).toLowerCase() === '.html';
+    let out = data;
+    const headers = {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Content-Length': data.length,
       'Cache-Control': 'no-store, must-revalidate',
-    });
-    res.end(data);
+    };
+    if (isHtml && apiToken) {
+      // 页面自动下发 token：注入 window.__CF_TOKEN__ + Set-Cookie（同源 fetch/EventSource/media 自动带 Cookie）
+      out = Buffer.from(String(data).replace('<head>', `<head><script>window.__CF_TOKEN__=${JSON.stringify(apiToken)};</script>`), 'utf8');
+      headers['Content-Length'] = out.length;
+      headers['Set-Cookie'] = `cf_token=${apiToken}; Path=/; SameSite=Lax`;
+    }
+    res.writeHead(200, headers);
+    res.end(out);
   });
 }
 
@@ -1995,9 +2029,17 @@ export function createServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     try {
+      const apiToken = getApiToken();
+      // 自动更新用的公开只读路由（旧版 worker/mcp 拉新版时需要，否则改 token 后无法自更新）
+      const publicRelease = req.method === 'GET' && /^\/api\/(mcp|task-mcp|worker)\/(manifest\.(json|sig)|release\/)/.test(url.pathname);
+      if (apiToken && url.pathname.startsWith('/api/') && !publicRelease && !tokenAuthorized(req, url, apiToken)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '未授权：缺少或错误的 X-CF-Token（从 ~/.cf-token 或网页登录态获取）' }));
+        return;
+      }
       if (url.pathname === '/api/events') return handleEvents(req, res);
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
-      return serveStatic(req, res, url);
+      return serveStatic(req, res, url, apiToken);
     } catch (err) {
       const known = err instanceof ConfigError || err instanceof WorkflowError;
       if (!known) console.error(err);

@@ -33,6 +33,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import task_core as tc
 import speech_tools as st
+try:
+    import serv_auth
+    serv_auth.install()
+except Exception:
+    pass
 
 PROJECT_DIR = os.environ.get("CF_PROJECT_DIR", "/home/fireabyss/31-Projects/comfyfleet-dev")
 SERV = os.environ.get("CF_SERV_URL", "http://127.0.0.1:8787")
