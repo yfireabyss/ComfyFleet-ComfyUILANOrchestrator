@@ -1035,8 +1035,9 @@ async function handleApi(req, res, url) {
         prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
         conversation_id: b.conversation_id || '', source: b.source || 'api',
         title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
+        task_id: b.task_id || b.task_uid || '',
       });
-      return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
+      return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {

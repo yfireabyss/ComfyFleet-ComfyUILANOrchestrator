@@ -1709,6 +1709,7 @@ function renderQueueTasks() {
     const fmtTime = (ms) => ms ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
     const fields = isQ ? [
       ['状态', QUEUE_STATUS[st]?.label || st],
+      ['任务ID', it.task_uid || '—'],
       ['目标', it.target_instance || '自动'],
       ['执行实例', it.instance || '—'],
       ['主机', it.worker || '—'],

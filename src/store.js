@@ -236,6 +236,7 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN cancelled_at BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN title VARCHAR(200) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN linked_job_id BIGINT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_uid VARCHAR(64) NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_cancel_commands (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     worker VARCHAR(64) NULL, instance VARCHAR(48) NULL, task_id BIGINT NULL,
@@ -916,6 +917,7 @@ function queueRow(r) {
     wake_status: r.wake_status || '', wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
     cancelled_at: Number(r.cancelled_at) || 0,
     title: r.title || r.message || '',
+    task_uid: r.task_uid || '',
     linked_job_id: Number(r.linked_job_id) || 0,
   };
 }
@@ -943,14 +945,19 @@ export async function createQueueTask(p) {
   const now = Date.now();
   const title = String(p.title || deriveTaskTitle(promptObj) || p.message || '未命名任务').slice(0, 180);
   const message = String(p.message || '').slice(0, 900);
+  // 唯一识别码：优先用调用方传入的 task_id / task_uid；没有就自动生成 T-YYYYMMDD-xxxxxx
+  const _d = new Date(now + 8 * 3600 * 1000);
+  const _ymd = `${_d.getUTCFullYear()}${String(_d.getUTCMonth() + 1).padStart(2, '0')}${String(_d.getUTCDate()).padStart(2, '0')}`;
+  const _rand = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
+  const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, title, message, created_at, updated_at)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?)`,
+       conversation_id, source, title, message, created_at, updated_at, task_uid)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now]);
-  return { id: Number(res.insertId), status: 'pending', title };
+     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid]);
+  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {

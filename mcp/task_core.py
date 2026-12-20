@@ -353,6 +353,7 @@ TOOLS = [
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
                 "target_instance": {"type": "string", "description": "可选：指定 ComfyUI 实例（如 4070 / 5060ti）"},
                 "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
+                "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
                 "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它）"},
                 "max_attempts": {"type": "integer", "description": "最大尝试次数，默认 3"},
@@ -400,6 +401,7 @@ def _call_tool(name, args):
                 "conversation_id": conv,
                 "max_attempts": args.get("max_attempts") or 3,
                 "source": "mcp",
+                "task_id": args.get("task_id") or "",
             })
             if not conv and r.get("id"):
                 try:
