@@ -1546,24 +1546,43 @@ class ComfyTracker:
                     meta["size"].append(pair)
         return meta
 
-    def _sampler_total(self):
+    @staticmethod
+    def _is_sampler_type(ct):
+        """真正的采样执行节点（排除 KSamplerSelect 这种辅助节点）。"""
+        ct = str(ct or "")
+        if not ct or ct.startswith("KSamplerSelect"):
+            return False
+        return any(ct.startswith(s) for s in SAMPLER_CLASSES)
+
+    def _sampler_ids(self):
         g = getattr(self, "task_graph", None) or getattr(self, "graph", None) or {}
-        return sum(1 for n in (g or {}).values()
-                   if isinstance(n, dict) and any(str(n.get("class_type") or "").startswith(s) for s in SAMPLER_CLASSES))
+        ids = [str(nid) for nid, n in (g or {}).items()
+               if isinstance(n, dict) and self._is_sampler_type(n.get("class_type"))]
+        def _key(x):
+            return (0, int(x)) if str(x).isdigit() else (1, str(x))
+        return sorted(ids, key=_key)
+
+    def _sampler_total(self):
+        return len(self._sampler_ids())
 
     def _sampler_index(self):
-        n = 0
+        ids = self._sampler_ids()
+        node = str((self.current or {}).get("node") or "")
+        if node and node in ids:
+            return ids.index(node) + 1
+        # 兜底：按已开始过的采样节点数（去重）
+        seen = set()
         for t in (self.timeline or []):
-            if any(str(t.get("class_type") or "").startswith(s) for s in SAMPLER_CLASSES):
-                n += 1
-        return n
+            if self._is_sampler_type(t.get("class_type")):
+                seen.add(str(t.get("node")))
+        return max(1, len(seen))
 
     def _mark_sampler(self):
         """给 current 打上「共几次采样 / 当前第几次采样」标注。"""
         if not self.current:
             return
         ct = str(self.current.get("class_type") or "")
-        if ct and any(ct.startswith(s) for s in SAMPLER_CLASSES):
+        if self._is_sampler_type(ct):
             total = self._sampler_total()
             if total:
                 self.current["sampler_total"] = total
