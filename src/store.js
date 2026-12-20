@@ -1272,6 +1272,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
         const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(o.filename || ''));
         if (deletedSet.has(`legacy:${rel}`)) continue;
+        // 只列 t430 上真实存在的 legacy 副本（新产物走 queue artifacts，不再重复出现 404 的 legacy 项）
+        try { if (!fs.existsSync(`${ARTIFACT_DIR}/legacy/${rel}`)) continue; } catch { continue; }
         items.push({ source: 'legacy', key: `legacy:${rel}`, rel, filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,

@@ -547,10 +547,12 @@ def _run_job(job, callback):
             session_invalid = any(k in low for k in ("unknown session", "session not found",
                                                       "no such session", "invalid session"))
             if rc != 0 and session_invalid and attempt == 0 and not new_sid:
-                sid2 = _recreate_slot_session(slot)
-                if sid2:
-                    session = sid2
-                    continue
+                # 不再「降级为新会话」自动新建对话 —— 失败并提示（避免产生多出来的对话）；
+                # slot 会话损坏由启动时的 _ensure_slots（_session_ok 校验）统一重建
+                summary = f"slot 会话不可用（{session} 损坏/丢失）；请检查并重启 job-mcp 让其按标题重建执行对话"
+                ok = False
+                print(f"[job-mcp] job #{jid} {summary}", flush=True)
+                break
             summary = text[-700:]
             ok = (not _has_failed_line(summary)) and bool(summary.strip()) and ("DONE:" in summary or kind == "completed")
             print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} 对话={slot['name']} session={session}", flush=True)

@@ -18,7 +18,7 @@ while true; do
     esac
     [ -s "$t" ] && continue
     mkdir -p "$(dirname "$t")" || continue
-    tmp="$t.tmp"
+    tmp="${t}.tmp.jpg"
     case "${f,,}" in
       *.mp4|*.webm|*.mov|*.mkv)
         ffmpeg -v error -y -ss 0.5 -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1 \
