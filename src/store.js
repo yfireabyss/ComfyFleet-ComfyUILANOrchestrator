@@ -1140,9 +1140,12 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       let arts = [];
       try { arts = JSON.parse(r.artifacts || '[]'); } catch { arts = []; }
       for (const a of arts) {
+        const nm = a.name || a.filename || '';
+        const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm));
         items.push({ source: 'queue', task_id: Number(r.id), filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
-          instance: r.instance || '', completed: at, size: Number(a.size) || 0 });
+          instance: r.instance || '', completed: at, size: Number(a.size) || 0,
+          thumb: isVid ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '' });
       }
     }
   }
@@ -1158,10 +1161,12 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
       for (const o of outs) {
         const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
+        const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(o.filename || ''));
         items.push({ source: 'legacy', filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
-          url: '/api/artifacts/legacy/' + encodeURI(rel) });
+          url: '/api/artifacts/legacy/' + encodeURI(rel),
+          thumb: isVid ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '' });
       }
     }
   }
@@ -1201,4 +1206,16 @@ export async function claimJobWake(id) {
     "UPDATE jobs SET wake_status='waking' WHERE id=? AND (wake_status IS NULL OR wake_status='')",
     [Number(id)]);
   return Number(res.affectedRows) > 0;
+}
+
+/** 重试失败/取消的队列任务：清空执行信息、attempts 归零、重新排队。 */
+export async function retryQueueTask(id) {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='', error='',
+       attempts=0, claimed_at=NULL, produced_at=NULL, verified_at=NULL, finished_at=NULL,
+       wake_status=NULL, wake_detail=NULL, woken_at=NULL, updated_at=?
+     WHERE id=? AND status IN ('failed', 'cancelled')`, [now, Number(id)]);
+  if (!Number(res.affectedRows)) return null;
+  return getQueueTask(id);
 }

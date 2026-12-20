@@ -280,7 +280,16 @@
     </div>
   </section>
 
-  </main>
+  
+<!-- 视频播放弹窗（产物页点击视频卡片 → 在此窗口播放） -->
+<div id="play-modal" class="fixed inset-0 z-[70] hidden items-center justify-center bg-black/85 p-3" role="dialog" aria-modal="true">
+  <div class="relative w-full max-w-4xl">
+    <button id="play-modal-close" type="button" class="absolute -top-9 right-0 rounded-full bg-white/15 px-3 py-1 text-[12px] text-white">关闭</button>
+    <a id="play-modal-open" href="#" target="_blank" rel="noopener" class="absolute -top-9 left-0 text-[12px] text-white/80 underline">在新窗口打开</a>
+    <video id="play-modal-video" class="max-h-[82vh] w-full rounded-2xl bg-black" controls playsinline preload="auto"></video>
+  </div>
+</div>
+</main>
 
 <!-- ─────────────────────────────── 页脚 ─────────────────────────────── -->
 <footer class="mx-auto max-w-7xl px-4 pb-8 pt-2 sm:px-8">
@@ -299,6 +308,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1705"></script>
+<script type="module" src="app.js?v=20261220-1925"></script>
 </body>
 </html>

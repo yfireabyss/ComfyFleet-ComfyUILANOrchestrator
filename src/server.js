@@ -960,7 +960,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
-  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|conversation|artifact))?$/);
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|conversation|artifact|retry))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);
     const act = qtM[2] || '';
@@ -974,6 +974,11 @@ async function handleApi(req, res, url) {
         const r = await taskStore.cancelQueueTask(qid);
         if (!r) return sendJson(res, 404, { error: '任务不存在' });
         return sendJson(res, 200, { ok: true, ...r });
+      }
+      if (act === 'retry' && req.method === 'POST') {
+        const r = await taskStore.retryQueueTask(qid);
+        if (!r) return sendJson(res, 409, { error: '只有失败或已取消的任务可以重试' });
+        return sendJson(res, 200, { ok: true, id: r.id, status: r.status });
       }
       if (act === 'result' && req.method === 'POST') {
         const b = await readBody(req, 16 * 1024 * 1024);
@@ -1011,6 +1016,16 @@ async function handleApi(req, res, url) {
         return sendJson(res, 200, { ok: true, artifacts: list });
       }
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  // 视频缩略图（t430 本机 ffmpeg 生成，落在 artifacts/thumbs/<相对路径>.jpg）
+  if (route.startsWith('/api/artifacts/thumbs/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    let rel = '';
+    try { rel = decodeURIComponent(route.slice('/api/artifacts/thumbs/'.length)); } catch { rel = ''; }
+    const base = path.join(ARTIFACT_ROOT, 'thumbs');
+    const file = path.resolve(base, rel);
+    if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法路径' });
+    if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '缩略图未生成' });
+    return;
   }
   // 旧成品（迁移到 t430 /var/comfyfleet/artifacts/legacy）—— 统一由 serv 提供
   if (route.startsWith('/api/artifacts/legacy/') && (req.method === 'GET' || req.method === 'HEAD')) {

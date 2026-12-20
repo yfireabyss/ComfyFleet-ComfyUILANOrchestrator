@@ -48,6 +48,20 @@ def _tracker_busy(tracker):
     return False
 
 
+def _free_vram(port, timeout=8):
+    """分配任务前清一下该显卡的显存占用：让 ComfyUI 卸载模型并释放显存缓存（/free）。"""
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/free",
+            data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            r.read()
+        return True
+    except Exception:
+        return False
+
+
 def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):
     # ⚠ client_id 必须与 tracker 的 WebSocket client_id 一致
     # （ComfyUI 只把 progress/execution 事件推给提交任务的 client_id；不一致 tracker 收不到事件）
@@ -71,6 +85,8 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
         port = int(cfg.get("port") or 8188)
         try:
             cid = getattr(tracker, "client_id", None) or f"comfyfleet-worker-{inst}"
+            # 分配前清显存（卸载模型 + 释放缓存），再提交任务
+            _free_vram(port)
             resp = _submit_prompt(port, task.get("prompt"), worker_name, client_id=cid)
         except Exception as exc:
             _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 失败: {exc}"})

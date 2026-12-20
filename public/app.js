@@ -862,6 +862,7 @@ function renderFailures() {
  * 之后仍可通过 /api/failures 以外的途径（档案）找到它。
  */
 async function dismissFailure(btn) {
+  if (!confirm('确定放弃这条失败任务？会从失败列表移除。')) return;
   if (!btn || btn.disabled) return;
   const machine = btn.dataset.dismissMachine;
   const promptId = btn.dataset.dismissPrompt;
@@ -1618,6 +1619,7 @@ function renderQueueTasks() {
         <span class="text-ios-gray">尝试 ${t.attempts}/${t.max_attempts}</span>
         ${t.comfy_prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(t.comfy_prompt_id.slice(0, 8))}</span>` : ''}
         <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(when)}</span>
+        ${t.status === 'failed' || t.status === 'cancelled' ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${t.id}">重试</button>` : ''}
         ${live ? `<button class="btn-tiny" data-action="cancel-queue-task" data-queue-id="${t.id}">取消</button>` : ''}
       </div>
       ${t.message ? `<div class="text-[11px] text-ios-gray">${esc(t.message)}</div>` : ''}
@@ -1683,10 +1685,42 @@ function renderProducts() {
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
     // 卡片只放预览本体（点击打开原文件），信息能省就省
     if (url && isImg) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" /></a>`;
-    if (url && isVid) return `<video src="${esc(url)}" controls preload="metadata" muted playsinline title="${esc(fn)}" class="w-full overflow-hidden rounded-xl bg-black object-contain" style="max-height:240px"></video>`;
+    if (url && isVid) {
+      const thumb = it.thumb || '';
+      const poster = thumb
+        ? `<img src="${esc(thumb)}" loading="lazy" alt="" class="w-full object-cover" style="max-height:240px" onerror="this.style.display='none'" />`
+        : `<video src="${esc(url)}" preload="metadata" muted playsinline class="pointer-events-none w-full object-contain" style="max-height:240px"></video>`;
+      return `<button type="button" data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
+        ${poster}
+        <span class="pointer-events-none absolute inset-0 flex items-center justify-center"><span class="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-[18px] text-white">▶</span></span>
+      </button>`;
+    }
     if (url && isAud) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a>`;
     return `<a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a>`;
   }).join('');
+}
+
+function openPlayModal(url, name) {
+  const modal = $('#play-modal');
+  const video = $('#play-modal-video');
+  if (!modal || !video || !url) return;
+  const open = $('#play-modal-open'); if (open) open.href = url;
+  video.src = url;
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  const p = video.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+function closePlayModal() {
+  const modal = $('#play-modal');
+  const video = $('#play-modal-video');
+  if (!modal || !video) return;
+  try { video.pause(); } catch { /* ignore */ }
+  video.removeAttribute('src');
+  try { video.load(); } catch { /* ignore */ }
+  modal.classList.add('hidden');
+  modal.classList.remove('flex');
 }
 
 function renderAll() {
@@ -1779,6 +1813,9 @@ async function boot() {
   if (typeof ui.auto === 'boolean') state.auto = ui.auto;
 
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
+  $('#play-modal-close')?.addEventListener('click', closePlayModal);
+  $('#play-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closePlayModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePlayModal(); });
   // 初始化时直接选中上次停留的页签，**不用 rAF 延迟**，
   // 否则高亮会被延迟的初始化改回第一项。
   $('#tabs') && bindSegmented($('#tabs'), selectTab, 'data-tab', {
@@ -1842,6 +1879,20 @@ async function boot() {
       else state.expanded.add(id);
       renderArchive();
     }
+    if (action === 'product-play') {
+      const btn = event.target.closest('[data-action="product-play"]');
+      if (btn) openPlayModal(btn.dataset.url, btn.dataset.name);
+      return;
+    }
+    if (action === 'retry-queue-task') {
+      const btn = event.target.closest('[data-action="retry-queue-task"]');
+      const id = btn?.dataset.queueId;
+      if (!id) return;
+      api(`api/queue-tasks/${id}/retry`, { method: 'POST', body: {} })
+        .then(() => { toast(`任务 #${id} 已重新排队`, 'good'); loadQueueTasks(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
     if (action === 'activate-config') {
       const row = event.target.closest('[data-cfg-key]');
       const key = row?.dataset.cfgKey || '';
@@ -1849,6 +1900,7 @@ async function boot() {
       const sel = row?.querySelector('[data-cfg-select]');
       const id = Number(sel?.value || 0);
       if (!id) { toast('先选择一个启动参数版本', 'error'); return; }
+      if (!confirm(`确定把选中的启动参数版本设为 ${worker}/${instance} 的生效版本？\n（下次重启 ComfyUI 才会使用）`)) return;
       api('api/comfy-launch-configs/activate', { method: 'POST', body: { id } })
         .then(() => { toast('已切换生效版本', 'good'); loadComfyMgmt(); })
         .catch((err) => toast(err.message, 'error'));
@@ -1859,6 +1911,7 @@ async function boot() {
       const worker = btn?.dataset.worker;
       const instance = btn?.dataset.instance;
       if (!worker || !instance) return;
+      if (!confirm(`确定重启 ${worker} 的 ComfyUI（${instance}）？\n正在跑的任务会被中断。`)) return;
       api('api/comfy-instance/restart', { method: 'POST', body: { worker, instance, requested_by: 'web' } })
         .then((r) => { toast(`重启申请已提交（#${r.id}）· serv 会下发给 worker`, 'good'); loadComfyMgmt(); })
         .catch((err) => toast(err.message, 'error'));
@@ -1881,6 +1934,7 @@ async function boot() {
       const kind = ($('#job-kind')?.value || '').trim() || 'task';
       const title = ($('#job-title')?.value || '').trim();
       if (!desc) { toast('先填任务内容', 'error'); return; }
+      if (!confirm('确定提交这个 job？\n它会让 DSH headless 以 goal 模式自动执行（可能修改代码/文件）。')) return;
       api('api/jobs', { method: 'POST', body: { kind, title, description: desc } })
         .then((r) => {
           toast(r.dispatched ? `job #${r.id} 已提交给 job-mcp` : `job #${r.id} 已创建（触发 job-mcp 失败，可稍后重试）`, r.dispatched ? 'good' : 'error');
@@ -1894,6 +1948,7 @@ async function boot() {
       const btn = event.target.closest('[data-action="cancel-job"]');
       const id = btn?.dataset.jobId;
       if (!id) return;
+      if (!confirm(`确定取消 job #${id}？`)) return;
       api(`api/jobs/${id}/cancel`, { method: 'POST', body: {} })
         .then(() => { toast(`job #${id} 已取消`, 'good'); loadComfyMgmt(); })
         .catch((err) => toast(err.message, 'error'));
@@ -1903,6 +1958,7 @@ async function boot() {
       const btn = event.target.closest('[data-action="cancel-queue-task"]');
       const id = btn?.dataset.queueId;
       if (!id) return;
+      if (!confirm(`确定取消队列任务 #${id}？`)) return;
       api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} })
         .then(() => { toast(`任务 #${id} 已取消`, 'good'); loadQueueTasks(); })
         .catch((err) => toast(err.message, 'error'));
