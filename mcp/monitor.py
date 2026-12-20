@@ -1,12 +1,20 @@
-#!/usr/bin/env python3
-"""ComfyFleet ↔ DSH 修复桥（t430 宿主机运行，监听 127.0.0.1:8799）。
+"""job-mcp：ComfyFleet 的 job MCP 服务 + DSH goal 模式任务执行器（dev 本机运行，:8799）。
 
-serv 收到 ComfyUI 任务报错后：
-  1. 记 comfy_error_incidents 事件
-  2. POST http://127.0.0.1:8799/fix { incident, callback }
-本桥在项目目录下运行 `dsh --profile headless ...`（headless profile 自带 goal 工具），
-让 DSH 会话用 goal 模式修复报错；结束后回调 serv
-  POST <serv><callback> { ok, summary, session }
+一、MCP Streamable HTTP 入口（给 DSH 的 mcp 客户端，/mcp，JSON-RPC 2.0）：
+    initialize / tools/list / tools/call
+    工具：
+      submit_job(description, kind?, title?, worker?, instance?, prompt_id?)
+          → 在 serv 建 job（POST /api/jobs）；serv 再 POST 本服务 /job 执行
+      list_jobs(limit?, status?)
+      get_job(id)
+      cancel_job(id)
+二、内部任务执行入口：
+    POST /job {job, callback} → 后台线程运行 `dsh --profile headless`（goal 模式）
+       开始时 POST /api/jobs/<id>/status {status:'running'}
+       结束时 POST <callback> {ok, summary, session}
+    POST /job/<id>/cancel → 终止该 job 的 dsh 子进程
+三、兼容旧接口：POST /fix（incident 形态，等同提交 comfy-fix job）；GET /health
+四、启动时登记/心跳 serv；自动更新走 serv 签名清单（launcher.py/updater.py）
 """
 import json
 import os
@@ -15,6 +23,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,98 +32,87 @@ SERV = os.environ.get("CF_SERV_URL", "http://127.0.0.1:8787")
 PORT = int(os.environ.get("CF_BRIDGE_PORT", "8799"))
 TIME_LIMIT = int(os.environ.get("CF_DSH_TIME_LIMIT", "1800"))
 DSH_BIN = os.environ.get("CF_DSH_BIN") or shutil.which("dsh") or "dsh"
+SERVER_NAME = os.environ.get("CF_MCP_NAME", "job-mcp")
+
+_RUNNING = {}  # job id → {"proc": Popen}
+_LOCK = threading.Lock()
+
+TOOLS = [
+    {
+        "name": "submit_job",
+        "description": "提交一个 job 给 job-mcp（用 DSH headless 的 goal 模式执行，完成后结果写回 serv 的 jobs 表）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "description": {"type": "string", "description": "任务内容（自然语言，交给 DSH 的 goal 会话）"},
+                "kind": {"type": "string", "description": "任务类型，默认 task"},
+                "title": {"type": "string", "description": "任务标题（可选）"},
+                "worker": {"type": "string", "description": "可选：相关 worker 名"},
+                "instance": {"type": "string", "description": "可选：相关 ComfyUI 实例名"},
+                "prompt_id": {"type": "string", "description": "可选：相关 ComfyUI prompt_id"},
+            },
+            "required": ["description"],
+        },
+    },
+    {
+        "name": "list_jobs",
+        "description": "列出最近的 job（含状态 pending/running/done/failed/cancelled、结果摘要、DSH 会话）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "返回条数，默认 20"},
+                "status": {"type": "string", "description": "按状态过滤（可选）"},
+            },
+        },
+    },
+    {
+        "name": "get_job",
+        "description": "查看单个 job 的完整信息。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "integer", "description": "job id"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "cancel_job",
+        "description": "取消一个 job（pending 直接取消；running 会终止它的 DSH 进程）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "integer", "description": "job id"}},
+            "required": ["id"],
+        },
+    },
+]
 
 
-def _prompt(inc):
-    return (
-        "你在 ComfyFleet 项目目录下（/home/fireabyss/comfyfleet-dev）。\n"
-        "ComfyUI 任务执行报错，需要自动修复。请**使用 goal 模式**（调用 create_goal 建立目标）来修复：\n"
-        f"- worker: {inc.get('worker', '')}\n"
-        f"- 实例: {inc.get('instance', '')}\n"
-        f"- prompt_id: {inc.get('prompt_id', '')}\n"
-        f"- 报错: {inc.get('error', '')}\n"
-        "步骤：定位原因（看 worker 日志 / ComfyUI 日志 / 代码），修复（改代码或给出配置/启动参数调整），"
-        "必要时跑相关测试；完成后用一行输出 `FIXED: <修复结果>` 或 `UNFIXED: <原因>`。"
-    )
-
-
-def _callback(serv, path, ok, summary, session=""):
+def _version():
     try:
-        body = json.dumps({"ok": bool(ok), "summary": str(summary)[:760], "session": str(session)[:120]},
-                          ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(serv.rstrip("/") + path, data=body,
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as r:
-            r.read()
-    except Exception as exc:
-        print(f"[bridge] 回调 serv 失败: {exc}", flush=True)
-
-
-def _run(serv, incident, callback_path):
-    t0 = time.time()
-    ok = False
-    summary = ""
-    try:
-        env = os.environ.copy()
-        env.setdefault("HOME", "/home/fireabyss")
-        proc = subprocess.run(
-            [DSH_BIN, "--profile", "headless", "--approval-policy", "never",
-             "--permission-mode", "workspace-write", _prompt(incident)],
-            cwd=PROJECT_DIR, env=env, capture_output=True, text=True, timeout=TIME_LIMIT,
-        )
-        out = (proc.stdout or "").strip()
-        err = (proc.stderr or "").strip()
-        summary = (out or err or "")[-700:]
-        ok = proc.returncode == 0 and ("\nUNFIXED" not in ("\n" + out)) and not out.strip().startswith("UNFIXED")
-        print(f"[bridge] dsh 结束 rc={proc.returncode} 用时 {int(time.time()-t0)}s", flush=True)
-    except subprocess.TimeoutExpired:
-        summary = f"DSH 修复超时（{TIME_LIMIT}s）"
-    except Exception as exc:
-        summary = f"运行 DSH 失败: {exc}"
-    _callback(serv, callback_path, ok, summary,
-              session=f"incident-{incident.get('id', '')}")
-
-
-class Handler(BaseHTTPRequestHandler):
-    def _json(self, code, obj):
-        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.end_headers()
-        self.wfile.write(b)
-
-    def do_GET(self):
-        if self.path.rstrip("/") == "/health":
-            return self._json(200, {"ok": True, "dsh": DSH_BIN, "project": PROJECT_DIR})
-        return self._json(404, {"error": "not found"})
-
-    def do_POST(self):
-        if self.path.rstrip("/") != "/fix":
-            return self._json(404, {"error": "not found"})
-        try:
-            ln = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(ln).decode("utf-8", "replace") or "{}")
-            incident = body.get("incident") or {}
-            callback_path = body.get("callback") or "/api/incidents/0/fix-result"
-            threading.Thread(target=_run, args=(SERV, incident, callback_path), daemon=True).start()
-            return self._json(200, {"ok": True, "started": True})
-        except Exception as exc:
-            return self._json(400, {"error": str(exc)})
-
-    def log_message(self, *args):
-        return
-
-
-
-def _post_json(url, payload):
-    try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=8) as r:
-            r.read()
+        from version import VERSION
+        return VERSION
     except Exception:
-        pass
+        return "?"
+
+
+def _post_json(url, payload, timeout=10):
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            r.read()
+        return True
+    except Exception:
+        return False
+
+
+def _serv_json(path, payload=None, timeout=15):
+    url = SERV.rstrip("/") + path
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data,
+                                 headers={"Content-Type": "application/json"} if data else {},
+                                 method="POST" if data else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace") or "{}")
 
 
 def _local_ip(serv):
@@ -131,14 +129,6 @@ def _local_ip(serv):
         return ""
 
 
-def _version():
-    try:
-        from version import VERSION
-        return VERSION
-    except Exception:
-        return "?"
-
-
 def _register(serv, name):
     _post_json(serv.rstrip("/") + "/api/mcp/register", {
         "name": name, "hostname": socket.gethostname(), "ip": _local_ip(serv), "version": _version(),
@@ -151,8 +141,275 @@ def _heartbeat_loop(serv, name, interval=20):
         time.sleep(interval)
 
 
+def _job_prompt(job):
+    title = str(job.get("title") or "")
+    kind = str(job.get("kind") or "task")
+    desc = str(job.get("description") or title).strip()
+    return (
+        "你在 ComfyFleet 项目目录下（/home/fireabyss/31-Projects/comfyfleet-dev）。\n"
+        "这是一个由 job-mcp 提交的任务。请**使用 goal 模式**（调用 create_goal 建立目标）完成它：\n"
+        f"- job #{job.get('id')} [{kind}] {title}\n"
+        f"- 任务内容：\n{desc}\n"
+        "完成后最后一行输出 `DONE: <结果>` 或 `FAILED: <原因>`。"
+    )
+
+
+def _report_status(job_id, status, session=""):
+    try:
+        _serv_json(f"/api/jobs/{job_id}/status", {"status": status, "session": session}, timeout=10)
+    except Exception:
+        pass
+
+
+def _report_result(callback, ok, summary, session=""):
+    try:
+        url = callback if str(callback).startswith("http") else SERV.rstrip("/") + str(callback)
+        body = json.dumps({"ok": bool(ok), "summary": str(summary)[:760], "session": str(session)[:120]},
+                          ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception as exc:
+        print(f"[job-mcp] 回调 serv 失败: {exc}", flush=True)
+
+
+def _has_failed_line(out):
+    for line in str(out or "").splitlines():
+        t = line.strip()
+        if t.startswith("FAILED") or t.startswith("UNFIXED"):
+            return True
+    return False
+
+
+def _run_job(job, callback):
+    jid = job.get("id")
+    t0 = time.time()
+    session = f"job-{jid}"
+    _report_status(jid, "running", session)
+    ok = False
+    summary = ""
+    try:
+        env = os.environ.copy()
+        env.setdefault("HOME", "/home/fireabyss")
+        proc = subprocess.Popen(
+            [DSH_BIN, "--profile", "headless", "--approval-policy", "never",
+             "--permission-mode", "workspace-write", _job_prompt(job)],
+            cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        with _LOCK:
+            _RUNNING[jid] = {"proc": proc}
+        try:
+            out, _ = proc.communicate(timeout=TIME_LIMIT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+            out = (out or "") + f"\nFAILED: DSH 执行超时（{TIME_LIMIT}s）"
+        out = (out or "").strip()
+        rc = proc.returncode
+        summary = out[-700:]
+        ok = rc == 0 and not _has_failed_line(out)
+        print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok}", flush=True)
+    except Exception as exc:
+        summary = f"运行 DSH 失败: {exc}"
+        ok = False
+    finally:
+        with _LOCK:
+            _RUNNING.pop(jid, None)
+    _report_result(callback, ok, summary, session)
+
+
+def _cancel_local(jid):
+    with _LOCK:
+        entry = _RUNNING.get(int(jid))
+    if not entry:
+        return False
+    proc = entry.get("proc")
+    try:
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        return True
+    except Exception:
+        return False
+
+
+def _tool_result(text, is_error=False):
+    return {"content": [{"type": "text", "text": str(text)}], "isError": bool(is_error)}
+
+
+def _call_tool(name, args):
+    try:
+        if name == "submit_job":
+            desc = str(args.get("description") or "").strip()
+            if not desc:
+                raise ValueError("description is required")
+            j = _serv_json("/api/jobs", {
+                "kind": args.get("kind") or "task", "title": args.get("title") or "",
+                "description": desc, "worker": args.get("worker") or "",
+                "instance": args.get("instance") or "", "prompt_id": args.get("prompt_id") or "",
+                "source": "mcp",
+            })
+            return _tool_result(json.dumps(j, ensure_ascii=False))
+        if name == "list_jobs":
+            q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
+            return _tool_result(json.dumps(_serv_json(f"/api/jobs?{q}"), ensure_ascii=False))
+        if name == "get_job":
+            job = _serv_json(f"/api/jobs/{int(args.get('id'))}")
+            return _tool_result(json.dumps(job, ensure_ascii=False))
+        if name == "cancel_job":
+            jid = int(args.get("id"))
+            _cancel_local(jid)
+            r = _serv_json(f"/api/jobs/{jid}/cancel", {})
+            return _tool_result(json.dumps(r, ensure_ascii=False))
+        raise ValueError(f"unknown tool: {name}")
+    except Exception as exc:
+        return _tool_result(f"error: {exc}", True)
+
+
+def _rpc(msg):
+    """处理一条 JSON-RPC 请求；通知（无 id）返回 None。"""
+    if not isinstance(msg, dict):
+        return None
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    try:
+        if method == "initialize":
+            pv = params.get("protocolVersion") or "2025-03-26"
+            result = {
+                "protocolVersion": pv,
+                "capabilities": {"tools": {"listChanged": False}, "resources": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": _version()},
+            }
+        elif method in ("ping",):
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            result = _call_tool(params.get("name"), params.get("arguments") or {})
+        elif method == "resources/list":
+            result = {"resources": []}
+        elif method == "resources/templates/list":
+            result = {"resourceTemplates": []}
+        elif method == "prompts/list":
+            result = {"prompts": []}
+        elif method and method.startswith("notifications/"):
+            return None
+        else:
+            if rid is None:
+                return None
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+    except Exception as exc:
+        if rid is None:
+            return None
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(exc)}}
+    if rid is None:
+        return None
+    return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def _start_job(job, callback):
+    jid = job.get("id")
+    with _LOCK:
+        if jid in _RUNNING:
+            return False
+    threading.Thread(target=_run_job, args=(job, callback), daemon=True).start()
+    return True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, b, "application/json; charset=utf-8")
+
+    def _send(self, code, b, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n).decode("utf-8", "replace") if n else ""
+
+    def do_GET(self):
+        path = self.path.split("?")[0].rstrip("/") or "/"
+        if path == "/health":
+            with _LOCK:
+                running = list(_RUNNING.keys())
+            return self._json(200, {"ok": True, "name": SERVER_NAME, "version": _version(),
+                                    "mcp": "/mcp", "dsh": DSH_BIN, "project": PROJECT_DIR,
+                                    "serv": SERV, "running": running})
+        if path == "/jobs":
+            with _LOCK:
+                running = list(_RUNNING.keys())
+            return self._json(200, {"running": running})
+        if path == "/mcp":
+            return self._send(405, b"", "text/plain; charset=utf-8")
+        return self._json(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        if self.path.split("?")[0].rstrip("/") == "/mcp":
+            return self._send(200, b"", "text/plain; charset=utf-8")
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self.path.split("?")[0].rstrip("/")
+        if path == "/mcp":
+            raw = self._body()
+            try:
+                data = json.loads(raw or "{}")
+            except Exception:
+                return self._json(400, {"jsonrpc": "2.0", "id": None,
+                                        "error": {"code": -32700, "message": "parse error"}})
+            if isinstance(data, list):
+                out = [r for r in (_rpc(m) for m in data) if r is not None]
+                if not out:
+                    return self._send(202, b"", "text/plain; charset=utf-8")
+                return self._json(200, out)
+            resp = _rpc(data)
+            if resp is None:
+                return self._send(202, b"", "text/plain; charset=utf-8")
+            return self._json(200, resp)
+        if path == "/job":
+            try:
+                body = json.loads(self._body() or "{}")
+                job = body.get("job") or {}
+                callback = body.get("callback") or "/api/jobs/0/result"
+                if _start_job(job, callback):
+                    return self._json(200, {"ok": True, "started": True})
+                return self._json(409, {"ok": False, "error": "job already running"})
+            except Exception as exc:
+                return self._json(400, {"error": str(exc)})
+        if path.startswith("/job/") and path.endswith("/cancel"):
+            jid = path[len("/job/"):-len("/cancel")]
+            try:
+                _cancel_local(int(jid))
+                return self._json(200, {"ok": True})
+            except Exception as exc:
+                return self._json(400, {"error": str(exc)})
+        if path == "/fix":
+            # 旧接口：incident 形态 → 视为 comfy-fix job
+            try:
+                body = json.loads(self._body() or "{}")
+                inc = body.get("incident") or {}
+                job = {"id": inc.get("id"), "kind": "comfy-fix", "title": "ComfyUI 报错修复",
+                       "description": f"worker: {inc.get('worker', '')} 实例: {inc.get('instance', '')} prompt: {inc.get('prompt_id', '')} 报错: {inc.get('error', '')}"}
+                callback = body.get("callback") or f"/api/incidents/{inc.get('id', 0)}/fix-result"
+                threading.Thread(target=_run_job, args=(job, callback), daemon=True).start()
+                return self._json(200, {"ok": True, "started": True})
+            except Exception as exc:
+                return self._json(400, {"error": str(exc)})
+        return self._json(404, {"error": "not found"})
+
+    def log_message(self, *args):
+        return
+
+
 if __name__ == "__main__":
-    # 自动更新（与 worker 同样的签名清单链路；更新基址 /api/mcp）
     serv = os.environ.get("CF_SERV_URL", SERV)
     name = os.environ.get("CF_MCP_NAME", "job-mcp")
     try:
@@ -162,10 +419,9 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:
-        print(f"[mcp] 自动更新检查失败: {exc}", flush=True)
-    # 登记 + 心跳（web 管理页显示已连接 MCP 数量与信息）
+        print(f"[job-mcp] 自动更新检查失败: {exc}", flush=True)
     _register(serv, name)
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
-    print(f"[bridge] listening {host}:{PORT} project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
+    print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

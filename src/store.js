@@ -136,6 +136,27 @@ export async function ensureSchema() {
     KEY idx_worker (worker),
     KEY idx_active (active)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // 通用 jobs（job-mcp 任务：手动提交或 ComfyUI 报错自动修复）
+  await pool.query(`CREATE TABLE IF NOT EXISTS jobs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(32) NOT NULL DEFAULT 'task',
+    title VARCHAR(200) NULL,
+    description TEXT NULL,
+    payload LONGTEXT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    result TEXT NULL,
+    dsh_session VARCHAR(128) NULL,
+    error VARCHAR(600) NULL,
+    source VARCHAR(16) NULL,
+    worker VARCHAR(64) NULL,
+    instance VARCHAR(32) NULL,
+    prompt_id VARCHAR(64) NULL,
+    created_at BIGINT NULL,
+    started_at BIGINT NULL,
+    finished_at BIGINT NULL,
+    KEY idx_status (status),
+    KEY idx_when (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // MCP 修复服务连接登记（本机 dev 上的 MCP 服务启动/心跳时上报）
   await pool.query(`CREATE TABLE IF NOT EXISTS mcp_connections (
     name VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -663,4 +684,56 @@ export async function queryMcps() {
     started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
     update_status: r.update_status || '', update_error: r.update_error || '',
   }));
+}
+
+// ───────────────────────────── 通用 jobs（job-mcp） ─────────────────────────────
+
+function jobRow(r) {
+  let payload = {};
+  try { payload = JSON.parse(r.payload || '{}'); } catch { payload = {}; }
+  return {
+    id: Number(r.id), kind: r.kind || 'task', title: r.title || '', description: r.description || '',
+    payload, status: r.status || '', result: r.result || '', dsh_session: r.dsh_session || '',
+    error: r.error || '', source: r.source || '', worker: r.worker || '', instance: r.instance || '',
+    prompt_id: r.prompt_id || '', created_at: Number(r.created_at) || 0,
+    started_at: Number(r.started_at) || 0, finished_at: Number(r.finished_at) || 0,
+  };
+}
+
+export async function createJob(j) {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at)
+     VALUES (?,?,?,?, 'pending', ?,?,?,?,?)`,
+    [String(j.kind || 'task'), String(j.title || '').slice(0, 180), String(j.description || ''),
+     JSON.stringify(j.payload || {}), String(j.source || 'api'), String(j.worker || ''),
+     String(j.instance || ''), String(j.prompt_id || ''), now]);
+  return { id: Number(res.insertId), status: 'pending' };
+}
+
+export async function listJobs(limit = 20, status = '') {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const args = [];
+  let where = '';
+  if (status) { where = 'WHERE status = ?'; args.push(String(status)); }
+  args.push(lim);
+  const [rows] = await pool.query(`SELECT * FROM jobs ${where} ORDER BY id DESC LIMIT ?`, args);
+  return rows.map(jobRow);
+}
+
+export async function getJob(id) {
+  const [rows] = await pool.query('SELECT * FROM jobs WHERE id=?', [Number(id)]);
+  return rows.length ? jobRow(rows[0]) : null;
+}
+
+export async function updateJobStatus(id, status, extra = {}) {
+  const now = Date.now();
+  const fields = { status: String(status), };
+  if (status === 'running') fields.started_at = now;
+  if (['done', 'failed', 'cancelled'].includes(status)) fields.finished_at = now;
+  if (extra.result !== undefined) fields.result = String(extra.result || '');
+  if (extra.error !== undefined) fields.error = String(extra.error || '').slice(0, 580);
+  if (extra.session !== undefined) fields.dsh_session = String(extra.session || '').slice(0, 120);
+  const sets = Object.keys(fields).map((k) => `${k}=?`).join(', ');
+  await pool.query(`UPDATE jobs SET ${sets} WHERE id=?`, [...Object.values(fields), Number(id)]);
 }

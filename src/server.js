@@ -771,6 +771,85 @@ async function handleApi(req, res, url) {
     } catch (err) { return sendJson(res, 500, { error: `假死预警读取失败：${String(err)}` }); }
   }
 
+  // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
+  if (route === '/api/jobs' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, { jobs: await taskStore.listJobs(u.searchParams.get('limit') || 20, u.searchParams.get('status') || '') });
+    } catch (err) { return sendJson(res, 500, { error: `jobs 读取失败：${String(err)}` }); }
+  }
+  if (route === '/api/jobs' && req.method === 'POST') {
+    const b = await readBody(req);
+    const desc = String(b?.description || '').trim();
+    if (!desc) return sendJson(res, 400, { error: '缺少 description（任务内容）' });
+    try {
+      const job = await taskStore.createJob({
+        kind: b?.kind || 'task', title: b?.title || '', description: desc,
+        payload: b?.payload || {}, source: b?.source || 'api',
+        worker: b?.worker || '', instance: b?.instance || '', prompt_id: b?.prompt_id || '',
+      });
+      const full = await taskStore.getJob(job.id);
+      const ok = await fixer.triggerJob(full);
+      return sendJson(res, 200, { ok: true, id: job.id, status: 'pending', dispatched: ok });
+    } catch (err) { return sendJson(res, 500, { error: `job 创建失败：${String(err)}` }); }
+  }
+  if (route.startsWith('/api/jobs/') && req.method === 'GET') {
+    const id = Number(route.slice('/api/jobs/'.length));
+    try {
+      const job = await taskStore.getJob(id);
+      if (!job) return sendJson(res, 404, { error: 'job 不存在' });
+      return sendJson(res, 200, job);
+    } catch (err) { return sendJson(res, 500, { error: `job 读取失败：${String(err)}` }); }
+  }
+  if (route.startsWith('/api/jobs/') && route.endsWith('/status') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/status'.length));
+    const b = await readBody(req);
+    try {
+      const job = await taskStore.getJob(id);
+      if (!job) return sendJson(res, 404, { error: 'job 不存在' });
+      if (job.status === 'cancelled') return sendJson(res, 200, { ok: true, ignored: true });
+      await taskStore.updateJobStatus(id, String(b?.status || 'running'), { session: b?.session });
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: `job 状态更新失败：${String(err)}` }); }
+  }
+  if (route.startsWith('/api/jobs/') && route.endsWith('/result') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/result'.length));
+    const b = await readBody(req);
+    try {
+      const job = await taskStore.getJob(id);
+      if (!job) return sendJson(res, 404, { error: 'job 不存在' });
+      const ok = b?.ok === true;
+      const summary = String(b?.summary || '').slice(0, 600);
+      if (job.status === 'cancelled') {
+        await taskStore.updateJobStatus(id, 'cancelled', { result: summary, session: b?.session });
+      } else {
+        await taskStore.updateJobStatus(id, ok ? 'done' : 'failed', {
+          result: summary, error: ok ? undefined : summary, session: b?.session });
+      }
+      if (job.payload?.incident_id) {
+        await taskStore.setIncidentStatus(job.payload.incident_id, ok ? 'fixed' : 'failed', {
+          summary, session: b?.session }).catch(() => {});
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: `job 结果写入失败：${String(err)}` }); }
+  }
+  if (route.startsWith('/api/jobs/') && route.endsWith('/cancel') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/cancel'.length));
+    try {
+      const job = await taskStore.getJob(id);
+      if (!job) return sendJson(res, 404, { error: 'job 不存在' });
+      if (['done', 'failed', 'cancelled'].includes(job.status)) {
+        return sendJson(res, 200, { ok: true, status: job.status });
+      }
+      await fixer.cancelJobMcp(id).catch(() => {});
+      await taskStore.updateJobStatus(id, 'cancelled', { result: '已取消' });
+      if (job.payload?.incident_id) {
+        await taskStore.setIncidentStatus(job.payload.incident_id, 'failed', { summary: '已取消' }).catch(() => {});
+      }
+      return sendJson(res, 200, { ok: true, status: 'cancelled' });
+    } catch (err) { return sendJson(res, 500, { error: `job 取消失败：${String(err)}` }); }
+  }
+
   // ── ComfyUI 启动参数版本 & 重启指令（2026-12-20）──
   if (route === '/api/comfy-launch-configs' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
@@ -1038,7 +1117,7 @@ async function handleApi(req, res, url) {
     } catch (err) {
       return sendJson(res, 500, { error: `任务入库失败：${String(err)}` });
     }
-    // ComfyUI 报错 → 记一条错误事件 → 触发 DSH goal 修复对话（桥回调 fix-result 反馈）
+    // ComfyUI 报错 → 记一条错误事件 → 建一个 kind=comfy-fix 的 job → 交给 job-mcp（DSH goal 模式修复）
     if (rec?.comfy_history?.status?.status_str === 'error') {
       try {
         const msgs = rec.comfy_history.status.messages || [];
@@ -1054,8 +1133,16 @@ async function handleApi(req, res, url) {
           worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText,
         });
         if (inc.isNew) {
-          fixer.triggerFix({
-            id: inc.id, worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText,
+          try { await taskStore.setIncidentStatus(inc.id, 'fixing'); } catch { /* ignore */ }
+          const job = await taskStore.createJob({
+            kind: 'comfy-fix',
+            title: `ComfyUI 报错修复（${rec.instance || ''}）`,
+            description: `ComfyUI 任务报错，请用 goal 模式定位并修复：\n- worker: ${worker}\n- 实例: ${rec.instance || ''}\n- prompt_id: ${rec.prompt_id}\n- 报错: ${errText}`,
+            payload: { incident_id: inc.id, worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText },
+            source: 'comfy-error', worker, instance: rec.instance || '', prompt_id: rec.prompt_id,
+          });
+          fixer.triggerJob(job).then((ok) => {
+            if (!ok) return;
           }).catch(() => {});
         }
       } catch { /* 事件记录失败不影响任务入库 */ }

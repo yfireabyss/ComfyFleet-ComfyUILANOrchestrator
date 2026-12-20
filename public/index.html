@@ -189,6 +189,28 @@
       <div id="mcp-list" class="space-y-2 p-4 pt-0"></div>
     </div>
 
+    <!-- jobs（job-mcp 任务） -->
+    <div class="card" id="jobs-card">
+      <div class="card-head flex flex-wrap items-start gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">Jobs（job-mcp） <span id="jobs-summary" class="font-normal text-ios-gray"></span></h2>
+          <p class="card-sub">提交任务给 job-mcp（DSH goal 模式执行），查看状态/结果；ComfyUI 报错也会自动进来。</p>
+        </div>
+        <button class="btn-tiny shrink-0" data-action="jobs-refresh">刷新</button>
+      </div>
+      <div class="space-y-2 p-4 pt-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <input class="field !py-1 !text-[12px] w-32" id="job-kind" placeholder="类型（默认 task）" />
+          <input class="field !py-1 !text-[12px] w-44" id="job-title" placeholder="标题（可选）" />
+        </div>
+        <div class="flex items-start gap-2">
+          <textarea class="field !py-1 !text-[12px] flex-1" id="job-desc" rows="2" placeholder="任务内容（交给 DSH goal 会话）"></textarea>
+          <button class="btn-tiny shrink-0" data-action="submit-job">提交 job</button>
+        </div>
+        <div id="job-list" class="space-y-2"></div>
+      </div>
+    </div>
+
     <!-- 当前发布版本 -->
     <div class="card" id="release-card">
       <div class="card-head">
@@ -253,6 +275,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1225"></script>
+<script type="module" src="app.js?v=20261220-1305"></script>
 </body>
 </html>

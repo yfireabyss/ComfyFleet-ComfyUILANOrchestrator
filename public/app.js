@@ -42,6 +42,7 @@ const state = {
   workerConns: [],
   workerEvents: [],
   mcps: [],
+  jobs: [],
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -1386,22 +1387,25 @@ function renderWorkerEvents() {
 
 async function loadComfyMgmt() {
   try {
-    const [cfgs, cmds, hangs, incs, mcps] = await Promise.all([
+    const [cfgs, cmds, hangs, incs, mcps, jobsResp] = await Promise.all([
       api('api/comfy-launch-configs'),
       api('api/comfy-restart-commands?worker=&limit=12'),
       api('api/hang-alerts?limit=12').catch(() => ({ items: [] })),
       api('api/incidents?limit=10').catch(() => ({ items: [] })),
       api('api/mcps').catch(() => ({ services: [] })),
+      api('api/jobs?limit=15').catch(() => ({ jobs: [] })),
     ]);
     state.launchConfigs = cfgs.configs || [];
     state.restartCommands = cmds.commands || [];
     state.hangAlerts = hangs.items || [];
     state.incidents = incs.items || [];
     state.mcps = mcps.services || [];
+    state.jobs = jobsResp.jobs || [];
     renderComfyMgmt();
     renderHangAlerts();
     renderIncidents();
     renderMcps();
+    renderJobs();
   } catch {
     /* 忽略，下次轮询再试 */
   }
@@ -1535,6 +1539,40 @@ function renderMcps() {
       <span class="text-ios-gray">${esc(m.hostname || '')}${m.ip ? ' · ' + esc(m.ip) : ''}</span>
       <span class="font-mono text-ios-gray">v${esc(m.version || '?')}</span>
       ${failed ? `<span class="text-ios-red">更新失败${m.update_error ? '：' + esc(m.update_error) : ''}</span>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderJobs() {
+  const box = $('#job-list');
+  const sum = $('#jobs-summary');
+  if (!box) return;
+  const items = state.jobs || [];
+  const pending = items.filter((j) => j.status === 'pending').length;
+  const running = items.filter((j) => j.status === 'running').length;
+  if (sum) sum.textContent = items.length ? `待执行 ${pending} · 执行中 ${running}` : '';
+  if (!items.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有 job。</p>';
+    return;
+  }
+  const label = { pending: '待执行', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消' };
+  const tone = (st) => st === 'done' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red' : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
+  box.innerHTML = items.map((j) => {
+    const t = j.created_at ? new Date(j.created_at).toLocaleString('zh-CN') : '';
+    const live = j.status === 'pending' || j.status === 'running';
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
+      <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
+        <span class="font-mono">#${j.id}</span>
+        <span class="${tone(j.status)}">${esc(label[j.status] || j.status)}</span>
+        <span class="text-ios-gray">${esc(j.kind || '')}</span>
+        <span class="font-medium">${esc(j.title || '')}</span>
+        <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}</span>
+        ${live ? `<button class="btn-tiny" data-action="cancel-job" data-job-id="${j.id}">取消</button>` : ''}
+      </div>
+      <div class="text-[11px] text-ios-gray break-all">${esc((j.description || '').slice(0, 260))}</div>
+      ${j.result ? `<div class="text-[11px] text-ios-gray break-all">结果：${esc(j.result.slice(0, 300))}</div>` : ''}
+      ${j.dsh_session ? `<div class="text-[10px] text-ios-gray font-mono">会话：${esc(j.dsh_session)}</div>` : ''}
+      ${j.error ? `<div class="text-[11px] text-ios-red break-all">错误：${esc(j.error.slice(0, 200))}</div>` : ''}
     </div>`;
   }).join('');
 }
@@ -1723,6 +1761,30 @@ async function boot() {
         .catch((err) => toast(err.message, 'error'));
       return;
     }
+    if (action === 'submit-job') {
+      const desc = ($('#job-desc')?.value || '').trim();
+      const kind = ($('#job-kind')?.value || '').trim() || 'task';
+      const title = ($('#job-title')?.value || '').trim();
+      if (!desc) { toast('先填任务内容', 'error'); return; }
+      api('api/jobs', { method: 'POST', body: { kind, title, description: desc } })
+        .then((r) => {
+          toast(r.dispatched ? `job #${r.id} 已提交给 job-mcp` : `job #${r.id} 已创建（触发 job-mcp 失败，可稍后重试）`, r.dispatched ? 'good' : 'error');
+          const d = $('#job-desc'); if (d) d.value = '';
+          loadComfyMgmt();
+        })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'cancel-job') {
+      const btn = event.target.closest('[data-action="cancel-job"]');
+      const id = btn?.dataset.jobId;
+      if (!id) return;
+      api(`api/jobs/${id}/cancel`, { method: 'POST', body: {} })
+        .then(() => { toast(`job #${id} 已取消`, 'good'); loadComfyMgmt(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (action === 'jobs-refresh') { loadComfyMgmt(); return; }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
