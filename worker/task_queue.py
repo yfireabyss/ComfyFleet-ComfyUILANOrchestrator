@@ -236,15 +236,18 @@ def scan_gpu_queues(serv, worker_name):
                 pend.append(str(it[1]))
             elif isinstance(it, dict) and it.get("prompt_id"):
                 pend.append(str(it["prompt_id"]))
-        if not pend:
+        # ⚠ 不能「没 pending 就跳过」：没有 pending 时也要处理 queue_running（自动接管/中断已撤回）
+        if not pend and not (q.get("queue_running") or []):
             continue
-        try:
-            url = serv.rstrip("/") + "/api/worker/queue-known?ids=" + urllib.parse.quote(",".join(pend))
-            with urllib.request.urlopen(url, timeout=8) as r:
-                known = (json.loads(r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
-        except Exception:
-            continue
-        for pid in pend:
+        known = {}
+        if pend:
+            try:
+                url = serv.rstrip("/") + "/api/worker/queue-known?ids=" + urllib.parse.quote(",".join(pend))
+                with urllib.request.urlopen(url, timeout=8) as r:
+                    known = (json.loads(r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
+            except Exception:
+                known = {}
+        for pid in (pend or []):
             info = known.get(pid)
             if info is None or info.get("status") in ("withdrawn", "cancelled", "failed", "error", "deleted"):
                 try:
