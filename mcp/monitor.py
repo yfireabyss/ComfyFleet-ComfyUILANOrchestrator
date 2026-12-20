@@ -150,7 +150,10 @@ def _set_session_title(sid, title):
             fh.write(comp)
         os.replace(tmp, f)
         uuid = sid[len("session-"):] if str(sid).startswith("session-") else str(sid)
-        pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+        # projcache 文件名带 session- 前缀（实测），兼容两种命名
+        pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/session-{uuid}.json")
+        if not os.path.exists(pc):
+            pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
         if os.path.exists(pc):
             with open(pc, "r", encoding="utf-8") as fh:
                 d = json.load(fh)
