@@ -1389,25 +1389,22 @@ function renderWorkerEvents() {
 
 async function loadComfyMgmt() {
   try {
-    const [cfgs, cmds, hangs, incs, mcps, jobsResp] = await Promise.all([
+    const [cfgs, cmds, hangs, incs, mcps] = await Promise.all([
       api('api/comfy-launch-configs'),
       api('api/comfy-restart-commands?worker=&limit=12'),
       api('api/hang-alerts?limit=12').catch(() => ({ items: [] })),
       api('api/incidents?limit=10').catch(() => ({ items: [] })),
       api('api/mcps').catch(() => ({ services: [] })),
-      api('api/jobs?limit=15').catch(() => ({ jobs: [] })),
     ]);
     state.launchConfigs = cfgs.configs || [];
     state.restartCommands = cmds.commands || [];
     state.hangAlerts = hangs.items || [];
     state.incidents = incs.items || [];
     state.mcps = mcps.services || [];
-    state.jobs = jobsResp.jobs || [];
     renderComfyMgmt();
     renderHangAlerts();
     renderIncidents();
     renderMcps();
-    renderJobs();
   } catch {
     /* 忽略，下次轮询再试 */
   }
@@ -1543,64 +1540,6 @@ function renderMcps() {
       ${failed ? `<span class="text-ios-red">更新失败${m.update_error ? '：' + esc(m.update_error) : ''}</span>` : ''}
     </div>`;
   }).join('');
-}
-
-function renderJobs() {
-  const box = $('#job-list');
-  const sum = $('#jobs-summary');
-  if (!box) return;
-  const items = state.jobs || [];
-  const pending = items.filter((j) => j.status === 'pending').length;
-  const running = items.filter((j) => j.status === 'running').length;
-  if (sum) sum.textContent = items.length ? `待执行 ${pending} · 执行中 ${running}` : '';
-  if (!items.length) {
-    box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有 job。</p>';
-    return;
-  }
-  const prio = (st) => ({ running: 0, pending: 1, failed: 2, done: 3, cancelled: 4 }[st] ?? 9);
-  items.sort((a, b) => (prio(a.status) - prio(b.status)) || (b.id - a.id));
-  const label = { pending: '待执行', running: '执行中', done: '已完成', failed: '失败', cancelled: '已撤回' };
-  const tone = (st) => st === 'done' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red' : (st === 'running' ? 'text-ios-blue' : 'text-ios-gray'));
-  box.innerHTML = items.map((j) => {
-    const t = j.created_at ? new Date(j.created_at).toLocaleString('zh-CN') : '';
-    const live = j.status === 'pending' || j.status === 'running';
-    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
-      <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
-        <span class="font-mono">#${j.id}</span>
-        <span class="${tone(j.status)}">${esc(label[j.status] || j.status)}</span>
-        <span class="text-ios-gray">${esc(j.kind || '')}</span>
-        ${j.slot ? `<span class="text-ios-gray">${esc(j.slot)}</span>` : ''}
-        <span class="font-medium">${esc(j.title || '')}</span>
-        <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}</span>
-        ${live ? `<button class="btn-tiny" data-action="cancel-job" data-job-id="${j.id}">取消</button>` : ''}
-      </div>
-      <div class="text-[11px] text-ios-gray break-all">${esc((j.description || '').slice(0, 260))}</div>
-      ${j.result ? `<div class="text-[11px] text-ios-gray break-all">结果：${esc(j.result.slice(0, 300))}</div>` : ''}
-      ${j.dsh_session ? `<div class="text-[10px] text-ios-gray font-mono">会话：${esc(j.dsh_session)}</div>` : ''}
-      ${j.error ? `<div class="text-[11px] text-ios-red break-all">错误：${esc(j.error.slice(0, 200))}</div>` : ''}
-    </div>`;
-  }).join('');
-}
-
-async function loadQueueTasks() {
-  try {
-    // 统一列表：队列任务 + jobs 全部拉下来（客户端过滤日期并按状态排序、分页）
-    const from = state.queueDateFrom ? new Date(state.queueDateFrom + 'T00:00:00+08:00').getTime() : null;
-    const to = state.queueDateTo ? new Date(state.queueDateTo + 'T00:00:00+08:00').getTime() + 86400000 : null;
-    const inRange = (at) => {
-      at = Number(at) || 0;
-      if (from !== null && at < from) return false;
-      if (to !== null && at >= to) return false;
-      return true;
-    };
-    const [qd, jd] = await Promise.all([
-      api('api/queue-tasks?limit=200&offset=0').catch(() => ({ tasks: [] })),
-      api('api/jobs?limit=200').catch(() => ({ jobs: [] })),
-    ]);
-    state.queueTasks = (qd.tasks || []).filter((t) => inRange(t.created_at));
-    state.queueJobs = (jd.jobs || []).filter((j) => inRange(j.created_at));
-    renderQueueTasks();
-  } catch { /* ignore */ }
 }
 
 function renderQueuePager() {
@@ -2428,7 +2367,6 @@ async function boot() {
       loadQueueTasks();
       return;
     }
-    if (action === 'jobs-refresh') { loadComfyMgmt(); return; }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
       $('#auto-toggle').textContent = `自动刷新：${state.auto ? '开' : '关'}`;
