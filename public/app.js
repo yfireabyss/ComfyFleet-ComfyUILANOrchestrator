@@ -1797,7 +1797,9 @@ function renderProducts() {
       return `<button type="button" ${pidAttr} data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
         ${poster}
         <span class="pointer-events-none absolute inset-0 flex items-center justify-center"><span class="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-[18px] text-white">▶</span></span>
-        <span data-video-dur="${esc(url)}" class="pointer-events-none absolute bottom-1.5 left-1.5 hidden rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>
+        ${Number(it.duration) > 0
+          ? `<span class="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">${esc(fmtVideoDur(it.duration))}</span>`
+          : `<span data-video-dur="${esc(url)}" class="pointer-events-none absolute bottom-1.5 left-1.5 hidden rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>`}
       </button>`;
     }
     if (url && isAud) return `<div ${pidAttr}><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a></div>`;
@@ -1879,6 +1881,7 @@ function hydrateVideoDurations(root) {
   const scope = root || document;
   scope.querySelectorAll('[data-video-dur]').forEach((el) => {
     const src = el.dataset.videoDur; if (!src) return;
+    if (el.textContent && el.textContent.trim()) return;
     const v = document.createElement('video');
     v.preload = 'metadata'; v.muted = true; v.playsInline = true;
     v.addEventListener('loadedmetadata', () => {

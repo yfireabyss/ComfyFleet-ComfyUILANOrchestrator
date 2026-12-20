@@ -16,6 +16,16 @@
  */
 import fs from 'node:fs';
 import mysql from 'mysql2/promise';
+const ARTIFACT_DIR = process.env.CF_ARTIFACTS_DIR || '/app/artifacts';
+/** 读服务端 ffprobe 生成的视频时长文件（thumbs/<rel>.duration）。 */
+function readVideoDuration(rel) {
+  try {
+    const raw = fs.readFileSync(`${ARTIFACT_DIR}/thumbs/${rel}.duration`, 'utf8').trim();
+    const n = Number(raw);
+    return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+  } catch { return 0; }
+}
+
 
 /** 数据库凭据：**不入库** —— 环境变量优先，其次 config/mysql.json（gitignore）。 */
 function loadCreds() {
@@ -1243,7 +1253,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id), filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
-          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '' });
+          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '',
+          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm))) ? readVideoDuration(`${r.id}/${nm}`) : 0 });
       }
     }
   }
@@ -1265,7 +1276,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
           url: '/api/artifacts/legacy/' + encodeURI(rel),
-          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '' });
+          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '',
+          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(o.filename || ''))) ? readVideoDuration(`legacy/${rel}`) : 0 });
       }
     }
   }
