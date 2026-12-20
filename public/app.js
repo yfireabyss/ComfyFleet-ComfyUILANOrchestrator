@@ -568,18 +568,8 @@ function hostCard(machine) {
   const updateFailed = conn.update_status === 'failed';
 
   return `<div class="card">
-    <div class="card-head flex items-start gap-3">
-      <div class="min-w-0 flex-1">
-        <p class="card-sub flex items-center gap-2">
-          <span class="size-2 shrink-0 rounded-full ${online ? 'bg-ios-green' : 'bg-ios-red'}"></span>
-          <span>${subParts.map(esc).join(' · ')}</span>
-        </p>
-        ${updateFailed ? `<p class="card-sub mt-0.5 text-ios-red">更新失败${conn.update_error ? '：' + esc(conn.update_error) : ''}</p>` : ''}
-        ${(host.cpu_model || host.board_model) ? `<p class="card-sub mt-0.5">${[host.cpu_model, host.board_model].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
-      </div>
-    </div>
-
-    <div class="space-y-3 p-4 pt-0">
+    ${updateFailed ? `<p class="card-sub p-4 pb-0 text-ios-red">更新失败${conn.update_error ? '：' + esc(conn.update_error) : ''}</p>` : ''}
+    <div class="space-y-3 p-4">
       <!-- 任务进度（来自任务页「正在执行」—— 合并到监控页最上方） -->
       <div>
         <div class="mb-1.5 text-[12px] font-semibold">任务进度</div>
