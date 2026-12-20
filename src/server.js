@@ -17,6 +17,7 @@ import {
 import { DEFAULT_PORTS, scan } from './discover.js';
 import { FleetSupervisor } from './fleet.js';
 import * as taskStore from './store.js';
+import { HangWatcher } from './hang.js';
 import { APP_ROOT, FLEET_PATH, JOBS_DIR, PUBLIC_DIR, UI_STATE_PATH, UPLOAD_DIR, WORKFLOW_DIR } from './paths.js';
 import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
@@ -90,6 +91,10 @@ const monitor = new MonitorStore({
 });
 // API 模式：服务端不主动推数据，客户端按需来取。
 monitor.start();
+
+/** 假死预警：每轮 monitor 快照 → 检测高占用/高显存/低功耗持续 → 记 MySQL */
+const hangWatcher = new HangWatcher();
+monitor.onSnapshot = (name, data) => { hangWatcher.onSnapshot(name, data).catch(() => {}); };
 
 const fleet = new FleetSupervisor({
   log: (line) => pushLog(line),
@@ -684,6 +689,15 @@ async function handleApi(req, res, url) {
   // ── 监控 API ─────────────────────────────────────────────────────────
   // 标准 REST：客户端要数据就来拿，服务端不主动推。
   // 资源层级：/api/machines → /api/machines/:name → /api/machines/:name/xxx
+  // GET /api/hang-alerts —— 假死预警记录
+  if (route === '/api/hang-alerts' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      const items = await taskStore.listHangAlerts(u.searchParams.get('limit') || 20);
+      return sendJson(res, 200, { items, active: items.filter((x) => x.active).length });
+    } catch (err) { return sendJson(res, 500, { error: `假死预警读取失败：${String(err)}` }); }
+  }
+
   // ── ComfyUI 启动参数版本 & 重启指令（2026-12-20）──
   if (route === '/api/comfy-launch-configs' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');

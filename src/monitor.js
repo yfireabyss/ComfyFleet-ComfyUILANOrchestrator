@@ -104,6 +104,8 @@ export class MonitorStore {
     this.tiers = new Map();
     /** 落盘文件句柄缓存 */
     this.files = new Map();
+    /** 每轮成功拉取后的回调（假死预警等分析） */
+    this.onSnapshot = null;
 
     this.tiers.forEach(() => {});
     for (const name of machines.map((m) => m.name)) {
@@ -159,6 +161,7 @@ export class MonitorStore {
       this.latest.set(machine.name, data);
       this.online.set(machine.name, true);
       this._record(machine.name, data);
+      try { if (this.onSnapshot) this.onSnapshot(machine.name, data); } catch { /* 忽略 */ }
       return data;
     } catch (err) {
       this.online.set(machine.name, false);

@@ -43,6 +43,7 @@ const state = {
   workerEvents: [],
   launchConfigs: [],
   restartCommands: [],
+  hangAlerts: [],
   manifest: null,
   // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
   rerunSent: new Set(),
@@ -1383,13 +1384,16 @@ function renderWorkerEvents() {
 
 async function loadComfyMgmt() {
   try {
-    const [cfgs, cmds] = await Promise.all([
+    const [cfgs, cmds, hangs] = await Promise.all([
       api('api/comfy-launch-configs'),
       api('api/comfy-restart-commands?worker=&limit=12'),
+      api('api/hang-alerts?limit=12').catch(() => ({ items: [] })),
     ]);
     state.launchConfigs = cfgs.configs || [];
     state.restartCommands = cmds.commands || [];
+    state.hangAlerts = hangs.items || [];
     renderComfyMgmt();
+    renderHangAlerts();
   } catch {
     /* 忽略，下次轮询再试 */
   }
@@ -1438,6 +1442,30 @@ function renderComfyMgmt() {
         <input class="field !py-1 !text-[12px] flex-1 min-w-[200px]" placeholder="启动参数（如 --port 8188 --listen 0.0.0.0 …）" data-cfg-args value="${active ? esc(active.args) : ''}" />
         <button class="btn-tiny" data-action="save-config">保存新版本</button>
       </div>
+    </div>`;
+  }).join('');
+}
+
+function renderHangAlerts() {
+  const box = $('#hang-list');
+  const sum = $('#hang-summary');
+  if (!box) return;
+  const items = state.hangAlerts || [];
+  const activeN = items.filter((x) => x.active).length;
+  if (sum) sum.textContent = activeN ? `进行中 ${activeN} 条` : '';
+  if (!items.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">暂无假死预警记录。</p>';
+    return;
+  }
+  box.innerHTML = items.map((a) => {
+    const t = a.detected_at ? new Date(a.detected_at).toLocaleString('zh-CN') : '';
+    const end = a.ended_at ? new Date(a.ended_at).toLocaleString('zh-CN') : '';
+    return `<div class="queue-row">
+      <span class="font-medium">${esc(a.worker || '')}${a.instance ? ' · ' + esc(a.instance) : ''}</span>
+      <span class="${a.active ? 'text-ios-red' : 'text-ios-gray'}">${a.active ? '疑似假死（进行中）' : '已恢复'}</span>
+      <span class="text-ios-gray">GPU ${esc(String(a.util_pct ?? '—'))}% / 显存 ${esc(String(a.mem_pct ?? '—'))}% · 功耗 ${esc(String(a.power_w ?? '—'))}/${esc(String(a.power_limit_w ?? '—'))}W</span>
+      ${a.prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(a.prompt_id.slice(0, 8))}</span>` : ''}
+      <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}${end ? ' → ' + esc(end) : ''}</span>
     </div>`;
   }).join('');
 }

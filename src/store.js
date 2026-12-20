@@ -114,6 +114,26 @@ export async function ensureSchema() {
     KEY idx_worker_status (worker, status),
     KEY idx_when (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // ComfyUI 假死预警记录（高 GPU 占用 + 高显存 + 低功耗，持续一段时间）
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_hang_alerts (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NOT NULL,
+    gpu_index INT NULL,
+    gpu_name VARCHAR(120) NULL,
+    instance VARCHAR(32) NULL,
+    prompt_id VARCHAR(64) NULL,
+    util_pct DOUBLE NULL,
+    mem_pct DOUBLE NULL,
+    power_w DOUBLE NULL,
+    power_limit_w DOUBLE NULL,
+    detected_at BIGINT NULL,
+    last_seen_at BIGINT NULL,
+    ended_at BIGINT NULL,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    detail VARCHAR(400) NULL,
+    KEY idx_worker (worker),
+    KEY idx_active (active)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // worker 上报的显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在直接丢弃）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_queue_seen (
     prompt_id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -501,5 +521,43 @@ export async function listRestartCommands(worker, limit = 20) {
     args: r.args || '', status: r.status, message: r.message || '',
     requested_by: r.requested_by || '', created_at: Number(r.created_at) || 0,
     updated_at: Number(r.updated_at) || 0, finished_at: Number(r.finished_at) || 0,
+  }));
+}
+
+// ───────────────────────────── ComfyUI 假死预警 ─────────────────────────────
+
+export async function createHangAlert(a) {
+  const now = Date.now();
+  const at = Number(a.at) || now;
+  const [res] = await pool.query(
+    `INSERT INTO comfy_hang_alerts (worker, gpu_index, gpu_name, instance, prompt_id,
+      util_pct, mem_pct, power_w, power_limit_w, detected_at, last_seen_at, active, detail)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+    [String(a.worker || ''), a.gpu_index ?? null, String(a.gpu_name || ''), String(a.instance || ''),
+     String(a.prompt_id || ''), a.util_pct ?? null, a.mem_pct ?? null, a.power_w ?? null,
+     a.power_limit_w ?? null, at, at, String(a.detail || '').slice(0, 380)]);
+  return Number(res.insertId);
+}
+
+export async function touchHangAlert(id, m) {
+  await pool.query(
+    'UPDATE comfy_hang_alerts SET last_seen_at=?, util_pct=?, mem_pct=?, power_w=? WHERE id=?',
+    [Number(m.at) || Date.now(), m.util_pct ?? null, m.mem_pct ?? null, m.power_w ?? null, Number(id)]);
+}
+
+export async function closeHangAlert(id, at) {
+  const t = Number(at) || Date.now();
+  await pool.query('UPDATE comfy_hang_alerts SET active=0, ended_at=?, last_seen_at=? WHERE id=?', [t, t, Number(id)]);
+}
+
+export async function listHangAlerts(limit = 20) {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const [rows] = await pool.query('SELECT * FROM comfy_hang_alerts ORDER BY id DESC LIMIT ?', [lim]);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker, gpu_index: r.gpu_index, gpu_name: r.gpu_name || '',
+    instance: r.instance || '', prompt_id: r.prompt_id || '',
+    util_pct: r.util_pct, mem_pct: r.mem_pct, power_w: r.power_w, power_limit_w: r.power_limit_w,
+    detected_at: Number(r.detected_at) || 0, last_seen_at: Number(r.last_seen_at) || 0,
+    ended_at: Number(r.ended_at) || 0, active: !!r.active, detail: r.detail || '',
   }));
 }
