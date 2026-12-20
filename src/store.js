@@ -1312,8 +1312,19 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       }
     }
   }
-  items.sort((a, b) => (b.completed || 0) - (a.completed || 0));
-  return { total: items.length, items: items.slice(off, off + lim) };
+  // 同名产物只保留一条：queue 优先于 legacy，同源取较新；避免列表重复
+  const seen = new Map();
+  for (const it of items) {
+    const key = `${it.filename || it.name || ''}`;
+    if (!key) continue;
+    const prev = seen.get(key);
+    if (!prev) { seen.set(key, it); continue; }
+    if (it.source === 'queue' && prev.source !== 'queue') seen.set(key, it);
+    else if (it.source === prev.source && (it.completed || 0) >= (prev.completed || 0)) seen.set(key, it);
+  }
+  const deduped = [...seen.values()];
+  deduped.sort((a, b) => (b.completed || 0) - (a.completed || 0));
+  return { total: deduped.length, items: deduped.slice(off, off + lim) };
 }
 
 /** MCP 自动发现提交对话后回填对照（jobs / queue_tasks）。 */
