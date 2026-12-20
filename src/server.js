@@ -1069,7 +1069,7 @@ async function handleApi(req, res, url) {
         if (!r) return sendJson(res, 404, { error: '任务不存在' });
         if (before?.conversation_id && r.status === 'withdrawn') {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `任务 #${qid}「${before.message || before.title || ''}」已被撤回。`);
+            `任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已被撤回。`);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }
@@ -1087,7 +1087,7 @@ async function handleApi(req, res, url) {
         });
         if (before?.conversation_id && ['failed', 'error'].includes(r.status)) {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `任务 #${qid}「${before.message || before.title || ''}」${r.status === 'failed' ? '失败' : '出错'}：${String(b?.error || '').slice(0, 200)}`);
+            `你提交的 ComfyUI 任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。产物页：${(process.env.CF_PUBLIC_URL || 'http://192.168.188.11:8787')}/`);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }
@@ -1190,12 +1190,8 @@ async function handleApi(req, res, url) {
     try {
       const t = await taskStore.getQueueTask(b?.task_id);
       if (!t) return sendJson(res, 404, { error: '任务不存在' });
-      const before = t.status;
       await taskStore.updateQueueProgress(b.task_id, { comfy_prompt_id: b?.comfy_prompt_id, message: b?.message });
-      if (t.conversation_id && before !== 'running') {
-        notifyMcpConversation('queue_task', t.conversation_id,
-          `任务 #${t.id} 开始执行（${t.worker || ''} / ${t.instance || ''}，prompt ${String(b?.comfy_prompt_id || '').slice(0, 8)}）。`);
-      }
+      // 启动不通知提交对话（只更新状态）；结束/失败/撤回才通知
       return sendJson(res, 200, { ok: true });
     } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
@@ -1282,10 +1278,7 @@ async function handleApi(req, res, url) {
       if (!job) return sendJson(res, 404, { error: 'job 不存在' });
       if (job.status === 'cancelled') return sendJson(res, 200, { ok: true, ignored: true });
       await taskStore.updateJobStatus(id, String(b?.status || 'running'), { session: b?.session });
-      if (job.conversation_id && String(b?.status || '') === 'running') {
-        notifyMcpConversation('job', job.conversation_id,
-          `job #${id}「${job.title || ''}」开始执行${b?.session ? '（对话 ' + String(b.session).slice(0, 12) + '…）' : ''}。`);
-      }
+      // job 开始不通知提交对话（只更新状态）；结束时才通知
       return sendJson(res, 200, { ok: true });
     } catch (err) { return sendJson(res, 500, { error: `job 状态更新失败：${String(err)}` }); }
   }

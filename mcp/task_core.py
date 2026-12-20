@@ -242,15 +242,31 @@ def _session_cwd(sid):
         return ""
 
 
+def _artifact_urls(task):
+    """任务产物下载地址列表（serv /api/artifacts/<taskid>/<filename>）。"""
+    urls = []
+    for a in (task.get("artifacts") or []):
+        fn = str(a.get("filename") or a.get("name") or "")
+        u = str(a.get("url") or "")
+        if not u and fn:
+            u = f"{SERV.rstrip('/')}/api/artifacts/{task.get('id')}/{urllib.parse.quote(fn)}"
+        if u:
+            urls.append(f"{fn or '产物'}: {u}")
+    return urls
+
+
 def wake_conversation(task):
-    """唤醒提交该任务的 DSH 会话：用 --session-id 追加一条系统通知（新 turn）。"""
+    """任务结束唤醒提交该任务的 DSH 会话（headless 失败回退 DSH web 网关）。"""
     conv = str(task.get("conversation_id") or "").strip()
     if not conv:
         return False, "任务未带 conversation_id，跳过唤醒"
-    arts = "、".join(str(a.get("filename") or a.get("name") or "") for a in (task.get("artifacts") or []))
-    msg = (f"系统通知：你提交的 ComfyUI 任务 #{task.get('id')} 已完成并通过产物校验。"
-           f"执行实例：{task.get('instance') or '未知'}；产物：{arts or '（无）'}；"
-           f"产物下载地址前缀：{SERV.rstrip('/')}/api/artifacts/{task.get('id')}/ 。"
+    title = str(task.get("title") or task.get("message") or "")
+    uid = str(task.get("task_uid") or "")
+    arts = _artifact_urls(task)
+    msg = (f"系统通知：你提交的 ComfyUI 任务 #{task.get('id')}「{title}」"
+           f"{('（任务ID ' + uid + '）') if uid else ''} 已完成并通过产物校验。"
+           f"执行实例：{task.get('instance') or '未知'}。"
+           f"产物取回方式：① 网页「产物」页可直接预览/下载；② 直接下载：" + ("；".join(arts) if arts else "（无产物）") + "。"
            "请继续处理或向用户汇报。")
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
@@ -258,7 +274,17 @@ def wake_conversation(task):
         r = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=WAKE_TIMEOUT)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         ok = r.returncode == 0
-        return ok, (f"已唤醒会话 {conv}" if ok else (out[-500:] or f"rc={r.returncode}"))
+        if ok:
+            return True, f"已唤醒会话 {conv}"
+        # headless 不能 compose web（standard preset）会话 → 走 DSH web 网关 RPC 兜底
+        try:
+            import web_wake
+            wok, wmsg = web_wake.notify(conv, msg)
+            if wok:
+                return True, wmsg
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；{wmsg}"
+        except Exception as exc:
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；web 兜底异常: {exc}"
     except Exception as exc:
         return False, f"唤醒失败: {exc}"
 

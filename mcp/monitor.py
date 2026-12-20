@@ -516,8 +516,14 @@ def _wake_conversation(job):
     if not conv:
         return False, "任务未带 conversation_id，跳过唤醒"
     result = str(job.get("result") or job.get("error") or "").strip()[-400:]
+    arts = []
+    for a in (job.get("artifacts") or []):
+        fn = str(a.get("filename") or a.get("name") or "")
+        u = str(a.get("url") or "")
+        if u: arts.append(f"{fn or '产物'}: {u}")
     msg = (f"系统通知：你提交的 job #{job.get('id')}「{job.get('title') or ''}」已结束（{job.get('status')}）。"
-           f"结果摘要：{result or '（无）'}")
+           f"结果摘要：{result or '（无）'}"
+           + (f"；产物：{'；'.join(arts)}（也可在网页「产物」页查看下载）" if arts else ""))
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
     cwd = _session_cwd(conv) or PROJECT_DIR
@@ -525,7 +531,16 @@ def _wake_conversation(job):
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         ok = r.returncode == 0
-        return ok, (f"已唤醒会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
+        if ok:
+            return True, f"已唤醒会话 {conv}"
+        try:
+            import web_wake
+            wok, wmsg = web_wake.notify(conv, msg)
+            if wok:
+                return True, wmsg
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；{wmsg}"
+        except Exception as exc:
+            return False, (out[-300:] or f"rc={r.returncode}") + f"；web 兜底异常: {exc}"
     except Exception as exc:
         return False, f"唤醒失败: {exc}"
 
