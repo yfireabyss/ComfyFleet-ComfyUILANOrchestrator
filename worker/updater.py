@@ -1,36 +1,45 @@
-"""worker 自动更新（serv 发版 → worker 启动检查/下载/校验/切换/回退）。
+"""worker 自动更新（成熟方案：签名清单 + releases 原子切换 + 健康检查回退）。
 
-流程：
-  1. worker 启动（带 --serv 与 --name 主机标识）→ POST /api/worker/register
-     serv 返回最新版本信息（有更新时带 url/sha256）
-  2. 有新版本 → 下载 tar.gz → sha256 校验 → 解压到临时目录 → 备份旧文件到
-     worker/backup_<旧版本>/ → 覆盖 worker/*.py → 写 update_state.json → 自重启
-  3. 新版本启动后：
-     - 若 update_state.json 存在且 attempts == 0 → 标 attempts=1，继续启动；
-       启动成功后由后台线程上报 update-result ok 并清 state
-     - 若 attempts >= 1 还没报 ok（说明新版本启动失败/进程挂了）→ 自动回退：
-       从 backup_<旧版本> 恢复文件 → 上报 update-result failed → 自重启回旧版
-     - 若启动时版本不等于 state.to（已经回退过）→ 上报 failed 并清 state
-读取不到 serv / 下载失败 / 校验失败：只打日志，不更新（不影响现有 worker）。
+布局（launcher.py 为稳定入口，不进发布包）：
+    worker/
+      launcher.py            稳定入口
+      launcher_pubkey.pem    pinned Ed25519 公钥（验签 manifest 用；改它=重装）
+      current.json           {current, previous, good}
+      releases/<version>/    每个版本一份（monitor.py / comfy_tracker.py / updater.py…）
 
-备份目录与 state 文件在 worker/ 本地目录（Windows 上 E:\06-Python\worker），
-不随 tar 包分发。
+流程（2026-12-20 按 TUF/Squirrel/Velopack 的通行做法重写）：
+  1. 启动 → POST /api/worker/register（带 name 主机标识 + version + hostname + ip）
+  2. 拉 /api/worker/manifest.json 与 manifest.sig → **Ed25519 验签**（pinned 公钥）
+     → 校验 expires 未过期、version 严格大于当前（防回滚）→ 下载 tar.gz 校 sha256
+  3. 解压到 releases/<version>/.tmp-* → 校验有 monitor.py → 原子 rename 成 releases/<version>
+  4. 原子写 current.json：{current: 新, previous: 旧, good: 旧} → 退出码 42 让 launcher 切换重启
+  5. 新版本启动 register 成功后 → on_started 把 good 标成自己并上报 update-result ok
+  6. 启动失败/卡住 → **launcher** 把 current 切回 previous 并上报 update-result failed
+
+读不到 serv / 验签失败 / 过期 / 版本旧 / 下载失败：只打日志，不更新（不影响现有 worker）。
 """
+import base64
 import hashlib
 import io
 import json
 import os
-import shutil
+import re
 import socket
-import sys
 import tarfile
-import threading
 import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_PATH = os.path.join(HERE, "update_state.json")
-BACKUP_PREFIX = "backup_"
+RESTART_CODE = 42
+
+
+def _log(msg):
+    print(f"[updater] {msg}", flush=True)
+
+
+def _http_bytes(url, timeout=15):
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        return resp.read()
 
 
 def _http_json(url, payload=None, timeout=15):
@@ -46,34 +55,53 @@ def _http_json(url, payload=None, timeout=15):
         return json.loads(body.decode("utf-8", "replace")) if body else {}
 
 
-def _log(msg):
-    print(f"[updater] {msg}", flush=True)
+def _worker_root():
+    """worker 根目录（包含 current.json / releases / launcher_pubkey.pem）。"""
+    if os.path.basename(HERE) == "worker":
+        return HERE
+    # releases/<version>/updater.py → 上两级
+    return os.path.dirname(os.path.dirname(HERE))
 
 
 def _read_state():
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+        with open(os.path.join(_worker_root(), "current.json"), "r", encoding="utf-8") as fh:
             d = json.load(fh)
-            return d if isinstance(d, dict) else None
+            return d if isinstance(d, dict) else {}
     except Exception:
-        return None
+        return {}
 
 
 def _write_state(state):
-    try:
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, ensure_ascii=False)
-        os.replace(tmp, STATE_PATH)
-    except Exception as exc:
-        _log(f"写 update_state 失败: {exc}")
+    path = os.path.join(_worker_root(), "current.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
-def _clear_state():
-    try:
-        os.remove(STATE_PATH)
-    except Exception:
-        pass
+def _pubkey_path():
+    cands = [os.path.join(HERE, "launcher_pubkey.pem"),
+             os.path.join(os.path.dirname(HERE), "launcher_pubkey.pem"),
+             os.path.join(_worker_root(), "launcher_pubkey.pem")]
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _verify_signature(manifest_bytes, sig_b64, pem_path):
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    with open(pem_path, "rb") as fh:
+        key = load_pem_public_key(fh.read())
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("公钥不是 Ed25519")
+    key.verify(base64.b64decode(sig_b64.strip()), manifest_bytes)
+
+
+def _ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or "")))
 
 
 def _report(serv, payload):
@@ -83,135 +111,134 @@ def _report(serv, payload):
         _log(f"上报更新结果失败: {exc}")
 
 
-def _restore_backup(backup_dir, version):
-    n = 0
-    for name in os.listdir(backup_dir):
-        if not name.endswith(".py"):
-            continue
-        shutil.copy2(os.path.join(backup_dir, name), os.path.join(HERE, name))
-        n += 1
-    _log(f"已从备份回退到版本 {version}（恢复 {n} 个文件）")
-    return n
-
-
-def _restart_self():
-    """用同样的命令行参数重新启动自己。"""
-    python = sys.executable or sys.argv[0]
-    os.execv(python, [python] + sys.argv)
-
-
 def startup_guard(serv, name):
-    """启动时检查上一轮更新是否成功；失败则回退。返回 True 表示已触发重启。"""
-    state = _read_state()
-    if not state:
-        return False
-    from version import VERSION
-    to = str(state.get("to") or "")
-    frm = str(state.get("from") or "")
-    if not to:
-        _clear_state()
-        return False
-    if VERSION != to:
-        _log(f"检测到更新失败（当前 {VERSION}，目标 {to}），上报 serv")
-        _report(serv, {"name": name, "from": frm, "to": to, "ok": False,
-                       "error": "新版本启动失败，已回退"})
-        _clear_state()
-        return False
-    attempts = int(state.get("attempts") or 0)
-    if attempts >= 1:
-        backup = os.path.join(HERE, BACKUP_PREFIX + frm)
-        if os.path.isdir(backup):
-            _log(f"新版本 {to} 启动失败，自动回退到 {frm}")
-            _restore_backup(backup, frm)
-            _report(serv, {"name": name, "from": frm, "to": to, "ok": False,
-                           "error": "新版本启动失败，已自动回退"})
-            _clear_state()
-            _restart_self()
-            return True
-        _clear_state()
-        return False
-    state["attempts"] = attempts + 1
-    _write_state(state)
+    """旧版就地覆盖方案的 update_state.json 清掉（已改成 launcher 回退）。"""
+    legacy = os.path.join(HERE, "update_state.json")
+    try:
+        if os.path.isfile(legacy):
+            os.remove(legacy)
+    except Exception:
+        pass
     return False
 
 
-def report_ok_later(serv, name, delay=8.0):
-    """启动后延迟上报「更新成功」并清 state（给进程一点时间确认能起来）。"""
-    state = _read_state()
-    if not state:
-        return
-
-    def _run():
-        time.sleep(delay)
-        try:
-            from version import VERSION
-            if str(state.get("to") or "") == VERSION:
-                _report(serv, {"name": name, "from": state.get("from"),
-                               "to": VERSION, "ok": True, "error": ""})
-                _clear_state()
-        except Exception as exc:
-            _log(f"上报更新成功失败: {exc}")
-
-    threading.Thread(target=_run, daemon=True).start()
-
-
 def register(serv, name):
-    """启动时向 serv 登记（主机标识 + 版本）。返回 serv 响应或 None。"""
+    """启动时向 serv 登记（主机标识 + 版本 + 主机名/IP）。"""
     from version import VERSION
     try:
         ip = socket.gethostbyname(socket.gethostname())
     except Exception:
         ip = ""
-    payload = {"name": name, "hostname": socket.gethostname(), "ip": ip, "version": VERSION}
     try:
-        return _http_json(serv.rstrip("/") + "/api/worker/register", payload, timeout=10)
+        return _http_json(serv.rstrip("/") + "/api/worker/register",
+                          {"name": name, "hostname": socket.gethostname(),
+                           "ip": ip, "version": VERSION}, timeout=10)
     except Exception as exc:
         _log(f"登记 serv 失败: {exc}")
         return None
 
 
-def maybe_update(serv, name, info):
-    """按 serv 返回的信息决定是否下载新版本并切换。返回 True 表示已触发重启。"""
+def on_started(serv, name):
+    """启动并登记成功后：把 current.json 的 good 标成自己，上报更新成功。"""
     from version import VERSION
-    if not info or not info.get("update"):
+    root = _worker_root()
+    if not os.path.isfile(os.path.join(root, "current.json")):
+        return
+    st = _read_state()
+    if str(st.get("current")) != VERSION:
+        return
+    prev_good = str(st.get("good") or "")
+    if prev_good == VERSION:
+        return
+    st["good"] = VERSION
+    _write_state(st)
+    if prev_good:
+        _report(serv, {"name": name, "from": prev_good, "to": VERSION, "ok": True, "error": ""})
+        _log(f"新版本 {VERSION} 启动成功，已标 good")
+
+
+def maybe_update(serv, name, info=None):
+    """拉签名清单 → 验签/防回滚 → 下载校验 → 解到 releases/<ver> → 切指针 → 退出 42。"""
+    from version import VERSION
+    serv = serv.rstrip("/")
+    root = _worker_root()
+    if not os.path.isdir(os.path.join(root, "releases")):
+        _log("worker 还没迁到 releases 布局（缺 releases/），跳过自动更新")
         return False
-    new_ver = str(info.get("version") or "")
-    url = str(info.get("url") or "")
-    sha = str(info.get("sha256") or "")
-    if not new_ver or new_ver == VERSION or not url:
+    pem = _pubkey_path()
+    if not pem:
+        _log("缺少 pinned 公钥 launcher_pubkey.pem，跳过自动更新")
         return False
-    if url.startswith("/"):
-        url = serv.rstrip("/") + url
     try:
-        with urllib.request.urlopen(url, timeout=60) as resp:
-            blob = resp.read()
+        manifest_bytes = _http_bytes(serv + "/api/worker/manifest.json", timeout=10)
+        sig_b64 = _http_bytes(serv + "/api/worker/manifest.sig", timeout=10).decode("utf-8", "replace")
+    except Exception as exc:
+        _log(f"拉取发布清单失败: {exc}")
+        return False
+    try:
+        _verify_signature(manifest_bytes, sig_b64, pem)
+    except Exception as exc:
+        _log(f"发布清单签名校验失败，拒绝更新: {exc}")
+        return False
+    try:
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except Exception as exc:
+        _log(f"发布清单解析失败: {exc}")
+        return False
+    new_ver = str(manifest.get("version") or "")
+    if not new_ver or _ver_tuple(new_ver) <= _ver_tuple(VERSION):
+        return False  # 不比当前新（含防回滚）
+    expires = manifest.get("expires")
+    if expires and _ver_tuple(str(expires)) and int(float(expires)) and float(expires) < time.time():
+        _log(f"发布清单已过期（{expires}），拒绝更新")
+        return False
+    file_name = str(manifest.get("file") or "")
+    if not file_name:
+        return False
+    try:
+        blob = _http_bytes(serv + "/api/worker/release/" + urllib.request.quote(file_name), timeout=60)
     except Exception as exc:
         _log(f"下载新版本失败: {exc}")
         return False
-    if sha and hashlib.sha256(blob).hexdigest() != sha:
+    want = str(manifest.get("sha256") or "").strip().lower()
+    if want and hashlib.sha256(blob).hexdigest() != want:
         _log("新版本 sha256 校验失败，放弃更新")
         return False
+
+    releases = os.path.join(root, "releases")
+    final_dir = os.path.join(releases, new_ver)
+    tmp_dir = os.path.join(releases, f".tmp-{new_ver}-{os.getpid()}")
     try:
+        import shutil
+        if os.path.isdir(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        os.makedirs(tmp_dir, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
             for member in tf.getmembers():
                 if not member.isfile():
                     continue
-                name_only = os.path.basename(member.name)
-                if not name_only.endswith(".py"):
+                base = os.path.basename(member.name)
+                if not base or base.startswith(".") or "__" in base:
                     continue
-                data = tf.extractfile(member).read()
-                dest = os.path.join(HERE, name_only)
-                if name_only != "updater.py":
-                    backup = os.path.join(HERE, BACKUP_PREFIX + VERSION)
-                    os.makedirs(backup, exist_ok=True)
-                    if os.path.exists(dest):
-                        shutil.copy2(dest, os.path.join(backup, name_only))
-                with open(dest, "wb") as fh:
-                    fh.write(data)
+                if not (base.endswith(".py") or base.endswith(".pem") or base.endswith(".json")):
+                    continue
+                f = tf.extractfile(member)
+                if f is None:
+                    continue
+                with open(os.path.join(tmp_dir, base), "wb") as out:
+                    out.write(f.read())
+        if not os.path.isfile(os.path.join(tmp_dir, "monitor.py")):
+            raise ValueError("发布包里没有 monitor.py")
+        if os.path.isdir(final_dir):
+            shutil.rmtree(final_dir, ignore_errors=True)
+        os.replace(tmp_dir, final_dir)
     except Exception as exc:
         _log(f"解压/切换新版本失败: {exc}")
         return False
-    _write_state({"from": VERSION, "to": new_ver, "attempts": 0, "at": int(time.time() * 1000)})
-    _log(f"已切换到新版本 {new_ver}，重启生效")
-    _restart_self()
-    return True
+
+    st = _read_state()
+    old_current = str(st.get("current") or VERSION)
+    old_good = str(st.get("good") or "") or old_current
+    _write_state({"current": new_ver, "previous": old_current, "good": old_good})
+    _log(f"已切换指针到新版本 {new_ver}（previous={old_current}, good={old_good}），退出码 42 重启")
+    raise SystemExit(RESTART_CODE)

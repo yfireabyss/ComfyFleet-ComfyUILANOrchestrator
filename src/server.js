@@ -3,6 +3,7 @@
  * pushes log lines and progress to the browser while a run is going.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -400,6 +401,35 @@ function workerReleaseManifest() {
   } catch { return null; }
 }
 
+/** 发布签名密钥（Ed25519）：首次自动生成到 config/worker-signing-key.json（不入库）。 */
+function workerSigningKey() {
+  const file = path.join(APP_ROOT, 'config', 'worker-signing-key.json');
+  try {
+    const key = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (key?.private_key_pem) return key;
+  } catch { /* 生成新的 */ }
+  try {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const out = {
+      private_key_pem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      public_key_pem: publicKey.export({ type: 'spki', format: 'pem' }),
+    };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(out, null, 2));
+    return out;
+  } catch (err) {
+    console.error('生成 worker 签名密钥失败:', err.message);
+    return null;
+  }
+}
+
+function signWorkerManifest(manifestBytes) {
+  const key = workerSigningKey();
+  if (!key) return null;
+  const privateKey = crypto.createPrivateKey(key.private_key_pem);
+  return crypto.sign(null, Buffer.from(manifestBytes), privateKey).toString('base64');
+}
+
 async function handleApi(req, res, url) {
   const route = url.pathname;
 
@@ -431,6 +461,28 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     try { await taskStore.workerUpdateResult(body || {}); } catch { /* 忽略 */ }
     return sendJson(res, 200, { ok: true });
+  }
+  // 签名发布清单（worker 用 pinned 公钥验签）：manifest.json 原文 + 分离签名 manifest.sig
+  if (route === '/api/worker/manifest.json' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'worker-releases', 'manifest.json'));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch {
+      return sendJson(res, 404, { error: '没有发布清单' });
+    }
+  }
+  if (route === '/api/worker/manifest.sig' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'worker-releases', 'manifest.json'));
+      const sig = signWorkerManifest(data);
+      if (!sig) return sendJson(res, 500, { error: '没有签名密钥' });
+      // 裸 base64 文本（worker 直接 base64.b64decode；包 JSON 会让它解出 89 长度错误）
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(sig), 'Cache-Control': 'no-store' });
+      return res.end(sig);
+    } catch {
+      return sendJson(res, 404, { error: '没有发布清单' });
+    }
   }
   if (route === '/api/worker/latest' && req.method === 'GET') {
     const manifest = workerReleaseManifest();
