@@ -1803,6 +1803,7 @@ function renderProducts() {
     if (url && isAud) return `<div ${pidAttr}><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a></div>`;
     return `<div ${pidAttr}><a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a></div>`;
   }).join('');
+  hydrateVideoDurations(grid);
 }
 
 function openProductMenu(idx) {
@@ -1909,8 +1910,10 @@ function openArtifactModal(task) {
       else if (isAud) media = `<audio src="${esc(url)}" controls class="w-full"></audio>`;
       return `<div class="space-y-1"><div>${media}</div>
         <div class="flex items-center gap-2 text-[11px]"><span class="min-w-0 flex-1 truncate">${esc(fn)}</span>
+        ${isVid && url ? `<span data-video-dur="${esc(url)}" class="hidden shrink-0 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>` : ''}
         ${url ? `<a class="underline shrink-0" href="${esc(url)}" target="_blank" rel="noopener">下载 / 打开</a>` : ''}</div></div>`;
     }).join('');
+    hydrateVideoDurations(body);
   }
   m.classList.remove('hidden'); m.classList.add('flex');
 }
@@ -1926,6 +1929,14 @@ function openPlayModal(url, name) {
   if (!modal || !video || !url) return;
   const open = $('#play-modal-open'); if (open) open.href = url;
   const dl = $('#play-modal-download'); if (dl) { dl.href = url; dl.setAttribute('download', name || 'video.mp4'); }
+  const durEl = $('#play-modal-duration');
+  if (durEl) { durEl.textContent = ''; durEl.classList.add('hidden'); }
+  video.onloadedmetadata = () => {
+    if (durEl && isFinite(video.duration) && video.duration > 0) {
+      durEl.textContent = '时长 ' + fmtVideoDur(video.duration);
+      durEl.classList.remove('hidden');
+    }
+  };
   video.src = url;
   modal.classList.remove('hidden');
   modal.classList.add('flex');
