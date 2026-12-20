@@ -1734,8 +1734,9 @@ function renderQueueTasks() {
       ? `<button class="btn-tiny" data-action="preview-task-artifacts" data-task-kind="${row.kind}" data-task-id="${it.id}">预览产物</button>` : '';
     const arts = isQ ? (it.artifacts || []).map((a) =>
       `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
-    return `<div class="flex items-stretch gap-2 overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
-      <div class="min-w-0 flex-1 py-1.5 pl-2" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
+    const hasBtns = !!(previewBtn || canRetry || live);
+    return `<div class="overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
+      <div class="min-w-0 px-2 py-1.5" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
         <div class="flex items-center gap-1.5 text-[12px] leading-5">
           <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
           <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
@@ -1750,11 +1751,11 @@ function renderQueueTasks() {
         ${errText ? `<div class="mt-0.5 truncate text-[11px] text-ios-red">${esc(errText.slice(0, 80))}</div>` : ''}
         ${expanded ? expandedHtml : ''}
       </div>
-      <div class="flex shrink-0 flex-col items-end justify-center gap-1 pr-2">
+      ${hasBtns ? `<div class="flex items-center justify-end gap-1 px-2 pb-1.5">
         ${previewBtn}
         ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
         ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
-      </div>
+      </div>` : ''}
     </div>`;
   }).join('');
 }
