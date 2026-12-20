@@ -978,6 +978,16 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { error: 'source 必须是 queue 或 legacy' });
     } catch (err) { return sendJson(res, 500, { error: `删除失败：${String(err)}` }); }
   }
+  // 清理失败信息：归档到历史库（不删除），web 不再显示
+  if (route === '/api/clear-failures' && req.method === 'POST') {
+    try { return sendJson(res, 200, { ok: true, ...(await taskStore.clearFailedInfo()) }); }
+    catch (err) { return sendJson(res, 500, { error: `清理失败信息失败：${String(err)}` }); }
+  }
+  if (route === '/api/history-archive' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try { return sendJson(res, 200, { items: await taskStore.listHistoryArchive(u.searchParams.get('kind') || '', u.searchParams.get('limit') || 50) }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   // ── 产物（统一列表：队列产物 + 历史成品；支持日期范围与翻页） ──
   if (route === '/api/products' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');

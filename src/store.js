@@ -195,6 +195,14 @@ export async function ensureSchema() {
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS history_archive (
+    kind VARCHAR(16) NOT NULL,
+    ref_id VARCHAR(64) NOT NULL,
+    data LONGTEXT NULL,
+    archived_at BIGINT NULL,
+    reason VARCHAR(32) NULL,
+    PRIMARY KEY (kind, ref_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_snapshots (
     worker VARCHAR(64) NOT NULL PRIMARY KEY,
     snapshot LONGTEXT NULL,
@@ -1356,4 +1364,54 @@ export async function loadWorkerSnapshots() {
     try { snap = JSON.parse(r.snapshot || '{}'); } catch { snap = {}; }
     return { worker: r.worker, snapshot: snap, at: Number(r.at) || 0 };
   });
+}
+
+/** 清理失败信息：不删除数据 —— 失败/错误的队列任务与 job 归档到 history_archive（历史库）后从活动表移走；
+ *  失败任务档案 tasks（status='error', dismissed=0）同样归档并标 dismissed=1（保留在 tasks 表，只是 web 失败列表不再显示）。 */
+export async function clearFailedInfo() {
+  const now = Date.now();
+  const counts = { queue_tasks: 0, jobs: 0, tasks: 0 };
+  const [qt] = await pool.query("SELECT * FROM queue_tasks WHERE status IN ('failed','error')");
+  for (const r of qt) {
+    await pool.query(
+      'INSERT INTO history_archive (kind, ref_id, data, archived_at, reason) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data), archived_at=VALUES(archived_at), reason=VALUES(reason)',
+      ['queue_task', String(r.id), JSON.stringify(r), now, 'clear-failed']);
+  }
+  if (qt.length) {
+    const [res] = await pool.query("DELETE FROM queue_tasks WHERE status IN ('failed','error')");
+    counts.queue_tasks = Number(res.affectedRows) || 0;
+  }
+  const [jb] = await pool.query("SELECT * FROM jobs WHERE status = 'failed'");
+  for (const r of jb) {
+    await pool.query(
+      'INSERT INTO history_archive (kind, ref_id, data, archived_at, reason) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data), archived_at=VALUES(archived_at), reason=VALUES(reason)',
+      ['job', String(r.id), JSON.stringify(r), now, 'clear-failed']);
+  }
+  if (jb.length) {
+    const [res] = await pool.query("DELETE FROM jobs WHERE status = 'failed'");
+    counts.jobs = Number(res.affectedRows) || 0;
+  }
+  const [tk] = await pool.query("SELECT * FROM tasks WHERE status = 'error' AND dismissed = 0");
+  for (const r of tk) {
+    await pool.query(
+      'INSERT INTO history_archive (kind, ref_id, data, archived_at, reason) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data), archived_at=VALUES(archived_at), reason=VALUES(reason)',
+      ['task', String(r.prompt_id), JSON.stringify(r), now, 'clear-failed']);
+  }
+  if (tk.length) {
+    const [res] = await pool.query("UPDATE tasks SET dismissed = 1 WHERE status = 'error' AND dismissed = 0");
+    counts.tasks = Number(res.affectedRows) || 0;
+  }
+  return counts;
+}
+
+/** 历史库查询（归档的失败信息）。 */
+export async function listHistoryArchive(kind = '', limit = 50) {
+  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+  const args = [];
+  let where = '';
+  if (kind) { where = 'WHERE kind=?'; args.push(String(kind)); }
+  args.push(lim);
+  const [rows] = await pool.query(`SELECT * FROM history_archive ${where} ORDER BY archived_at DESC LIMIT ?`, args);
+  return rows.map((r) => ({ kind: r.kind, ref_id: r.ref_id, archived_at: Number(r.archived_at) || 0,
+    reason: r.reason || '', data: (() => { try { return JSON.parse(r.data || '{}'); } catch { return {}; } })() }));
 }

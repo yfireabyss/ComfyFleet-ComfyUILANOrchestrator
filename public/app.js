@@ -2089,6 +2089,13 @@ async function boot() {
         .catch((err) => toast(err.message, 'error'));
       return;
     }
+    if (action === 'clear-failures') {
+      if (!confirm('确定清理失败信息？\n失败的任务/job 会归档到历史库（不删除），web 不再显示。')) return;
+      api('api/clear-failures', { method: 'POST', body: {} })
+        .then((r) => { toast(`已清理：队列 ${r.queue_tasks||0} · job ${r.jobs||0} · 失败记录 ${r.tasks||0}`, 'good'); loadQueueTasks(); loadFailures(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
     if (action === 'queue-refresh') { loadQueueTasks(); return; }
     if (action === 'queue-prev' && state.queuePage > 0) { state.queuePage -= 1; loadQueueTasks(); return; }
     if (action === 'queue-next') {
