@@ -736,6 +736,11 @@ function comfyProgressBlock(machine, comfy) {
   // 进度：只认定时检测到的实测数据（采样 step/steps/percent）；没有就显示等待检测
   let pct = cur?.percent;
   let progressText = '';
+  // 该任务的总帧数（来自 ETA 估算依据/明细里的「N 帧」），进度后面顺带显示
+  const etaAll = `${eta.basis || ''} ${(eta.breakdown || []).map((b) => b.detail || '').join(' ')}`;
+  const frameM = etaAll.match(/(\d+)\s*帧/);
+  const stepsAreFrames = String(cur?.unit || '') === '帧' || String(frameM?.[1] || '') === String(cur?.steps ?? '');
+  const frameNote = (frameM && !stepsAreFrames) ? ` · 共 ${frameM[1]} 帧` : '';
   if (pct === null || pct === undefined) {
     const spent = cur?.elapsed_s;
     const phase = cur?.phase || '执行中';
@@ -744,11 +749,11 @@ function comfyProgressBlock(machine, comfy) {
       : `${esc(phase)} · 已用 ${fmtDuration(spent)}`;
     pct = 0;
   } else if (cur.total_steps) {
-    progressText = `采样 ${cur.cur_step ?? 0}/${cur.total_steps} 步 · ${pct}%`;
+    progressText = `采样 ${cur.cur_step ?? 0}/${cur.total_steps} 步 · ${pct}%${frameNote}`;
   } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
-    progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
+    progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%${frameNote}`;
   } else {
-    progressText = `${pct}%`;
+    progressText = `${pct}%${frameNote}`;
   }
   return `<div class="task-row">
     <div class="task-top">
@@ -1743,19 +1748,23 @@ function renderQueueTasks() {
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
           <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
         </div>
-        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
-          <span>${esc(sub)}</span>
-          ${progress ? `<span class="truncate">· ${esc(progress)}</span>` : ''}
-          ${arts ? `<span>${arts}</span>` : ''}
+        <div class="mt-0.5 flex items-start gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-x-2 text-[10px] text-ios-gray">
+              <span>${esc(sub)}</span>
+              ${progress ? `<span class="truncate">· ${esc(progress)}</span>` : ''}
+              ${arts ? `<span>${arts}</span>` : ''}
+            </div>
+            ${errText ? `<div class="mt-0.5 truncate text-[11px] text-ios-red">${esc(errText.slice(0, 80))}</div>` : ''}
+          </div>
+          ${hasBtns ? `<div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
+            ${previewBtn}
+            ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
+            ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
+          </div>` : ''}
         </div>
-        ${errText ? `<div class="mt-0.5 truncate text-[11px] text-ios-red">${esc(errText.slice(0, 80))}</div>` : ''}
         ${expanded ? expandedHtml : ''}
       </div>
-      ${hasBtns ? `<div class="flex items-center justify-end gap-1 px-2 pb-1.5">
-        ${previewBtn}
-        ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
-        ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
-      </div>` : ''}
     </div>`;
   }).join('');
 }
