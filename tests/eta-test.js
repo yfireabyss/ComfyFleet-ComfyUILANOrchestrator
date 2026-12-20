@@ -11,9 +11,9 @@ const base = { graph_steps: 120, graph_frames: 1356, segment_count: 6, video_wor
   const raw = { ...base, current: { phase: '采样', sampler_index: 5, sampler_total: 6, step: 1, steps: 20, percent: 5 },
     step_times, live: { rate_s: 143, rate_stable: true }, task_start: 1000 };
   const eta = computeEta(raw, 1000000 + 8 * 100000);
-  check('段切换时步速用上一段而非 live rate（per_frame≈8.85 不是 12.66）', Math.abs(eta.rate - 8.85) < 0.2, String(eta.rate));
+  check('段切换时步速用上一段中位数而非 live rate（≈100 秒/步不是 143）', Math.abs(eta.rate - 100) < 2, String(eta.rate));
   // 剩余帧 = (1 - (4+0.05)/6)*1356 ≈ 441 → 441*8.85 ≈ 3900s
-  check('剩余时间合理（约 60~70 分钟）', eta.eta_s > 3300 && eta.eta_s < 4500, String(eta.eta_s));
+  check('剩余时间合理（剩 39 步×100 秒≈3900s）', eta.eta_s > 3700 && eta.eta_s < 4100, String(eta.eta_s));
 }
 // 2) 新段已有 2 步（1→2）→ 优先当前段实测步速（2×100s = 100s/步）
 {
@@ -21,7 +21,7 @@ const base = { graph_steps: 120, graph_frames: 1356, segment_count: 6, video_wor
   const raw = { ...base, current: { phase: '采样', sampler_index: 5, sampler_total: 6, step: 2, steps: 20, percent: 10 },
     step_times, live: { rate_s: 143 }, task_start: 1 };
   const eta = computeEta(raw, 600000 + 1000);
-  check('当前段 2 步时使用当前段步速（per_frame≈8.85）', Math.abs(eta.rate - 8.85) < 0.2, String(eta.rate));
+  check('当前段 2 步时使用当前段步速（≈100 秒/步）', Math.abs(eta.rate - 100) < 2, String(eta.rate));
 }
 // 3) 非采样阶段：pending 采样按剩余段比例（已完 5/6 → 剩 1/6 帧）
 {

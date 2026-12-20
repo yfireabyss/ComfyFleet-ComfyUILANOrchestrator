@@ -44,13 +44,21 @@ export function computeEta(raw, nowMs) {
       if (runs[i].length >= 2) { best = runs[i]; break; }
     }
     if (best) {
-      const last = best[best.length - 1];
-      const base = best.length >= 3 ? best[1] : best[0];
-      const span = num(last.step) - num(base.step);
-      if (span > 0) {
-        stepRate = ((num(last.at) - num(base.at)) / 1000) / span;
-        stepSrc = best.length >= 3 ? '实测稳态步速' : '实测步速（尚含启动开销）';
-        rateConf = best.length >= 3 ? 'high' : 'medium';
+      // 用最近最多 4 个步间隔的**中位数**做步速（抗单步抖动/换段首步开销）
+      const ivs = [];
+      for (let i = 1; i < best.length; i++) {
+        const dt = (num(best[i].at) - num(best[i - 1].at)) / 1000;
+        const ds = num(best[i].step) - num(best[i - 1].step);
+        if (dt > 0 && ds > 0) ivs.push(dt / ds);
+      }
+      const use = ivs.slice(-4).sort((a, b) => a - b);
+      if (use.length) {
+        const mid = use.length % 2 ? use[(use.length - 1) / 2] : (use[use.length / 2 - 1] + use[use.length / 2]) / 2;
+        if (mid > 0) {
+          stepRate = mid;
+          stepSrc = best.length >= 3 ? '实测稳态步速（中位数）' : '实测步速（尚含启动开销）';
+          rateConf = best.length >= 3 ? 'high' : 'medium';
+        }
       }
     }
   }
@@ -73,13 +81,21 @@ export function computeEta(raw, nowMs) {
     const stot = Math.max(1, num(cur && cur.sampler_total, 1));
     if (videoWork && graphFrames) {
       const measured = (sts.length >= 2 || num(live.rate_s) > 0);
-      // ⚠ graphSteps 是「所有采样节点总步数」（如 20×6=120），per_frame 不应再乘段数
-      let perFrame = measured ? (stepRate * graphSteps / graphFrames) : (frameRateHist * segmentFactor);
       if (measured) liveSamplingUsed = true;
-      const doneFrames = Math.min(graphFrames, ((sidx - 1) + frac) / stot * graphFrames);
-      const left = Math.max(0, (graphFrames - doneFrames) * perFrame);
-      totalLeft += left; rate = Math.round(perFrame * 1000) / 1000;
-      breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.round(graphFrames - doneFrames)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（${measured ? '实测步速' : '历史归纳'}）`, seconds: Math.round(left * 10) / 10 });
+      if (measured && steps > 0 && graphSteps && stot > 0) {
+        // 直接按「剩余采样步数 × 每步秒数」算：比按平均帧数折算更准、也少抖动
+        const remSteps = Math.max(0, (1 - frac) * steps + (stot - sidx) * steps);
+        const left = remSteps * stepRate;
+        totalLeft += left; rate = Math.round(stepRate * 100) / 100;
+        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${remSteps.toFixed(1)} 步 × ${stepRate.toFixed(1)} 秒/步（实测中位步速）`, seconds: Math.round(left * 10) / 10 });
+      } else {
+        // 无实测步速时退回历史帧模型
+        const perFrame = frameRateHist * segmentFactor;
+        const doneFrames = Math.min(graphFrames, ((sidx - 1) + frac) / stot * graphFrames);
+        const left = Math.max(0, (graphFrames - doneFrames) * perFrame);
+        totalLeft += left; rate = Math.round(perFrame * 1000) / 1000;
+        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.round(graphFrames - doneFrames)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（历史归纳）`, seconds: Math.round(left * 10) / 10 });
+      }
     } else {
       const totalSteps = steps > 0 ? steps : (graphSteps || num(raw.total_steps, 0));
       const done = steps > 0 && Number.isFinite(step) ? step : frac * totalSteps;
