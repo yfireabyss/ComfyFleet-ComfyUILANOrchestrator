@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const APP = path.resolve(__dirname, '..', 'public', 'app.js');
-const TABS = ['monitor', 'tasks', 'outputs', 'charts'];
+const TABS = ['monitor', 'queue', 'products', 'management'];
 
 let passed = 0;
 let failed = 0;
@@ -182,7 +182,7 @@ console.log('\n【三】静默初始化不冲掉设置');
   const store = {};
   const env1 = makeEnv(store);
   const api1 = loadApp(env1);
-  api1.selectTab('outputs');
+  api1.selectTab('queue');
   const before = store['cf-ui'];
 
   // 重新加载
@@ -193,7 +193,7 @@ console.log('\n【三】静默初始化不冲掉设置');
   check('静默初始化没有改写存储', store['cf-ui'] === before,
     `前 ${before} / 后 ${store['cf-ui']}`);
   // boot() 会按保存的值恢复页签，这正是我们要的 —— 刷新后停在成品页
-  check('刷新后恢复到成品页', api2.state.tab === 'outputs', api2.state.tab);
+  check('刷新后恢复到队列页', api2.state.tab === 'queue', api2.state.tab);
 }
 
 console.log('\n【四】异常输入不崩');
