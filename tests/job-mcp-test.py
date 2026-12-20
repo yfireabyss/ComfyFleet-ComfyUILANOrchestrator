@@ -5,6 +5,8 @@ import os
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import sys
+sys.path.insert(0, os.path.join(HERE, '..', 'mcp'))
 spec = importlib.util.spec_from_file_location("job_mcp", os.path.join(HERE, "..", "mcp", "monitor.py"))
 jm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(jm)
@@ -25,7 +27,7 @@ class TestMcpProtocol(unittest.TestCase):
         names = [t["name"] for t in r["result"]["tools"]]
         for n in ("submit_job", "list_jobs", "get_job", "cancel_job"):
             self.assertIn(n, names)
-        self.assertEqual(sorted(names), ["cancel_job", "get_job", "list_jobs", "submit_job"])
+        self.assertEqual(sorted(names), ["cancel_job", "cancel_task", "get_job", "get_task", "list_jobs", "list_tasks", "submit_job", "submit_task"])
 
     def test_submit_job_calls_serv(self):
         calls = []
