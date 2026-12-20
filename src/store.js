@@ -1519,10 +1519,11 @@ export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt
 /** 本 worker 名下 running/locked 的队列任务（worker 重启时用来判断重挂还是回收）。 */
 export async function queueRunningTasksByWorker(worker) {
   const [rows] = await pool.query(
-    "SELECT id, worker, instance, status, comfy_prompt_id, attempts, max_attempts FROM queue_tasks WHERE worker=? AND status IN ('locked','running') ORDER BY id ASC",
+    "SELECT id, worker, instance, status, comfy_prompt_id, attempts, max_attempts, claimed_at, created_at FROM queue_tasks WHERE worker=? AND status IN ('locked','running') ORDER BY id ASC",
     [String(worker || '')]);
   return rows.map((r) => ({ id: Number(r.id), worker: r.worker || '', instance: r.instance || '', status: r.status,
-    comfy_prompt_id: r.comfy_prompt_id || '', attempts: Number(r.attempts) || 0, max_attempts: Number(r.max_attempts) || 3 }));
+    comfy_prompt_id: r.comfy_prompt_id || '', attempts: Number(r.attempts) || 0, max_attempts: Number(r.max_attempts) || 3,
+    claimed_at: Number(r.claimed_at) || 0, created_at: Number(r.created_at) || 0 }));
 }
 
 /** 改队列任务的标题（历史数据重命名/纠正用）。 */

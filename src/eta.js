@@ -58,7 +58,8 @@ export function computeEta(raw, nowMs) {
     const stot = Math.max(1, num(cur && cur.sampler_total, 1));
     if (videoWork && graphFrames) {
       const measured = (sts.length >= 2 || num(live.rate_s) > 0);
-      let perFrame = measured ? (stepRate * graphSteps * stot / graphFrames) : (frameRateHist * segmentFactor);
+      // ⚠ graphSteps 是「所有采样节点总步数」（如 20×6=120），per_frame 不应再乘段数
+      let perFrame = measured ? (stepRate * graphSteps / graphFrames) : (frameRateHist * segmentFactor);
       if (measured) liveSamplingUsed = true;
       const doneFrames = Math.min(graphFrames, ((sidx - 1) + frac) / stot * graphFrames);
       const left = Math.max(0, (graphFrames - doneFrames) * perFrame);
@@ -91,15 +92,20 @@ export function computeEta(raw, nowMs) {
     if (!count) continue;
     if (phase === '采样') {
       if (sawSampling) continue;
+      // 当前不是采样节点：按「已完成第几个采样节点」算剩余段比例
+      const csidx = Math.max(0, num(cur && cur.sampler_index, 0));
+      const cstot = Math.max(0, num(cur && cur.sampler_total, 0));
+      const remFrac = (csidx > 0 && cstot > 0) ? Math.max(0, (cstot - csidx) / cstot) : 1;
+      if (remFrac <= 0) continue;
       if (videoWork && graphFrames) {
-        const perFrame = frameRateHist * segmentFactor;
-        const left = graphFrames * perFrame;
+        const perFrame = (stepRate && graphSteps) ? (stepRate * graphSteps / graphFrames) : (frameRateHist * segmentFactor);
+        const left = graphFrames * remFrac * perFrame;
         totalLeft += left;
-        breakdown.push({ phase, kind: 'pending', detail: `${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（历史归纳）`, seconds: Math.round(left * 10) / 10 });
+        breakdown.push({ phase, kind: 'pending', detail: `剩 ${Math.round(graphFrames * remFrac)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧`, seconds: Math.round(left * 10) / 10 });
         continue;
       }
       const totalSteps = graphSteps || num(raw.total_steps, 0);
-      if (totalSteps) { const left = totalSteps * stepRate; totalLeft += left; breakdown.push({ phase, kind: 'pending', detail: `${totalSteps} 步 × ${stepRate.toFixed(2)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 }); continue; }
+      if (totalSteps) { const left = totalSteps * remFrac * stepRate; totalLeft += left; breakdown.push({ phase, kind: 'pending', detail: `剩 ${Math.round(totalSteps * remFrac)}/${totalSteps} 步 × ${stepRate.toFixed(2)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 }); continue; }
     }
     const stat = phaseStats[phase];
     let left, detail;
