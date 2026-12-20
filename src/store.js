@@ -76,6 +76,15 @@ export async function ensureSchema() {
     update_status VARCHAR(16) NULL,
     update_error VARCHAR(400) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // worker 连接/更新历史事件（上线、更新成功/失败）
+  await pool.query(`CREATE TABLE IF NOT EXISTS worker_connection_events (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    event VARCHAR(24) NULL,
+    detail VARCHAR(400) NULL,
+    at BIGINT NULL,
+    KEY idx_worker_at (worker, at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // worker 上报的显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在直接丢弃）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_queue_seen (
     prompt_id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -230,6 +239,10 @@ export async function workerRegister(p) {
     [String(p.name || '?'), String(p.hostname || ''), String(p.ip || ''),
      String(p.version || ''), now, now],
   );
+  await pool.query(
+    'INSERT INTO worker_connection_events (worker, event, detail, at) VALUES (?,?,?,?)',
+    [String(p.name || '?'), 'connect', String(p.version || ''), now],
+  );
 }
 
 export async function workerHeartbeat(name) {
@@ -243,6 +256,18 @@ export async function workerUpdateResult(p) {
     `UPDATE worker_connections SET update_status = ?, update_error = ?, last_seen = ? WHERE worker = ?`,
     [ok ? 'ok' : 'failed', ok ? null : String(p.error || '').slice(0, 380), Date.now(), String(p.name || '')],
   );
+  await pool.query(
+    'INSERT INTO worker_connection_events (worker, event, detail, at) VALUES (?,?,?,?)',
+    [String(p.name || '?'), ok ? 'update_ok' : 'update_failed',
+     ok ? `${p.from || ''} → ${p.to || ''}` : String(p.error || '').slice(0, 380), Date.now()],
+  );
+}
+
+export async function queryWorkerEvents(limit = 50) {
+  const [rows] = await pool.query(
+    'SELECT worker, event, detail, at FROM worker_connection_events ORDER BY at DESC, id DESC LIMIT ?', [limit],
+  );
+  return rows.map((r) => ({ worker: r.worker, event: r.event, detail: r.detail || '', at: Number(r.at) || 0 }));
 }
 
 /** worker 连接清单（web 显示连接数/主机/版本/更新失败）。 */

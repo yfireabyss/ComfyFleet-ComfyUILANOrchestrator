@@ -93,3 +93,23 @@ worker/
   向 serv 报 update-result failed
 - serv：`/api/worker/manifest.json`、`/api/worker/manifest.sig`、
   `/api/worker/release/<file>`、register/heartbeat/update-result；worker_connections 表照旧
+
+## 六、已落地（2026-12-20 实测）
+
+- 布局：`worker/launcher.py`（稳定入口，单实例锁 127.0.0.1:9761）、`worker/current.json`、
+  `worker/launcher_pubkey.pem`（pinned Ed25519 公钥）、`worker/releases/<ver>/`
+- serv：`config/worker-signing-key.json`（Ed25519，不走库）、`scripts/build-worker-release.js`
+  （打包 + manifest.json + manifest.sig 签名）、`/api/worker/manifest.json`、
+  `/api/worker/manifest.sig`（裸 base64）、`/api/worker/release/<file>`
+- 更新流程：register → 拉 manifest+签名 → 验签/防过期/防降级/防重试 failed 版本 →
+  下载校 sha256 → 解到 releases/<ver> → 原子写 current.json → 退出 42 → launcher 重启
+- 健康检查：新版本 90 秒内没标 good（或 20 秒内崩溃）→ launcher 回退 previous 并上报 failed
+- 实测：
+  - v3→v4、v4→v5、v5→v7 自动更新成功（DB version、update_status=ok）
+  - 坏版本 v6：自动回退 v5 + update_status=failed，随后 v7 恢复
+  - 队列快照：POST /api/worker/queue-snapshot 首报 added=1，重报 duplicates=1（去重成功）
+  - 连接：GET /api/workers 返回 connections + events（connect/update_ok/update_failed）
+- 表：worker_connections（当前连接/版本/更新状态）、worker_connection_events（连接与更新历史）、
+  comfy_queue_seen（显卡队列快照，prompt_id 主键去重）
+- web：监控页「Worker 连接」卡片（连接数/在线数、主机名·IP、版本、仅失败时显示「更新失败」）
+- 注意：git 推送到 GitHub 因本机无凭据失败（已本地提交）

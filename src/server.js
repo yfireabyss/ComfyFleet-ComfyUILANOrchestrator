@@ -874,8 +874,10 @@ async function handleApi(req, res, url) {
   // GET /api/workers —— worker 清单 + 连接登记（主机标识/主机名/IP/版本/更新状态）
   if (route === '/api/workers' && req.method === 'GET') {
     let connections = [];
+    let events = [];
     try { connections = await taskStore.queryWorkers(); } catch { /* 库不可用就不带连接信息 */ }
-    return sendJson(res, 200, { workers: monitor.machines, connections });
+    try { events = await taskStore.queryWorkerEvents(20); } catch { /* 同上 */ }
+    return sendJson(res, 200, { workers: monitor.machines, connections, events });
   }
 
   // GET /api/outputs —— 历史产物列表（分页）
