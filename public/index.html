@@ -69,8 +69,8 @@
         <button class="seg-item" data-tab="outputs" aria-selected="false">
           <span class="seg-num">3</span>成品
         </button>
-        <button class="seg-item" data-tab="charts" aria-selected="false">
-          <span class="seg-num">4</span>曲线
+        <button class="seg-item" data-tab="management" aria-selected="false">
+          <span class="seg-num">4</span>管理
         </button>
         <div class="seg-thumb" aria-hidden="true"></div>
       </div>
@@ -89,12 +89,25 @@
     <!-- 各主机详情 -->
     <div id="host-list" class="space-y-3"></div>
 
-    <!-- Worker 连接（主机标识/主机名/版本/更新失败） -->
-    <div class="card" id="worker-card">
-      <div class="card-head">
-        <h2 class="card-title">Worker 连接 <span id="worker-count" class="font-normal text-ios-gray"></span></h2>
+    <div class="card">
+      <div class="card-head flex flex-wrap items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="card-title">历史曲线</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="chart-machine" class="field !py-1.5 !text-[12px] w-auto"></select>
+          <select id="chart-range" class="field !py-1.5 !text-[12px] w-auto">
+            <option value="15">近 15 分钟</option>
+            <option value="60" selected>近 1 小时</option>
+            <option value="360">近 6 小时</option>
+            <option value="1440">近 24 小时</option>
+          </select>
+        </div>
       </div>
-      <div id="worker-list" class="space-y-2 p-4 pt-0"></div>
+      <div class="p-4 pt-0">
+        <div id="chart-legend" class="mb-2 flex flex-wrap gap-1.5"></div>
+        <div id="chart-area" class="space-y-4"></div>
+      </div>
     </div>
 
     <!-- 操作 -->
@@ -150,27 +163,32 @@
       </div>
     </div>
   </section>
-<!-- ============================ 4. 曲线 ============================ -->
-  <section data-panel="charts" class="hidden space-y-3 sm:space-y-4">
-    <div class="card">
-      <div class="card-head flex flex-wrap items-center gap-3">
-        <div class="min-w-0 flex-1">
-          <h2 class="card-title">历史曲线</h2>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <select id="chart-machine" class="field !py-1.5 !text-[12px] w-auto"></select>
-          <select id="chart-range" class="field !py-1.5 !text-[12px] w-auto">
-            <option value="15">近 15 分钟</option>
-            <option value="60" selected>近 1 小时</option>
-            <option value="360">近 6 小时</option>
-            <option value="1440">近 24 小时</option>
-          </select>
-        </div>
+  <!-- ============================ 4. 管理 ============================ -->
+  <section data-panel="management" class="hidden space-y-3 sm:space-y-4">
+    <!-- Worker 连接（主机标识/主机名/IP/版本/更新失败） -->
+    <div class="card" id="worker-card">
+      <div class="card-head">
+        <h2 class="card-title">Worker 连接 <span id="worker-count" class="font-normal text-ios-gray"></span></h2>
+        <p class="card-sub">worker 启动时登记的主机标识、地址与版本；更新失败时才显示提示。</p>
       </div>
-      <div class="p-4 pt-0">
-        <div id="chart-legend" class="mb-2 flex flex-wrap gap-1.5"></div>
-        <div id="chart-area" class="space-y-4"></div>
+      <div id="worker-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
+    <!-- 当前发布版本 -->
+    <div class="card" id="release-card">
+      <div class="card-head">
+        <h2 class="card-title">Worker 发布版本</h2>
+        <p class="card-sub">serv 上的签名发布清单（worker 自动更新用）。</p>
       </div>
+      <div id="release-info" class="space-y-1 p-4 pt-0 text-[12px] text-ios-gray"></div>
+    </div>
+
+    <!-- 连接与更新历史 -->
+    <div class="card" id="worker-events-card">
+      <div class="card-head">
+        <h2 class="card-title">连接与更新历史</h2>
+      </div>
+      <div id="worker-events" class="space-y-1 p-4 pt-0 text-[12px]"></div>
     </div>
   </section>
 
@@ -187,7 +205,7 @@
       <span class="font-mono text-[11px] text-ios-gray" id="self-url">—</span>
     </div>
     <div class="mt-2 space-y-0.5 text-[11px] leading-relaxed text-ios-gray">
-      <p>本页数据来自 REST API，每 3 秒拉一次：<span class="font-mono">GET /api/machines</span></p>
+      <p>本页数据来自 serv 的 REST API（/api/machines、/api/outputs、/api/failures、/api/tasks、/api/workers），每 3 秒拉一次</p>
       <p>接口清单见 <span class="font-mono">/api/health</span> 与项目里的 <span class="font-mono">docs/api.md</span></p>
     </div>
   </div>
@@ -197,6 +215,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-0935"></script>
+<script type="module" src="app.js?v=20261220-0955"></script>
 </body>
 </html>

@@ -39,6 +39,8 @@ const state = {
   failuresTotal: 0,
   // worker 登记信息（/api/workers 的 connections）
   workerConns: [],
+  workerEvents: [],
+  manifest: null,
   // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
   rerunSent: new Set(),
 };
@@ -363,7 +365,7 @@ function selectTab(tab) {
   state.tab = tab;
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
-  if (tab === 'charts') loadSeries();
+  if (tab === 'monitor') loadSeries();
   if (tab === 'tasks') loadFailures();
 }
 
@@ -1326,10 +1328,43 @@ function renderWorkers() {
   }).join('');
 }
 
+function renderRelease() {
+  const box = $('#release-info');
+  if (!box) return;
+  const m = state.manifest;
+  if (!m || !m.version) { box.innerHTML = '<p class="text-[12px] text-ios-gray">还没有发布清单。</p>'; return; }
+  const when = m.released_at ? new Date(m.released_at).toLocaleString('zh-CN') : '';
+  const exp = m.expires ? new Date(Number(m.expires) * 1000).toLocaleString('zh-CN') : '';
+  box.innerHTML = `<div><span class="font-medium text-black dark:text-white">v${esc(m.version)}</span>`
+    + `${when ? ' · 发布于 ' + esc(when) : ''}${exp ? ' · 有效期至 ' + esc(exp) : ''}</div>`
+    + (m.notes ? `<div>${esc(m.notes)}</div>` : '')
+    + `<div class="font-mono text-[10px] break-all">${esc(m.sha256 || '')}</div>`;
+}
+
+function renderWorkerEvents() {
+  const box = $('#worker-events');
+  if (!box) return;
+  const evs = state.workerEvents || [];
+  if (!evs.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">暂无历史记录。</p>'; return; }
+  const label = { connect: '上线', update_ok: '更新成功', update_failed: '更新失败' };
+  box.innerHTML = evs.map((e) => {
+    const t = e.at ? new Date(e.at).toLocaleString('zh-CN') : '';
+    const bad = e.event === 'update_failed';
+    return `<div class="queue-row">
+      <span class="font-medium">${esc(e.worker || '')}</span>
+      <span class="${bad ? 'text-ios-red' : 'text-ios-gray'}">${esc(label[e.event] || e.event || '')}</span>
+      <span class="text-ios-gray">${esc(e.detail || '')}</span>
+      <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}</span>
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderOverview();
   renderHosts();
   renderWorkers();
+  renderRelease();
+  renderWorkerEvents();
   renderTasks();
   renderFooter();
   const updated = $('#monitor-updated');
@@ -1372,9 +1407,15 @@ async function poll() {
       const idx = state.monitor.machines.findIndex((x) => x.name === m.name);
       if (idx >= 0) state.monitor.machines[idx] = { ...m, ...full };
     }));
-    api('api/workers').then((w) => { state.workerConns = w.connections || []; renderWorkers(); }).catch(() => {});
+    api('api/workers').then((w) => {
+      state.workerConns = w.connections || [];
+      state.workerEvents = w.events || [];
+      renderWorkers();
+      renderWorkerEvents();
+    }).catch(() => {});
+    api('api/worker/manifest.json').then((m) => { state.manifest = m; renderRelease(); }).catch(() => {});
     renderAll();
-    if (state.tab === 'charts') loadSeries();
+    if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
     if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
       loadFailures();
@@ -1399,7 +1440,7 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  const VALID_TABS = ['monitor', 'tasks', 'outputs', 'charts'];
+  const VALID_TABS = ['monitor', 'tasks', 'outputs', 'management'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
   if (ui.chartRange) state.chartRange = Number(ui.chartRange) || 60;
@@ -1417,7 +1458,7 @@ async function boot() {
   // 恢复上次停留的页签对应的内容
   if (state.tab !== 'monitor') {
     $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== state.tab));
-    if (state.tab === 'charts') loadSeries();
+    if (state.tab === 'monitor') loadSeries();
   }
   const autoBtn = $('#auto-toggle');
   if (autoBtn) autoBtn.textContent = `自动刷新：${state.auto ? '开' : '关'}`;
