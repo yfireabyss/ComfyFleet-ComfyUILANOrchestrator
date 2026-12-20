@@ -1825,13 +1825,19 @@ class ComfyTracker:
                 live = self._live_sampling or {}
                 live_done = live.get("done")
                 live_rate = live.get("rate_s")
+                # 多采样节点（H3 多段）：graph_steps 是「单段」步数，graph_frames 是「全任务」帧数。
+                # 总体进度 = ((当前第几段 - 1) + 当前段完成比例) / 总段数
+                _sidx = max(1, int((self.current or {}).get("sampler_index") or 1))
+                _stot = max(1, int((self.current or {}).get("sampler_total") or 1))
                 done_frames = None
+                _frac = None
                 if live_done is not None and graph_steps:
+                    _frac = min(1.0, max(0.0, live_done / graph_steps))
                     done_frames = min(float(graph_frames),
-                                      live_done / graph_steps * graph_frames)
+                                      ((_sidx - 1) + _frac) / _stot * graph_frames)
                 if live_rate and live_rate > 0 and graph_steps:
-                    # 实测每步秒数 → 每帧秒数（总步数对应总帧数）
-                    per_frame = live_rate * graph_steps / graph_frames
+                    # 实测每步秒数 → 每帧秒数（单段步数 × 段数 才对应全任务总帧数）
+                    per_frame = live_rate * graph_steps * _stot / graph_frames
                     source = "实测步速"
                     live_sampling_used = True
                 else:
@@ -1841,7 +1847,10 @@ class ComfyTracker:
                     done_frames = 0.0
                     if self._poll_sampling_start:
                         sampled_s = (now - self._poll_sampling_start) / 1000.0
-                        done_frames = min(float(graph_frames), sampled_s / per_frame)
+                        seg_frames = max(1.0, graph_frames / _stot)
+                        _frac = min(1.0, sampled_s / max(1.0, per_frame * seg_frames))
+                        done_frames = min(float(graph_frames),
+                                          ((_sidx - 1) + _frac) / _stot * graph_frames)
                 left = max(0.0, (graph_frames - done_frames) * per_frame)
                 total_left += left
                 breakdown.append({
