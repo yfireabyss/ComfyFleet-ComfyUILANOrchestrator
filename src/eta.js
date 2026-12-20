@@ -26,46 +26,32 @@ export function computeEta(raw, nowMs) {
   const videoWork = !!raw.video_work;
   const segmentFactor = 1 + SEG_FACTOR * Math.max(0, segCount - 1);
   const frameRateHist = num(raw.frame_rate, 0);
-
   let stepRate = null, stepSrc = '', rateConf = 'low';
-  const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
-  // 采样段切换时 step 会从 20 跳回 1：不能直接拿首尾相减（span 为负会失效）。
-  // 把 step_times 切成「连续递增」的若干段，取最后一个长度>=2 的段算步速（优先当前段，当前段不足 2 步则用上一段）。
-  if (sts.length >= 2) {
-    const runs = [];
-    let run = [sts[0]];
-    for (let i = 1; i < sts.length; i++) {
-      if (num(sts[i].step) > num(sts[i - 1].step)) run.push(sts[i]);
-      else { runs.push(run); run = [sts[i]]; }
-    }
-    runs.push(run);
-    let best = null;
-    for (let i = runs.length - 1; i >= 0; i--) {
-      if (runs[i].length >= 2) { best = runs[i]; break; }
-    }
-    if (best) {
-      // 用最近最多 4 个步间隔的**中位数**做步速（抗单步抖动/换段首步开销）
-      const ivs = [];
-      for (let i = 1; i < best.length; i++) {
-        const dt = (num(best[i].at) - num(best[i - 1].at)) / 1000;
-        const ds = num(best[i].step) - num(best[i - 1].step);
-        if (dt > 0 && ds > 0) ivs.push(dt / ds);
-      }
-      const use = ivs.slice(-4).sort((a, b) => a - b);
-      if (use.length) {
-        const mid = use.length % 2 ? use[(use.length - 1) / 2] : (use[use.length / 2 - 1] + use[use.length / 2]) / 2;
-        if (mid > 0) {
-          stepRate = mid;
-          stepSrc = best.length >= 3 ? '实测稳态步速（中位数）' : '实测步速（尚含启动开销）';
-          rateConf = best.length >= 3 ? 'high' : 'medium';
-        }
-      }
-    }
+
+  // 本次采样的段数/步数（通用，不写死段数；来自 current.sampler_total/steps 或任务图统计）
+  const _stotGuess = Math.max(1, num(cur && cur.sampler_total, 0) || Math.max(1, num(raw.segment_count, 1)));
+  const _curSteps = (cur && num(cur.steps) > 0) ? num(cur.steps) : (graphSteps > 0 ? graphSteps / _stotGuess : 0);
+  const _sidxGuess = Math.max(1, num(cur && cur.sampler_index, 1));
+  const _stepNow = cur ? num(cur.step, 0) : 0;
+  const _fracNow = (cur && num(cur.steps) > 0) ? Math.min(1, Math.max(0, _stepNow / num(cur.steps))) : (cur && Number.isFinite(num(cur.percent, NaN)) ? Math.min(1, Math.max(0, num(cur.percent, 0) / 100)) : 0);
+  const _doneSteps = Math.max(0, (_sidxGuess - 1) * _curSteps + _stepNow);
+  const _elapsedAll = taskStart > 0 ? Math.max(1, (now - taskStart) / 1000) : 0;
+  // 全过程平均步速：已运行总时间 ÷ 已完成总步数（覆盖全程，换段/单步抖动不影响，最稳）
+  const _inSampling = !!(cur && (cur.phase === '采样' || isSamplerType(cur.class_type)) && _stepNow > 0);
+  if (_inSampling && _doneSteps >= 1 && _elapsedAll > 0) {
+    stepRate = _elapsedAll / _doneSteps;
+    stepSrc = '全过程平均';
+    rateConf = 'high';
   }
+
+  const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
   const live = raw.live || {};
   if (!stepRate && num(live.rate_s) > 0) { stepRate = num(live.rate_s); stepSrc = '实测步速（日志）'; rateConf = live.rate_stable ? 'high' : 'medium'; }
   if (!stepRate) { const hr = num((phaseStats['采样'] || {}).avg_step_s, 0); if (hr > 0) { stepRate = hr; stepSrc = '历史平均步速'; rateConf = 'medium'; } }
+  let _rateMeasured = false;
+  if (stepRate && stepSrc === '全过程平均') _rateMeasured = true;
   if (!stepRate) { stepRate = num(raw.default_step_s, 44) || 44; stepSrc = '经验步速'; }
+  if (stepSrc === '实测步速（日志）' || stepSrc === '历史平均步速') _rateMeasured = true;
 
   const breakdown = [];
   let totalLeft = 0, liveSamplingUsed = false, rate = null, sawSampling = false;
@@ -80,14 +66,14 @@ export function computeEta(raw, nowMs) {
     const sidx = Math.max(1, num(cur && cur.sampler_index, 1));
     const stot = Math.max(1, num(cur && cur.sampler_total, 1));
     if (videoWork && graphFrames) {
-      const measured = (sts.length >= 2 || num(live.rate_s) > 0);
+      const measured = _rateMeasured;
       if (measured) liveSamplingUsed = true;
       if (measured && steps > 0 && graphSteps && stot > 0) {
         // 直接按「剩余采样步数 × 每步秒数」算：比按平均帧数折算更准、也少抖动
         const remSteps = Math.max(0, (1 - frac) * steps + (stot - sidx) * steps);
         const left = remSteps * stepRate;
         totalLeft += left; rate = Math.round(stepRate * 100) / 100;
-        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${remSteps.toFixed(1)} 步 × ${stepRate.toFixed(1)} 秒/步（实测中位步速）`, seconds: Math.round(left * 10) / 10 });
+        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${remSteps.toFixed(1)} 步 × ${stepRate.toFixed(1)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 });
       } else {
         // 无实测步速时退回历史帧模型
         const perFrame = frameRateHist * segmentFactor;
