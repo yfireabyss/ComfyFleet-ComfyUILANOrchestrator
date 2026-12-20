@@ -1580,28 +1580,22 @@ function renderJobs() {
 
 async function loadQueueTasks() {
   try {
-    const off = state.queuePage * state.queueLimit;
-    const q = new URLSearchParams({ limit: String(state.queueLimit), offset: String(off) });
-    if (state.queueDateFrom) q.set('date_from', state.queueDateFrom);
-    if (state.queueDateTo) q.set('date_to', state.queueDateTo);
-    const data = await api('api/queue-tasks?' + q.toString());
-    state.queueTasks = data.tasks || [];
-    state.queueTotal = Number(data.total) || 0;
-    try {
-      const jd = await api('api/jobs?limit=40');
-      const from = state.queueDateFrom ? new Date(state.queueDateFrom + 'T00:00:00+08:00').getTime() : null;
-      const to = state.queueDateTo ? new Date(state.queueDateTo + 'T00:00:00+08:00').getTime() + 86400000 : null;
-      state.queueJobs = (jd.jobs || []).filter((j) => {
-        const at = Number(j.created_at) || 0;
-        if (from !== null && at < from) return false;
-        if (to !== null && at >= to) return false;
-        return true;
-      });
-    } catch { state.queueJobs = []; }
-    const pages = Math.max(1, Math.ceil(state.queueTotal / state.queueLimit));
-    if (state.queuePage >= pages) { state.queuePage = pages - 1; return loadQueueTasks(); }
+    // 统一列表：队列任务 + jobs 全部拉下来（客户端过滤日期并按状态排序、分页）
+    const from = state.queueDateFrom ? new Date(state.queueDateFrom + 'T00:00:00+08:00').getTime() : null;
+    const to = state.queueDateTo ? new Date(state.queueDateTo + 'T00:00:00+08:00').getTime() + 86400000 : null;
+    const inRange = (at) => {
+      at = Number(at) || 0;
+      if (from !== null && at < from) return false;
+      if (to !== null && at >= to) return false;
+      return true;
+    };
+    const [qd, jd] = await Promise.all([
+      api('api/queue-tasks?limit=200&offset=0').catch(() => ({ tasks: [] })),
+      api('api/jobs?limit=200').catch(() => ({ jobs: [] })),
+    ]);
+    state.queueTasks = (qd.tasks || []).filter((t) => inRange(t.created_at));
+    state.queueJobs = (jd.jobs || []).filter((j) => inRange(j.created_at));
     renderQueueTasks();
-    renderQueuePager();
   } catch { /* ignore */ }
 }
 
@@ -1633,15 +1627,22 @@ function renderQueueTasks() {
   if (!box) return;
   const qtasks = state.queueTasks || [];
   const jobs = state.queueJobs || [];
-  const rows = [];
-  for (const t of qtasks) rows.push({ kind: 'queue', id: t.id, status: t.status, t });
-  for (const j of jobs) rows.push({ kind: 'job', id: j.id, status: j.status, j });
-  rows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (b.id - a.id));
-  if (sum) sum.textContent = rows.length ? `共 ${rows.length} 条` : '';
+  const allRows = [];
+  for (const t of qtasks) allRows.push({ kind: 'queue', id: t.id, status: t.status, t });
+  for (const j of jobs) allRows.push({ kind: 'job', id: j.id, status: j.status, j });
+  allRows.sort((a, b) => ((QUEUE_PRIO[a.status] ?? 9) - (QUEUE_PRIO[b.status] ?? 9)) || (b.id - a.id));
+  const total = allRows.length;
+  const pages = Math.max(1, Math.ceil(total / state.queueLimit));
+  if (state.queuePage >= pages) state.queuePage = pages - 1;
+  if (state.queuePage < 0) state.queuePage = 0;
+  const rows = allRows.slice(state.queuePage * state.queueLimit, (state.queuePage + 1) * state.queueLimit);
+  if (sum) sum.textContent = total ? `共 ${total} 条` : '';
+  const pg = $('#queue-page');
+  if (pg) pg.textContent = total ? `第 ${state.queuePage + 1} / ${pages} 页 · 共 ${total} 条` : '—';
   const stats = $('#queue-stats');
   if (stats) {
     const counts = {};
-    for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+    for (const r of allRows) counts[r.status] = (counts[r.status] || 0) + 1;
     stats.innerHTML = Object.keys(counts)
       .sort((a, b) => (QUEUE_PRIO[a] ?? 9) - (QUEUE_PRIO[b] ?? 9) || b.localeCompare(a))
       .map((st) => { const c = QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' };
@@ -1701,8 +1702,8 @@ function renderQueueTasks() {
     const expandedHtml = `<div class="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg bg-black/5 p-2 text-[10px] sm:grid-cols-3">${fieldsHtml}</div>
       ${(isQ ? it.error : '') ? `<div class="mt-1 whitespace-pre-wrap break-all rounded-lg bg-black/5 p-2 text-[10px] text-ios-red">${esc((isQ ? it.error : it.error || it.result || '').slice(0, 600))}</div>` : ''}
       ${!isQ && (it.description || it.result) ? `<div class="mt-1 max-h-56 space-y-1 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/5 p-2 text-[10px] text-ios-gray">${it.description ? `<div>描述：${esc(String(it.description).slice(0, 800))}</div>` : ''}${it.result ? `<div>结果：${esc(String(it.result).slice(0, 800))}</div>` : ''}</div>` : ''}`;
-    const previewBtn = (isQ && (it.artifacts || []).length && ['verified', 'produced'].includes(st))
-      ? `<button class="btn-tiny" data-action="preview-task-artifacts" data-task-id="${it.id}">预览产物</button>` : '';
+    const previewBtn = ((it.artifacts || []).length && (isQ ? ['verified', 'produced', 'running'].includes(st) : ['done', 'verified'].includes(st)))
+      ? `<button class="btn-tiny" data-action="preview-task-artifacts" data-task-kind="${row.kind}" data-task-id="${it.id}">预览产物</button>` : '';
     const arts = isQ ? (it.artifacts || []).map((a) =>
       `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
     return `<div class="flex items-stretch gap-2 overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
@@ -2212,9 +2213,13 @@ async function boot() {
       return;
     }
     if (action === 'preview-task-artifacts') {
-      const id = Number(event.target.closest('[data-task-id]')?.dataset.taskId || 0);
-      const t = (state.queueTasks || []).find((x) => Number(x.id) === id);
-      if (t) openArtifactModal(t);
+      const el = event.target.closest('[data-task-id]');
+      const id = Number(el?.dataset.taskId || 0);
+      const kind = el?.dataset.taskKind || 'queue';
+      const t = kind === 'job'
+        ? (state.queueJobs || []).find((x) => Number(x.id) === id)
+        : (state.queueTasks || []).find((x) => Number(x.id) === id);
+      if (t) openArtifactModal(kind === 'job' ? { ...t, artifacts: t.artifacts || [] } : t);
       return;
     }
     if (action === 'show-cleared') { openClearedModal(); return; }
@@ -2226,10 +2231,11 @@ async function boot() {
       return;
     }
     if (action === 'queue-refresh') { loadQueueTasks(); return; }
-    if (action === 'queue-prev' && state.queuePage > 0) { state.queuePage -= 1; loadQueueTasks(); return; }
+    if (action === 'queue-prev' && state.queuePage > 0) { state.queuePage -= 1; renderQueueTasks(); return; }
     if (action === 'queue-next') {
-      const pages = Math.max(1, Math.ceil((state.queueTotal || 0) / state.queueLimit));
-      if (state.queuePage + 1 < pages) { state.queuePage += 1; loadQueueTasks(); }
+      const totalRows = (state.queueTasks || []).length + (state.queueJobs || []).length;
+      const pages = Math.max(1, Math.ceil(totalRows / state.queueLimit));
+      if (state.queuePage + 1 < pages) { state.queuePage += 1; renderQueueTasks(); }
       return;
     }
     if (action === 'queue-date-week') {

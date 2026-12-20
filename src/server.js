@@ -978,6 +978,11 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { error: 'source 必须是 queue 或 legacy' });
     } catch (err) { return sendJson(res, 500, { error: `删除失败：${String(err)}` }); }
   }
+  // 维护：回填队列任务标题 / 队列与 job 的产物挂接
+  if (route === '/api/maintenance/backfill' && req.method === 'POST') {
+    try { return sendJson(res, 200, { ok: true, ...(await taskStore.backfillTaskMeta()) }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   // 清理失败信息：归档到历史库（不删除），web 不再显示
   if (route === '/api/clear-failures' && req.method === 'POST') {
     try { return sendJson(res, 200, { ok: true, ...(await taskStore.clearFailedInfo()) }); }
@@ -1280,6 +1285,8 @@ async function handleApi(req, res, url) {
         await taskStore.updateJobStatus(id, ok ? 'done' : 'failed', {
           result: summary, error: ok ? undefined : summary, session: b?.session });
       }
+      // job 完成后按结果/描述里的 prompt_id 挂接产物（预览产物按钮用）
+      taskStore.attachJobArtifactsByText(id, `${summary} ${job.description || ''}`).catch(() => {});
       if (job.payload?.incident_id) {
         await taskStore.setIncidentStatus(job.payload.incident_id, ok ? 'fixed' : 'failed', {
           summary, session: b?.session }).catch(() => {});

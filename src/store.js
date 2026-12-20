@@ -215,6 +215,7 @@ export async function ensureSchema() {
     updated_at BIGINT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   try { await pool.query('ALTER TABLE jobs ADD COLUMN slot VARCHAR(48) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN artifacts LONGTEXT NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS product_deletions (
     del_key VARCHAR(600) NOT NULL PRIMARY KEY,
     deleted_at BIGINT NULL
@@ -794,6 +795,7 @@ function jobRow(r) {
     conversation_id: r.conversation_id || '', wake_status: r.wake_status || '',
     wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
     slot: r.slot || '',
+    artifacts: (() => { try { return JSON.parse(r.artifacts || '[]'); } catch { return []; } })(),
   };
 }
 
@@ -1459,4 +1461,86 @@ export async function queueRunningTasksByWorker(worker) {
 export async function setQueueTaskTitle(id, title) {
   await pool.query('UPDATE queue_tasks SET title=?, updated_at=? WHERE id=?',
     [String(title || '').slice(0, 180), Date.now(), Number(id)]);
+}
+
+/** 由 tasks 记录 outputs 生成 legacy 产物项（t430 统一存储的旧成品文件）。 */
+function legacyArtifactFromOutput(o) {
+  const fn = o?.filename || '';
+  const rel = o?.subfolder ? `${o.subfolder}/${fn}` : fn;
+  return { name: fn, filename: fn, kind: o?.kind || '', subfolder: o?.subfolder || '',
+    type: o?.type || 'output', size: Number(o?.size) || 0, url: '/api/artifacts/legacy/' + encodeURI(rel) };
+}
+
+/** job 完成后按结果/描述里提到的 prompt_id 挂接产物（预览产物用）。 */
+export async function attachJobArtifactsByText(jobId, text) {
+  const pids = [...new Set(String(text || '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) || [])];
+  if (!pids.length) return 0;
+  const arts = [];
+  const seen = new Set();
+  for (const pid of pids) {
+    const [rows] = await pool.query('SELECT outputs FROM tasks WHERE prompt_id=?', [pid]);
+    for (const row of rows) {
+      let outs = []; try { outs = JSON.parse(row.outputs || '[]'); } catch { outs = []; }
+      for (const o of outs) {
+        const a = legacyArtifactFromOutput(o);
+        if (a.url && !seen.has(a.url)) { seen.add(a.url); arts.push(a); }
+      }
+    }
+  }
+  if (!arts.length) return 0;
+  const [cur] = await pool.query('SELECT artifacts FROM jobs WHERE id=?', [Number(jobId)]);
+  const existing = (() => { try { return JSON.parse(cur[0]?.artifacts || '[]'); } catch { return []; } })();
+  for (const e of existing) seen.add(e.url);
+  const merged = [...existing, ...arts.filter((a) => !seen.has(a.url) || seen.has(a.url) && !existing.some((e) => e.url === a.url))];
+  await pool.query('UPDATE jobs SET artifacts=? WHERE id=?', [JSON.stringify(merged), Number(jobId)]);
+  return merged.length;
+}
+
+/** 一次性回填：旧队列任务标题（workflow filename_prefix）、队列/已完成 job 的产物挂接（不删除任何数据）。 */
+export async function backfillTaskMeta() {
+  const out = { titles: 0, queue_artifacts: 0, job_artifacts: 0 };
+  const [trows] = await pool.query("SELECT id, prompt_json FROM queue_tasks WHERE title IS NULL OR title=''");
+  for (const r of trows) {
+    let p = {}; try { p = JSON.parse(r.prompt_json || '{}'); } catch { p = {}; }
+    const t = deriveTaskTitle(p);
+    if (t) { await pool.query('UPDATE queue_tasks SET title=? WHERE id=?', [t, r.id]); out.titles++; }
+  }
+  const [qrows] = await pool.query(
+    "SELECT * FROM queue_tasks WHERE (artifacts IS NULL OR artifacts='' OR artifacts='[]') AND comfy_prompt_id IS NOT NULL AND comfy_prompt_id<>'' AND status IN ('produced','verified')");
+  for (const r of qrows) {
+    const [tr] = await pool.query('SELECT outputs FROM tasks WHERE prompt_id=? LIMIT 1', [String(r.comfy_prompt_id)]);
+    if (!tr.length) continue;
+    let outs = []; try { outs = JSON.parse(tr[0].outputs || '[]'); } catch { outs = []; }
+    const arts = [];
+    const seen = new Set();
+    for (const o of outs) { const a = legacyArtifactFromOutput(o); if (a.url && !seen.has(a.url)) { seen.add(a.url); arts.push(a); } }
+    if (arts.length) { await pool.query('UPDATE queue_tasks SET artifacts=? WHERE id=?', [JSON.stringify(arts), r.id]); out.queue_artifacts++; }
+  }
+  const [jrows] = await pool.query(
+    "SELECT * FROM jobs WHERE status IN ('done','failed') AND (artifacts IS NULL OR artifacts='' OR artifacts='[]')");
+  for (const j of jrows) {
+    const text = `${j.result || ''} ${j.description || ''}`;
+    const pids = [...new Set(text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) || [])];
+    let arts = [];
+    const seen = new Set();
+    for (const pid of pids) {
+      const [tr] = await pool.query('SELECT outputs FROM tasks WHERE prompt_id=?', [pid]);
+      for (const row of tr) {
+        let outs = []; try { outs = JSON.parse(row.outputs || '[]'); } catch { outs = []; }
+        for (const o of outs) { const a = legacyArtifactFromOutput(o); if (a.url && !seen.has(a.url)) { seen.add(a.url); arts.push(a); } }
+      }
+    }
+    if (!arts.length) {
+      const from = Number(j.started_at || j.created_at || 0);
+      const to = Number(j.finished_at || Date.now()) + 300000;
+      const [rows] = await pool.query(
+        "SELECT outputs FROM tasks WHERE finished_at BETWEEN ? AND ? AND outputs IS NOT NULL AND outputs<>'[]'", [from, to]);
+      for (const row of rows) {
+        let outs = []; try { outs = JSON.parse(row.outputs || '[]'); } catch { outs = []; }
+        for (const o of outs) { const a = legacyArtifactFromOutput(o); if (a.url && !seen.has(a.url)) { seen.add(a.url); arts.push(a); } }
+      }
+    }
+    if (arts.length) { await pool.query('UPDATE jobs SET artifacts=? WHERE id=?', [JSON.stringify(arts), j.id]); out.job_artifacts++; }
+  }
+  return out;
 }
