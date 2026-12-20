@@ -1673,8 +1673,9 @@ function renderProducts() {
   const items = state.products || [];
   if (sum) sum.textContent = state.productsTotal ? `共 ${state.productsTotal} 个` : '';
   if (!items.length) { grid.innerHTML = '<p class="col-span-full text-[12px] text-ios-gray">这段时间没有产物。</p>'; return; }
-  grid.innerHTML = items.map((it) => {
+  grid.innerHTML = items.map((it, idx) => {
     const url = productUrl(it);
+    const pidAttr = `data-product-idx="${idx}"`;
     const fn = it.filename || it.name || '';
     const kind = it.kind || '';
     const extVid = /\.(mp4|webm|mov|mkv)$/i.test(fn);
@@ -1684,20 +1685,41 @@ function renderProducts() {
     const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
     // 卡片只放预览本体（点击打开原文件），信息能省就省
-    if (url && isImg) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" /></a>`;
+    if (url && isImg) return `<a href="${esc(url)}" target="_blank" rel="noopener" ${pidAttr} title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" /></a>`;
     if (url && isVid) {
       const thumb = it.thumb || '';
       const poster = thumb
         ? `<img src="${esc(thumb)}" loading="lazy" alt="" class="w-full object-cover" style="max-height:240px" onerror="this.style.display='none'" />`
         : `<video src="${esc(url)}" preload="metadata" muted playsinline class="pointer-events-none w-full object-contain" style="max-height:240px"></video>`;
-      return `<button type="button" data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
+      return `<button type="button" ${pidAttr} data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
         ${poster}
         <span class="pointer-events-none absolute inset-0 flex items-center justify-center"><span class="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-[18px] text-white">▶</span></span>
       </button>`;
     }
-    if (url && isAud) return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a>`;
-    return `<a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a>`;
+    if (url && isAud) return `<div ${pidAttr}><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a></div>`;
+    return `<div ${pidAttr}><a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a></div>`;
   }).join('');
+}
+
+function openProductMenu(idx) {
+  const it = state.products?.[idx];
+  const menu = $('#product-menu');
+  if (!it || !menu) return;
+  state._menuItem = it;
+  const title = $('#product-menu-title');
+  if (title) title.textContent = it.filename || it.name || '';
+  const dl = $('#product-menu-download');
+  if (dl) { dl.href = productUrl(it) || '#'; dl.setAttribute('download', it.filename || it.name || 'file'); }
+  menu.classList.remove('hidden');
+  menu.classList.add('flex');
+}
+
+function closeProductMenu() {
+  const menu = $('#product-menu');
+  if (!menu) return;
+  menu.classList.add('hidden');
+  menu.classList.remove('flex');
+  state._menuItem = null;
 }
 
 function openPlayModal(url, name) {
@@ -1813,6 +1835,33 @@ async function boot() {
   if (typeof ui.auto === 'boolean') state.auto = ui.auto;
 
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
+  // 产物长按（触屏）/右键 → 弹出操作菜单（下载 / 删除）
+  let _lpTimer = null;
+  const clearLp = () => { if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; } };
+  document.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest('[data-product-idx]');
+    if (!card) return;
+    const idx = Number(card.dataset.productIdx);
+    clearLp();
+    _lpTimer = setTimeout(() => {
+      _lpTimer = null;
+      state._suppressClick = true;
+      setTimeout(() => { state._suppressClick = false; }, 600);
+      openProductMenu(idx);
+    }, 550);
+  }, { passive: true });
+  ['pointerup', 'pointercancel', 'pointerleave', 'scroll'].forEach((ev) => {
+    document.addEventListener(ev, clearLp, { passive: true });
+  });
+  document.addEventListener('pointermove', (e) => { if (_lpTimer && Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearLp(); }, { passive: true });
+  document.addEventListener('contextmenu', (e) => {
+    const card = e.target.closest('[data-product-idx]');
+    if (!card) return;
+    e.preventDefault();
+    openProductMenu(Number(card.dataset.productIdx));
+  });
+  $('#product-menu')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeProductMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProductMenu(); });
   $('#play-modal-close')?.addEventListener('click', closePlayModal);
   $('#play-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closePlayModal(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePlayModal(); });
@@ -1843,6 +1892,7 @@ async function boot() {
       if (item) openOutputPreview(item.machine, item.instance, item.file);
       return;
     }
+    if (state._suppressClick) { state._suppressClick = false; return; }
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh-monitor') refreshMonitor();
@@ -1884,6 +1934,19 @@ async function boot() {
       if (btn) openPlayModal(btn.dataset.url, btn.dataset.name);
       return;
     }
+    if (event.target.closest('#product-menu-delete')) {
+      const it = state._menuItem;
+      if (!it) return;
+      if (!confirm(`确定删除产物「${it.filename || it.name || ''}」？\n（只删 t430 上的副本文件，列表里隐藏）`)) return;
+      const body = it.source === 'queue'
+        ? { source: 'queue', task_id: it.task_id, name: it.name || it.filename }
+        : { source: 'legacy', rel: it.rel || it.filename };
+      api('api/products/delete', { method: 'POST', body })
+        .then(() => { toast('产物已删除', 'good'); closeProductMenu(); loadProducts(); })
+        .catch((err) => toast(err.message, 'error'));
+      return;
+    }
+    if (event.target.closest('#product-menu-cancel')) { closeProductMenu(); return; }
     if (action === 'retry-queue-task') {
       const btn = event.target.closest('[data-action="retry-queue-task"]');
       const id = btn?.dataset.queueId;

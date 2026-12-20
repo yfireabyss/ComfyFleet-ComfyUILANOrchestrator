@@ -218,6 +218,34 @@ def _read_lhm_cpu_temps():
     return _read_lhm_sensors().get("cpu", {}).get("temps", {})
 
 
+def _read_acpi_via_powershell():
+    """WSL 下没有 pywin32 的 wmi 模块：通过 Windows PowerShell 读 ACPI 热区温度（环境温度，非 CPU 核心温度）。"""
+    ps = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not os.path.exists(ps):
+        return {}
+    cmd = [ps, "-NoProfile", "-Command",
+           "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | "
+           "ForEach-Object { $_.InstanceName + '|' + $_.CurrentTemperature }"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+    except Exception:
+        return {}
+    out = {}
+    for line in (r.stdout or "").splitlines():
+        line = line.strip()
+        if "|" not in line:
+            continue
+        name, _, val = line.partition("|")
+        try:
+            c = round(int(val.strip()) / 10.0 - 273.15, 1)
+        except Exception:
+            continue
+        if 0 < c < 120:
+            nm = name.split("_")[0].replace("ACPI\\ThermalZone\\", "").strip() or "TZ"
+            out[nm] = c
+    return out
+
+
 class _TempCache:
     """ACPI 温度缓存。主板温度变化很慢，1 秒刷新一次足够。"""
 
@@ -229,6 +257,13 @@ class _TempCache:
 
     def get(self):
         now = time.time()
+        if wmi is None:
+            # WSL：pywin32 wmi 不可用 → 走 Windows PowerShell 查 ACPI 热区（缓存 15 秒）
+            if self.value and now - self.at < 15.0:
+                return self.value
+            self.at = now
+            self.value = _read_acpi_via_powershell()
+            return self.value
         if now - self.at < self.ttl and self.value:
             return self.value
         self.at = now

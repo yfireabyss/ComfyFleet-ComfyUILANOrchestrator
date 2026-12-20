@@ -281,6 +281,16 @@
   </section>
 
   
+<!-- 产物长按菜单（下载 / 删除） -->
+<div id="product-menu" class="fixed inset-0 z-[65] hidden items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true">
+  <div class="w-full max-w-sm space-y-2 rounded-t-2xl bg-white p-3 shadow-xl dark:bg-neutral-900">
+    <div id="product-menu-title" class="break-all text-[12px] text-ios-gray"></div>
+    <a id="product-menu-download" class="btn-tiny block text-center" href="#" download>下载</a>
+    <button id="product-menu-delete" class="btn-tiny block w-full !text-ios-red" type="button">删除</button>
+    <button id="product-menu-cancel" class="btn-tiny block w-full" type="button">取消</button>
+  </div>
+</div>
+
 <!-- 视频播放弹窗（产物页点击视频卡片 → 在此窗口播放） -->
 <div id="play-modal" class="fixed inset-0 z-[70] hidden items-center justify-center bg-black/85 p-3" role="dialog" aria-modal="true">
   <div class="relative w-full max-w-4xl">
@@ -308,6 +318,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1925"></script>
+<script type="module" src="app.js?v=20261220-2035"></script>
 </body>
 </html>

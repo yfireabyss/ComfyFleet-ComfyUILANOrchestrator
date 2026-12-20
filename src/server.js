@@ -924,6 +924,34 @@ async function handleApi(req, res, url) {
     catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
 
+  // ── 产物删除（长按产物 → 删除）：删 t430 上的副本文件 + 缩略图，并从产物列表隐藏 ──
+  if (route === '/api/products/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const source = String(b?.source || '');
+      if (source === 'queue') {
+        const taskId = Number(b?.task_id || 0);
+        const name = path.basename(String(b?.name || ''));
+        if (!taskId || !name) return sendJson(res, 400, { error: '参数不全' });
+        const file = path.join(ARTIFACT_ROOT, String(taskId), name);
+        try { fs.unlinkSync(file); } catch { /* 文件可能已丢 */ }
+        try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', String(taskId), name + '.jpg')); } catch { /* ignore */ }
+        await taskStore.removeQueueArtifact(taskId, name);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (source === 'legacy') {
+        const rel = String(b?.rel || '').replace(/^\/+/, '');
+        const base = path.join(ARTIFACT_ROOT, 'legacy');
+        const file = path.resolve(base, rel);
+        if (!rel || !file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法路径' });
+        try { fs.unlinkSync(file); } catch { /* 文件可能已丢 */ }
+        try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', 'legacy', rel + '.jpg')); } catch { /* ignore */ }
+        await taskStore.hideProduct('legacy:' + rel);
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 400, { error: 'source 必须是 queue 或 legacy' });
+    } catch (err) { return sendJson(res, 500, { error: `删除失败：${String(err)}` }); }
+  }
   // ── 产物（统一列表：队列产物 + 历史成品；支持日期范围与翻页） ──
   if (route === '/api/products' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');

@@ -195,6 +195,10 @@ export async function ensureSchema() {
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS product_deletions (
+    del_key VARCHAR(600) NOT NULL PRIMARY KEY,
+    deleted_at BIGINT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_status VARCHAR(16) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_detail VARCHAR(600) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
@@ -1128,6 +1132,11 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
   const off = Math.max(0, Number(offset) || 0);
   const { start, end } = rangeMs(dateFrom, dateTo);
   const items = [];
+  let deletedSet = new Set();
+  try {
+    const [dr] = await pool.query('SELECT del_key FROM product_deletions');
+    deletedSet = new Set(dr.map((r) => String(r.del_key)));
+  } catch { deletedSet = new Set(); }
   // 1) 队列任务产物
   {
     const conds = ["artifacts IS NOT NULL", "artifacts <> '[]'"];
@@ -1142,7 +1151,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       for (const a of arts) {
         const nm = a.name || a.filename || '';
         const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm));
-        items.push({ source: 'queue', task_id: Number(r.id), filename: a.filename || a.name || '',
+        if (deletedSet.has(`queue:${r.id}/${nm}`)) continue;
+        items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id), filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
           thumb: isVid ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '' });
@@ -1162,7 +1172,8 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       for (const o of outs) {
         const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
         const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(o.filename || ''));
-        items.push({ source: 'legacy', filename: o.filename || '', subfolder: o.subfolder || '',
+        if (deletedSet.has(`legacy:${rel}`)) continue;
+        items.push({ source: 'legacy', key: `legacy:${rel}`, rel, filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
           url: '/api/artifacts/legacy/' + encodeURI(rel),
@@ -1218,4 +1229,19 @@ export async function retryQueueTask(id) {
      WHERE id=? AND status IN ('failed', 'cancelled')`, [now, Number(id)]);
   if (!Number(res.affectedRows)) return null;
   return getQueueTask(id);
+}
+
+/** 从队列任务的产物列表里移除一个产物（删除文件后同步）。 */
+export async function removeQueueArtifact(taskId, name) {
+  const t = await getQueueTask(taskId);
+  if (!t) return null;
+  const list = (t.artifacts || []).filter((a) => a.name !== name);
+  await pool.query('UPDATE queue_tasks SET artifacts=?, updated_at=? WHERE id=?',
+    [JSON.stringify(list), Date.now(), Number(taskId)]);
+  return list;
+}
+
+/** 记录产物已删除（legacy 成品靠这张表从列表隐藏）。 */
+export async function hideProduct(key) {
+  await pool.query('INSERT IGNORE INTO product_deletions (del_key, deleted_at) VALUES (?, ?)', [String(key).slice(0, 580), Date.now()]);
 }
