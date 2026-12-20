@@ -219,7 +219,8 @@ def _job_prompt(job):
         "这是一个由 job-mcp 提交的任务。请**使用 goal 模式**（调用 create_goal 建立目标）完成它：\n"
         f"- job #{job.get('id')} [{kind}] {title}\n"
         f"- 任务内容：\n{desc}\n"
-        "完成后最后一行输出 `DONE: <结果>` 或 `FAILED: <原因>`。"
+        "结束时请调用 update_goal(action=\"complete\") 把 goal 标记完成；"
+        "最后一行输出 `DONE: <结果>` 或 `FAILED: <原因>`。"
     )
 
 
@@ -284,9 +285,10 @@ def _run_job(job, callback):
                 out = (out or "").strip()
                 rc = proc.returncode
                 new_sid, text, kind = _parse_events(out)
-                if (rc != 0 and use_sid and attempt == 0
-                        and ("unknown" in out.lower() or "session" in out.lower())
-                        and not new_sid):
+                low = out.lower()
+                session_invalid = any(k in low for k in ("unknown session", "session not found",
+                                                          "no such session", "invalid session"))
+                if rc != 0 and use_sid and attempt == 0 and session_invalid and not new_sid:
                     # 固定会话失效（被删了）→ 清掉重试一次创建新会话
                     _save_session_id("")
                     session = ""
@@ -296,7 +298,9 @@ def _run_job(job, callback):
                 if session:
                     _save_session_id(session)
                 summary = text[-700:]
-                ok = rc == 0 and not _has_failed_line(summary) and (kind in ("", "completed"))
+                # ok 判定：有 DONE 行或最终事件 completed、且没有 FAILED/UNFIXED 行；
+                # （goal-round-driver 在 goal 未标 complete 时会以 rc=1 退出，不能只看 rc）
+                ok = (not _has_failed_line(summary)) and bool(summary.strip()) and ("DONE:" in summary or kind == "completed")
                 print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} session={session}", flush=True)
                 break
         except Exception as exc:

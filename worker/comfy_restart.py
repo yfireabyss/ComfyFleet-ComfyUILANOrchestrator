@@ -98,8 +98,10 @@ def _pids_on_port(port):
         return pids
     # WSL：ComfyUI 是 Windows 进程，端口在 WSL 的 psutil 里看不到 → 用 Windows netstat.exe
     try:
-        r = subprocess.run([_win_exe("netstat.exe"), "-ano"], capture_output=True, text=True, timeout=12)
-        for line in (r.stdout or "").splitlines():
+        # 不加 text=True：Windows netstat.exe 是控制台编码（GBK），按 UTF-8 解码会抛异常 → 返回空
+        r = subprocess.run([_win_exe("netstat.exe"), "-ano"], capture_output=True, timeout=12)
+        out = (r.stdout or b"").decode("utf-8", "replace")
+        for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 4 and f":{port}" in parts[1] and "LISTENING" in line.upper():
                 try:

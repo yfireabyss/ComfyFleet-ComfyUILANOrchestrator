@@ -73,6 +73,25 @@ class TestMcpProtocol(unittest.TestCase):
         self.assertEqual(r["error"]["code"], -32601)
 
 
+class TestSession(unittest.TestCase):
+    def test_parse_events(self):
+        out = ('{"type":"session","sessionId":"session-abc","cwd":"/x"}\n'
+               '{"type":"text","text":"hi"}\n'
+               '{"type":"final","sessionId":"session-abc","reason":{"kind":"completed"},"text":"hi"}')
+        sid, text, kind = jm._parse_events(out)
+        self.assertEqual(sid, "session-abc")
+        self.assertEqual(text, "hi")
+        self.assertEqual(kind, "completed")
+
+    def test_dsh_cmd_session_flag(self):
+        c1 = jm._dsh_cmd("p", "session-abc")
+        self.assertIn("--session-id", c1)
+        self.assertIn("session-abc", c1)
+        self.assertIn("--json", c1)
+        c2 = jm._dsh_cmd("p", "")
+        self.assertNotIn("--session-id", c2)
+
+
 class TestHelpers(unittest.TestCase):
     def test_prompt_has_goal_and_desc(self):
         p = jm._job_prompt({"id": 5, "kind": "task", "title": "hi", "description": "做一件事"})
