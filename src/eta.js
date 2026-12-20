@@ -29,14 +29,29 @@ export function computeEta(raw, nowMs) {
 
   let stepRate = null, stepSrc = '', rateConf = 'low';
   const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
+  // 采样段切换时 step 会从 20 跳回 1：不能直接拿首尾相减（span 为负会失效）。
+  // 把 step_times 切成「连续递增」的若干段，取最后一个长度>=2 的段算步速（优先当前段，当前段不足 2 步则用上一段）。
   if (sts.length >= 2) {
-    const last = sts[sts.length - 1];
-    const base = sts.length >= 3 ? sts[1] : sts[0];
-    const span = num(last.step) - num(base.step);
-    if (span > 0) {
-      stepRate = ((num(last.at) - num(base.at)) / 1000) / span;
-      stepSrc = sts.length >= 3 ? '实测稳态步速' : '实测步速（尚含启动开销）';
-      rateConf = sts.length >= 3 ? 'high' : 'medium';
+    const runs = [];
+    let run = [sts[0]];
+    for (let i = 1; i < sts.length; i++) {
+      if (num(sts[i].step) > num(sts[i - 1].step)) run.push(sts[i]);
+      else { runs.push(run); run = [sts[i]]; }
+    }
+    runs.push(run);
+    let best = null;
+    for (let i = runs.length - 1; i >= 0; i--) {
+      if (runs[i].length >= 2) { best = runs[i]; break; }
+    }
+    if (best) {
+      const last = best[best.length - 1];
+      const base = best.length >= 3 ? best[1] : best[0];
+      const span = num(last.step) - num(base.step);
+      if (span > 0) {
+        stepRate = ((num(last.at) - num(base.at)) / 1000) / span;
+        stepSrc = best.length >= 3 ? '实测稳态步速' : '实测步速（尚含启动开销）';
+        rateConf = best.length >= 3 ? 'high' : 'medium';
+      }
     }
   }
   const live = raw.live || {};
