@@ -1787,7 +1787,8 @@ function renderProducts() {
     const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
     // 卡片只放预览本体（点击打开原文件），信息能省就省
-    if (url && isImg) return `<a href="${esc(url)}" target="_blank" rel="noopener" ${pidAttr} title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(url)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" /></a>`;
+    if (url && isImg) { const src = it.thumb || url;
+      return `<a href="${esc(url)}" target="_blank" rel="noopener" ${pidAttr} title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" /></a>`; }
     if (url && isVid) {
       const thumb = it.thumb || '';
       const poster = thumb
@@ -1898,6 +1899,7 @@ function openPlayModal(url, name) {
   const video = $('#play-modal-video');
   if (!modal || !video || !url) return;
   const open = $('#play-modal-open'); if (open) open.href = url;
+  const dl = $('#play-modal-download'); if (dl) { dl.href = url; dl.setAttribute('download', name || 'video.mp4'); }
   video.src = url;
   modal.classList.remove('hidden');
   modal.classList.add('flex');

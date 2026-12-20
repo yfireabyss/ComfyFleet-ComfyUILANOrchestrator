@@ -1238,12 +1238,12 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       try { arts = JSON.parse(r.artifacts || '[]'); } catch { arts = []; }
       for (const a of arts) {
         const nm = a.name || a.filename || '';
-        const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm));
+        const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(a.filename || nm));
         if (deletedSet.has(`queue:${r.id}/${nm}`)) continue;
         items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id), filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
-          thumb: isVid ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '' });
+          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '' });
       }
     }
   }
@@ -1259,13 +1259,13 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
       for (const o of outs) {
         const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
-        const isVid = /\.(mp4|webm|mov|mkv)$/i.test(String(o.filename || ''));
+        const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(o.filename || ''));
         if (deletedSet.has(`legacy:${rel}`)) continue;
         items.push({ source: 'legacy', key: `legacy:${rel}`, rel, filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
           url: '/api/artifacts/legacy/' + encodeURI(rel),
-          thumb: isVid ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '' });
+          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '' });
       }
     }
   }
