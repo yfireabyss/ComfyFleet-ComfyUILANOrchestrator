@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 import shutil
+import base64
 import subprocess
 import sys
 import threading
@@ -261,17 +262,43 @@ def restart_service(inst, args_str, wait_timeout=180):
         flags = 0x08000000 if os.name == "nt" else 0
         exe = sys.executable
         if _is_wsl():
+            # ⚠ WSL 下以前用 subprocess.Popen 直接拉 Windows python.exe：
+            # 那个 Windows 进程是 worker（WSL 进程）的子进程，worker 一重启/升级就被连带杀掉
+            # （实测 4070 ComfyUI 每次 worker 重启就掉线）。
+            # 改为 Windows PowerShell Start-Process 独立拉起（脱离 WSL 进程生命周期）。
             win_py = os.environ.get("CF_WIN_PYTHON") or cfg.get("python") or "/mnt/e/06-Python/venv/Scripts/python.exe"
-            if os.path.isfile(win_py):
-                exe = win_py
-            wl = env.get("WSLENV", "")
-            parts_wl = wl.split(":") if wl else []
-            for k in ("CUDA_VISIBLE_DEVICES", "TRITON_DEFAULT_FP_FUSION"):
-                if k not in parts_wl:
-                    parts_wl.append(k)
-            env["WSLENV"] = ":".join(parts_wl)
-        subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
-                         stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
+            ps_exe = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+
+            def _win_path(pth):
+                pth = str(pth or "")
+                if pth.startswith("/mnt/") and len(pth) > 6 and pth[5].isalpha() and pth[6] == "/":
+                    return f"{pth[5].upper()}:\\" + pth[7:].replace("/", "\\")
+                return pth
+
+            def _psq(v):
+                return "'" + str(v).replace("'", "''") + "'"
+
+            arg_line = "main.py " + " ".join((_psq(a) if any(ch in a for ch in " \t\"") else a) for a in args)
+            # ⚠ Start-Process 的输出重定向必须是 Windows 路径（WSL 的 /home/... Windows 不认）
+            win_log_out = f"C:\\comfyfleet\\logs\\comfy_{inst}.out.log"
+            win_log_err = f"C:\\comfyfleet\\logs\\comfy_{inst}.err.log"
+            env_set = []
+            for k, v in (("CUDA_VISIBLE_DEVICES", env.get("CUDA_VISIBLE_DEVICES")), ("TRITON_DEFAULT_FP_FUSION", env.get("TRITON_DEFAULT_FP_FUSION"))):
+                if v is not None:
+                    env_set.append(f"$env:{k}={_psq(v)};")
+            for k, v in env_tokens.items():
+                env_set.append(f"$env:{k}={_psq(v)};")
+            ps_script = ("New-Item -ItemType Directory -Force -Path 'C:\\comfyfleet\\logs' | Out-Null; " + " ".join(env_set) + " Start-Process -FilePath " + _psq(_win_path(win_py)) +
+                         " -ArgumentList " + _psq(arg_line) +
+                         " -WorkingDirectory " + _psq(_win_path(workdir)) +
+                         " -WindowStyle Hidden" +
+                         " -RedirectStandardOutput " + _psq(win_log_out) +
+                         " -RedirectStandardError " + _psq(win_log_err))
+            enc = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+            subprocess.run([ps_exe, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=30)
+        else:
+            subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
+                             stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
         save_last_args(inst, args_str)
         if not _wait_up(port, timeout=wait_timeout):
             return False, f"ComfyUI 启动超时（端口 {port}，{wait_timeout} 秒内未就绪）"
