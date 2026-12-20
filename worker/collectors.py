@@ -664,6 +664,52 @@ $per = @($c.CounterSamples | Where-Object { $_.InstanceName -match '^[0-9]+$' } 
     return None
 
 
+
+_LHM_WIN = {"at": 0.0, "value": None}
+
+
+def _read_lhm_win_sensors():
+    """WSL 下通过 Windows PowerShell 读 LibreHardwareMonitor WMI 的 CPU 温度/功耗（真机读数）。"""
+    now = time.time()
+    if now - _LHM_WIN["at"] < 6.0:
+        return _LHM_WIN["value"]
+    _LHM_WIN["at"] = now
+    try:
+        import base64
+        script = r"""
+try {
+  $s = Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction Stop
+  $temps = @($s | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Identifier -match '/(intelcpu|amdcpu)/' -and $_.Name -notmatch 'Distance' } | ForEach-Object { @{ n = $_.Name; v = [math]::Round([double]$_.Value, 1) } })
+  $p = $s | Where-Object { $_.SensorType -eq 'Power' -and $_.Identifier -match '/(intelcpu|amdcpu)/' -and $_.Name -match 'Package' } | Select-Object -First 1
+  $pw = if ($p -ne $null) { [math]::Round([double]$p.Value, 1) } else { $null }
+  [pscustomobject]@{ temps = $temps; power = $pw } | ConvertTo-Json -Compress -Depth 4
+} catch { "" }
+"""
+        enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        r = subprocess.run([_PS_EXE, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=15)
+        raw = (r.stdout or b"").decode("utf-8", "replace").strip()
+        if not raw:
+            _LHM_WIN["value"] = None
+            return None
+        data = json.loads(raw.splitlines()[-1])
+        out = {}
+        for it in (data.get("temps") or []):
+            n = str(it.get("n") or "").strip()
+            try: v = float(it.get("v"))
+            except Exception: continue
+            if n and 0 < v < 120: out[n] = round(v, 1)
+        if out:
+            cores = [v for k, v in out.items() if "Core" in k]
+            if cores: out["CPU Max"] = round(max(cores), 1)
+            val = {"temps": out, "power": data.get("power")}
+            _LHM_WIN["value"] = val
+            return val
+    except Exception:
+        pass
+    _LHM_WIN["value"] = None
+    return None
+
+
 def collect_host():
     """采一帧主机指标。"""
     temps = _TEMPS.get()
@@ -674,6 +720,12 @@ def collect_host():
     lhm = _read_lhm_sensors()
     lhm_cpu = lhm.get("cpu", {})
     cpu_temp = dict(lhm_cpu.get("temps", {}))
+    lhmw = _read_lhm_win_sensors() if _is_wsl() else None
+    if lhmw and lhmw.get("temps"):
+        cpu_temp = dict(lhmw["temps"])
+    cpu_power = (lhmw or {}).get("power")
+    if cpu_power is None:
+        cpu_power = lhm_cpu.get("power_w")
     fans = lhm.get("fans", {})
     disk_temps = lhm.get("disk_temps", {})
 
@@ -704,7 +756,7 @@ def collect_host():
         "board_model": lhm.get("board_model"),
         # CPU 频率（MHz）与功耗（W）—— 频率 WSL 下取 Win32_Processor，功耗要 LHM
         "cpu_clock_mhz": ((win or {}).get("clock_mhz") or lhm_cpu.get("clock_mhz")),
-        "cpu_power_w": lhm_cpu.get("power_w"),
+        "cpu_power_w": cpu_power,
         # 主板风扇转速（RPM）
         "fans": fans,
         "temps": {
