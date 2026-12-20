@@ -405,11 +405,13 @@ function renderOverview() {
   }
   const online = machines.filter((m) => m.online).length;
   let maxCpu = 0;
+  let maxMem = 0;
   let maxGpuTemp = 0;
   let running = 0;
   for (const m of machines) {
     const host = m.host || {};
-    maxCpu = Math.max(maxCpu, host.cpu?.total || 0);
+    maxCpu = Math.max(maxCpu, host.cpu?.total ?? m.cpu_percent ?? 0);
+    maxMem = Math.max(maxMem, host.memory?.percent ?? m.memory_percent ?? 0);
     for (const g of m.gpus || []) maxGpuTemp = Math.max(maxGpuTemp, g.temp_c || 0);
     for (const c of m.comfy || []) {
       if (c.current) running += 1;
@@ -417,7 +419,8 @@ function renderOverview() {
   }
   const cards = [
     { label: 'Worker 在线', value: `${online}/${machines.length}`, tone: online === machines.length ? 'good' : 'bad' },
-    { label: 'CPU 峰值', value: `${Math.round(maxCpu)}%`, tone: maxCpu > 85 ? 'warn' : '' },
+    { label: 'CPU 占用', value: `${Math.round(maxCpu)}%`, tone: maxCpu > 85 ? 'warn' : '' },
+    { label: '内存占用', value: `${Math.round(maxMem)}%`, tone: maxMem > 90 ? 'bad' : maxMem > 75 ? 'warn' : '' },
     { label: 'GPU 最高温', value: maxGpuTemp ? `${Math.round(maxGpuTemp)}°` : '—', tone: maxGpuTemp > 85 ? 'bad' : maxGpuTemp > 75 ? 'warn' : 'good' },
     { label: '采样中的任务', value: `${running}`, tone: running ? 'good' : '' },
   ];
