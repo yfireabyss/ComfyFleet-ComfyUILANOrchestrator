@@ -1642,7 +1642,8 @@ function initDateDefaults() {
 }
 
 function productUrl(it) {
-  if (it.source === 'queue') return it.url || '';
+  if (it.url) return it.url;   // queue：/api/artifacts/<id>/<name>；legacy：/api/artifacts/legacy/<path>（t430 统一存储）
+  if (it.source === 'queue') return '';
   return outputUrl(it.worker, it.instance, { filename: it.filename, subfolder: it.subfolder || '', type: it.type || 'output', kind: it.kind });
 }
 

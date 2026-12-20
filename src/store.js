@@ -911,8 +911,11 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
   }
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
   const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM queue_tasks ${where}`, args);
+  // 排序：进行中 → 排队（待领取）→ 已产出待校验 → 失败 → 已完成 → 已取消；同状态内新任务在前
   const [rows] = await pool.query(
-    `SELECT * FROM queue_tasks ${where} ORDER BY id DESC LIMIT ? OFFSET ?`, [...args, lim, off]);
+    `SELECT * FROM queue_tasks ${where}
+     ORDER BY FIELD(status, 'running', 'pending', 'produced', 'failed', 'verified', 'cancelled'), id DESC
+     LIMIT ? OFFSET ?`, [...args, lim, off]);
   return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
 }
 
@@ -1096,9 +1099,9 @@ export async function recoverRunningJobs(reason = 'job-mcp 重启中断') {
 export async function reapStaleJobs() {
   const now = Date.now();
   const [res] = await pool.query(
-    `UPDATE jobs SET status='failed', error='执行超时回收（40 分钟无更新）', finished_at=?
+    `UPDATE jobs SET status='failed', error='执行超时回收（8 小时无更新）', finished_at=?
      WHERE status='running' AND COALESCE(started_at, created_at, 0) < ?`,
-    [now, now - 40 * 60 * 1000]);
+    [now, now - 8 * 3600 * 1000]);
   return Number(res.affectedRows) || 0;
 }
 
@@ -1154,9 +1157,11 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       let outs = [];
       try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
       for (const o of outs) {
+        const rel = o.subfolder ? `${o.subfolder}/${o.filename || ''}` : (o.filename || '');
         items.push({ source: 'legacy', filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
-          instance: r.instance || '', completed: Number(r.finished_at) || 0 });
+          instance: r.instance || '', completed: Number(r.finished_at) || 0,
+          url: '/api/artifacts/legacy/' + encodeURI(rel) });
       }
     }
   }
@@ -1188,4 +1193,12 @@ export async function listConversationMap(limit = 50) {
       status: r.status || '', conversation_id: r.conversation_id || '', at: Number(r.at) || 0 })),
   ].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, lim);
   return out;
+}
+
+/** job 唤醒抢占：只有 wake_status 为空时才能抢到（防止 job-mcp 与 task-mcp 重复唤醒）。 */
+export async function claimJobWake(id) {
+  const [res] = await pool.query(
+    "UPDATE jobs SET wake_status='waking' WHERE id=? AND (wake_status IS NULL OR wake_status='')",
+    [Number(id)]);
+  return Number(res.affectedRows) > 0;
 }

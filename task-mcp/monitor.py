@@ -194,6 +194,49 @@ def wake_conversation(task):
         return False, f"唤醒失败: {exc}"
 
 
+def _wake_jobs_once():
+    """兜底唤醒：serv jobs 里已完成/失败、带 conversation_id 且还没唤醒的 → 抢到后唤醒该对话。"""
+    try:
+        data = _serv("GET", "/api/jobs?limit=20", timeout=10)
+    except Exception:
+        return
+    for job in data.get("jobs") or []:
+        try:
+            if job.get("status") not in ("done", "failed"):
+                continue
+            if not job.get("conversation_id") or job.get("wake_status"):
+                continue
+            claim = _serv("POST", f"/api/jobs/{int(job['id'])}/wake-claim", {}, timeout=10)
+            if not claim.get("claimed"):
+                continue
+            wok, wd = _wake_conversation_job(job)
+            print(f"[task-mcp] job #{job['id']} 兜底唤醒 ok={wok} {str(wd)[:120]}", flush=True)
+            try:
+                _serv("POST", f"/api/jobs/{int(job['id'])}/wake", {"ok": wok, "detail": wd}, timeout=10)
+            except Exception:
+                pass
+        except Exception as exc:
+            print(f"[task-mcp] job 兜底唤醒异常: {exc}", flush=True)
+
+
+def _wake_conversation_job(job):
+    conv = str(job.get("conversation_id") or "").strip()
+    if not conv:
+        return False, "no conversation_id"
+    res = str(job.get("result") or job.get("error") or "").strip()[-400:]
+    msg = (f"系统通知：你提交的 job #{job.get('id')}「{job.get('title') or ''}」已结束（{job.get('status')}）。"
+           f"结果摘要：{res or '（无）'}")
+    cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
+           "--permission-mode", "workspace-write", "--session-id", conv, msg]
+    try:
+        r = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=WAKE_TIMEOUT)
+        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+        ok = r.returncode == 0
+        return ok, (f"已唤醒会话 {conv}" if ok else (out[-400:] or f"rc={r.returncode}"))
+    except Exception as exc:
+        return False, f"唤醒失败: {exc}"
+
+
 def _validate_loop():
     while True:
         try:
@@ -221,6 +264,10 @@ def _validate_loop():
                         print(f"[task-mcp] task #{tid} wake 上报失败: {exc}", flush=True)
         except Exception as exc:
             print(f"[task-mcp] validator err: {exc}", flush=True)
+        try:
+            _wake_jobs_once()
+        except Exception:
+            pass
         time.sleep(VALID_INTERVAL)
 
 

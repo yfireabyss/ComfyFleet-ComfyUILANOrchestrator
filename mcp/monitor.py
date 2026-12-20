@@ -334,12 +334,14 @@ def _run_job(job, callback):
         try:
             latest = _serv_json(f"/api/jobs/{jid}")
             if latest.get("conversation_id"):
-                wok, wd = _wake_conversation(latest)
-                print(f"[job-mcp] job #{jid} wake ok={wok} {str(wd)[:120]}", flush=True)
-                try:
-                    _serv_json(f"/api/jobs/{jid}/wake", {"ok": wok, "detail": wd})
-                except Exception:
-                    pass
+                claim = _serv_json(f"/api/jobs/{jid}/wake-claim", {})
+                if claim.get("claimed"):
+                    wok, wd = _wake_conversation(latest)
+                    print(f"[job-mcp] job #{jid} wake ok={wok} {str(wd)[:120]}", flush=True)
+                    try:
+                        _serv_json(f"/api/jobs/{jid}/wake", {"ok": wok, "detail": wd})
+                    except Exception:
+                        pass
         except Exception as exc:
             print(f"[job-mcp] job #{jid} 唤醒处理失败: {exc}", flush=True)
 

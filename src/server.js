@@ -972,6 +972,22 @@ async function handleApi(req, res, url) {
       }
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
+  // 旧成品（迁移到 t430 /var/comfyfleet/artifacts/legacy）—— 统一由 serv 提供
+  if (route.startsWith('/api/artifacts/legacy/') && req.method === 'GET') {
+    let rel = '';
+    try { rel = decodeURIComponent(route.slice('/api/artifacts/legacy/'.length)); } catch { rel = ''; }
+    const base = path.join(ARTIFACT_ROOT, 'legacy');
+    const file = path.resolve(base, rel);
+    if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法路径' });
+    try {
+      const data = fs.readFileSync(file);
+      const ext = path.extname(file).toLowerCase();
+      const ctype = ({ '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' })[ext] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '产物不存在（可能还在迁移中）' }); }
+  }
   if (route.startsWith('/api/artifacts/') && req.method === 'GET') {
     const m = route.match(/^\/api\/artifacts\/(\d+)\/(.+)$/);
     if (!m) return sendJson(res, 400, { error: '非法产物路径' });
@@ -1016,6 +1032,11 @@ async function handleApi(req, res, url) {
 
   // ── 通用 jobs（job-mcp 任务提交 / 查询 / 取消 / 回调） ──
   // job-mcp 启动时调用：回收上一次 job-mcp 进程中断遗留的 running job
+  if (route.startsWith('/api/jobs/') && route.endsWith('/wake-claim') && req.method === 'POST') {
+    const id = Number(route.slice('/api/jobs/'.length, -'/wake-claim'.length));
+    try { return sendJson(res, 200, { ok: true, claimed: await taskStore.claimJobWake(id) }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   if (route.startsWith('/api/jobs/') && route.endsWith('/wake') && req.method === 'POST') {
     const id = Number(route.slice('/api/jobs/'.length, -'/wake'.length));
     const b = await readBody(req);
