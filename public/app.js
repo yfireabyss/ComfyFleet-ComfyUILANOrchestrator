@@ -724,6 +724,7 @@ function comfyProgressBlock(machine, comfy) {
   const endText = etaEndText(eta);
   const etaText = endText || '估算中';
   // 进度：只认定时检测到的实测数据（采样 step/steps/percent）；没有就显示等待检测
+  const overallPct = (cur && cur.overall_percent !== null && cur.overall_percent !== undefined) ? Number(cur.overall_percent) : null;
   let pct = cur?.percent;
   let progressText = '';
   // 该任务的总帧数（来自 ETA 估算依据/明细里的「N 帧」），进度后面顺带显示
@@ -744,6 +745,13 @@ function comfyProgressBlock(machine, comfy) {
     progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%${frameNote}`;
   } else {
     progressText = `${pct}%${frameNote}`;
+  }
+  if (overallPct !== null && progressText.includes(`${pct}%`)) {
+    // 进度条与百分比用总体进度（跨所有采样节点）；单段步数仍显示在文案里
+    progressText = progressText.replace(`${pct}%`, `总进度 ${overallPct}%`);
+    pct = overallPct;
+  } else if (overallPct !== null) {
+    pct = overallPct;
   }
   // 「第 k/N 次采样」标注（工作流里有多个采样节点时）
   if (cur && cur.sampler_total) {

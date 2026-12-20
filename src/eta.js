@@ -140,6 +140,18 @@ export function enrichSnapshot(data) {
     if (!c || !c.eta_raw) continue;
     const eta = computeEta(c.eta_raw, now);
     if (eta) { c.eta = eta; if (c.current) c.current.task_elapsed_s = eta.task_elapsed_s; }
+    if (c.current) {
+      // 总体进度（跨全部采样节点）：((当前第几段-1) + 当前段比例) / 总段数
+      const cur = c.current;
+      const stot = num(cur.sampler_total, 0), sidx = num(cur.sampler_index, 0);
+      if (stot > 0 && sidx > 0) {
+        const steps = num(cur.steps, 0), step = num(cur.step, NaN);
+        let frac = 0;
+        if (steps > 0 && Number.isFinite(step)) frac = Math.min(1, Math.max(0, step / steps));
+        else if (Number.isFinite(num(cur.percent, NaN))) frac = Math.min(1, Math.max(0, num(cur.percent, 0) / 100));
+        cur.overall_percent = Math.round(((sidx - 1) + frac) / stot * 1000) / 10;
+      }
+    }
   }
   return data;
 }
