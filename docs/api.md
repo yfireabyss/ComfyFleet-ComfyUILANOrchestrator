@@ -291,3 +291,37 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 | GET | `/api/comfy-restart-commands?worker=&limit=` | 重启指令状态列表 |
 | GET | `/api/worker/commands?worker=` | worker 轮询待执行指令（pending→sent） |
 | POST | `/api/worker/commands/status` | worker 回传 `{id, status, message}` |
+
+---
+
+## 调度系统落地状态（2026-12-20）
+
+### 服务
+| 服务 | 位置 | 说明 |
+|---|---|---|
+| serv | t430 docker `comfyfleet-dev` :8787 | 队列/任务/产物/看门狗（reaper + 10 分钟无心跳调 /recover） |
+| worker | dsh-host WSL `comfyfleet-worker` :9760 | 采集、领任务、提交 ComfyUI、上传产物、取消指令、显卡队列对账、智能重启恢复 |
+| job-mcp（合并后唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 8 个：`submit_job/list_jobs/get_job/cancel_job` + `submit_task/list_tasks/get_task/cancel_task`；含产物校验唤醒循环、`/notify`、`/recover` |
+| task-mcp | dev :8800 | **已停用**（功能合并进 job-mcp） |
+| legacy-sync | dsh-host WSL `legacy-sync.service` | rsync 每 30 秒把 `01-comfyui-output/` 同步到 t430 `artifacts/legacy/` |
+| comfyfleet-thumbs | t430 `comfyfleet-thumbs.service` | 每 8 秒扫描产物，生成缩略图 `thumbs/<rel>.jpg` 与时长 `thumbs/<rel>.duration` |
+| LHM | Windows `C:\comfyfleet\lhm` + 计划任务 `ComfyFleet-LHM` | worker 通过 PowerShell 读 WMI 得真机 CPU 温度/功耗 |
+
+### 状态机（queue_tasks）
+`pending 待领取 → locked 已锁定（标 worker/实例）→ running 正在执行（有 comfy_prompt_id）→ produced 已产出待校验 → verified 已完成`
+其它：`failed 失败`、`error 错误（校验不通过）`、`withdrawn 已撤回`、`cancelled 已取消`、`deleted 已删除`
+- 领取 = locked；任务被撤回且 worker 已领取 → serv 生成取消指令 → worker 到 ComfyUI `delete/interrupt` 并回报
+- locked 2 分钟没提交 / running 4 小时无进展 → reaper 退回 pending
+- worker 启动：ComfyUI 里还在跑 → 重挂；不在 → 上报失败退回重排
+- 显卡里不允许堆积排队：worker 每轮对账，未知/已撤回 pending 删除、未知 running 自动 adopt、已撤回 running 中断
+
+### 产物
+- 新产物统一存 t430 `/var/comfyfleet/artifacts/<任务id>/<文件>`（容器挂载 `/app/artifacts`）
+- 旧产物与 ComfyUI 历史输出由 legacy-sync 同步到 `artifacts/legacy/`；`/api/products` 按文件名去重（queue 优先）
+- 缩略图/时长由 `comfyfleet-thumbs` 服务生成；`/api/products` 返回 `thumb`/`duration`
+- 清理失败信息 = 归档到 `history_archive`（不删除）；队列页底部「已清理信息」可查看并一键恢复到队列
+
+### 前端规则
+- 队列页：未完成任务显示「提交」时间，按状态优先级排序（同状态提交时间倒序）；已完成任务显示「完成」时间并统一按完成时间倒序；job 状态单独命名（对话执行中/待执行/已完成/失败/已撤回）与显卡任务区分
+- 产物预览弹窗右下角只有「下载」；时长角标在视频左上角
+- 主机信息来自 Windows 真机（PowerShell 采 Win32_Processor/OperatingSystem + LHM WMI 温度）
