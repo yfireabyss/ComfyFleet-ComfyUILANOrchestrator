@@ -13,6 +13,7 @@
 
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -27,6 +28,17 @@ _DEFAULT_MODELS_DIR = r"E:\05-Models\speech"   # 两个实例的 --models-direct
 _MODEL_LOCK = threading.Lock()
 _TTS_CACHE = {}     # key: (kokoro_dir,) -> (pipeline, sample_rate)
 _ASR_CACHE = {}     # key: (sensevoice_dir, device) -> AutoModel 实例
+
+
+def _ensure_utf8_stdout():
+    """Windows 控制台默认 GBK：把标准输出切到 UTF-8，保证中文日志在 ComfyUI 日志里可读。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            enc = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+            if enc and enc != "utf8" and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def _models_root() -> str:
@@ -136,6 +148,7 @@ def _load_kokoro():
     """懒加载并缓存 Kokoro pipeline（含 misaki 1.1 注音前端，与 speech 服务一致）。"""
     kdir = _kokoro_dir()
     key = os.path.abspath(kdir)
+    _ensure_utf8_stdout()
     with _MODEL_LOCK:
         cached = _TTS_CACHE.get(key)
         if cached is not None:
@@ -149,7 +162,11 @@ def _load_kokoro():
         from kokoro import KModel, KPipeline
         from misaki.zh import ZHG2P
         t0 = time.time()
-        kmodel = KModel(config=config_file, model=model_file).eval()
+        kmodel = KModel(
+            repo_id="hexgrad/Kokoro-82M-v1.1-zh",
+            config=config_file,
+            model=model_file,
+        ).eval()
         pipeline = KPipeline(
             lang_code="z",
             repo_id="hexgrad/Kokoro-82M-v1.1-zh",
@@ -205,6 +222,7 @@ class SpeechKokoroTTS:
         text = str(text or "").strip()
         if not text:
             raise ValueError("TTS 文本为空，请填写 text。")
+        _ensure_utf8_stdout()
         voice = str(voice or "zf_001").strip()
         voice_path = os.path.join(_kokoro_dir(), "voices", f"{voice}.pt")
         if not os.path.isfile(voice_path):
@@ -269,6 +287,7 @@ def _load_sensevoice(device: str):
     """懒加载并缓存 FunASR SenseVoiceSmall 模型。"""
     svdir = _sensevoice_dir()
     key = (os.path.abspath(svdir), device)
+    _ensure_utf8_stdout()
     with _MODEL_LOCK:
         cached = _ASR_CACHE.get(key)
         if cached is not None:
@@ -380,6 +399,7 @@ class SpeechSenseVoiceASR:
     def transcribe(self, language="zh", use_itn=True, filename_prefix="speech", audio=None, audio_path=""):
         import numpy as np
 
+        _ensure_utf8_stdout()
         t0 = time.time()
         if audio is not None:
             # ComfyUI AUDIO: {"waveform": [B, C, T], "sample_rate": int}

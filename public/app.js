@@ -129,10 +129,10 @@ const CHART_LEGEND = [
 function fmtDuration(seconds) {
   if (seconds === null || seconds === undefined || seconds < 0) return '—';
   const s = Math.round(seconds);
-  if (s < 60) return `${s} 秒`;
-  if (s < 3600) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${s % 60}s`;
   const h = Math.floor(s / 3600);
-  return `${h} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+  return `${h}h${Math.floor((s % 3600) / 60)}m`;
 }
 
 function fmtBytes(n) {
