@@ -243,16 +243,21 @@ def _session_cwd(sid):
 
 
 def _artifact_urls(task):
-    """任务产物下载地址列表（serv /api/artifacts/<taskid>/<filename>）。"""
-    urls = []
+    """任务产物取回信息：t430 本机文件路径 + ssh/scp/curl 方式（AI 对话可直接执行，不依赖网页）。"""
+    out = []
+    tid = task.get("id")
     for a in (task.get("artifacts") or []):
         fn = str(a.get("filename") or a.get("name") or "")
         u = str(a.get("url") or "")
         if not u and fn:
-            u = f"{SERV.rstrip('/')}/api/artifacts/{task.get('id')}/{urllib.parse.quote(fn)}"
-        if u:
-            urls.append(f"{fn or '产物'}: {u}")
-    return urls
+            u = f"{SERV.rstrip('/')}/api/artifacts/{tid}/{urllib.parse.quote(fn)}"
+        # 队列产物在 t430 的落盘路径：/var/comfyfleet/artifacts/<任务id>/<文件名>
+        path = f"/var/comfyfleet/artifacts/{tid}/{fn}" if fn else ""
+        piece = fn or '产物'
+        if path: piece += f"（t430 路径 {path}；scp t430:{path} . 或 ssh t430 'cat {path}'；curl -s {u} -o {fn}）"
+        elif u: piece += f"（curl -s {u} -o 文件名）"
+        out.append(piece)
+    return out
 
 
 def wake_conversation(task):
@@ -266,7 +271,8 @@ def wake_conversation(task):
     msg = (f"系统通知：你提交的 ComfyUI 任务 #{task.get('id')}「{title}」"
            f"{('（任务ID ' + uid + '）') if uid else ''} 已完成并通过产物校验。"
            f"执行实例：{task.get('instance') or '未知'}。"
-           f"产物取回方式：① 网页「产物」页可直接预览/下载；② 直接下载：" + ("；".join(arts) if arts else "（无产物）") + "。"
+           f"产物取回（在 dev 上执行 ssh t430 / scp t430 / curl 即可，产物在 t430 上）："
+           + ("；".join(arts) if arts else "（无产物）") + "。"
            "请继续处理或向用户汇报。")
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]

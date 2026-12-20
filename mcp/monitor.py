@@ -520,10 +520,10 @@ def _wake_conversation(job):
     for a in (job.get("artifacts") or []):
         fn = str(a.get("filename") or a.get("name") or "")
         u = str(a.get("url") or "")
-        if u: arts.append(f"{fn or '产物'}: {u}")
+        if u: arts.append(f"{fn or '产物'}（curl -s {u} -o {fn or 'out'} 下载）")
     msg = (f"系统通知：你提交的 job #{job.get('id')}「{job.get('title') or ''}」已结束（{job.get('status')}）。"
            f"结果摘要：{result or '（无）'}"
-           + (f"；产物：{'；'.join(arts)}（也可在网页「产物」页查看下载）" if arts else ""))
+           + (f"；产物：{'；'.join(arts)}" if arts else ""))
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
     cwd = _session_cwd(conv) or PROJECT_DIR

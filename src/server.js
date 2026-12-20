@@ -1087,7 +1087,7 @@ async function handleApi(req, res, url) {
         });
         if (before?.conversation_id && ['failed', 'error'].includes(r.status)) {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `你提交的 ComfyUI 任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。产物页：${(process.env.CF_PUBLIC_URL || 'http://192.168.188.11:8787')}/`);
+            `你提交的 ComfyUI 任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。`);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }
