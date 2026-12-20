@@ -2152,6 +2152,7 @@ async function boot() {
       const idx = ORDER.indexOf(state.tab);
       if (idx < 0) return;
       const next = dx < 0 ? ORDER[(idx + 1) % ORDER.length] : ORDER[(idx - 1 + ORDER.length) % ORDER.length];
+      pickTabSilently(next);   // 顶部页签高亮/滑块跟随
       selectTab(next);
     }, { passive: true });
   })();
