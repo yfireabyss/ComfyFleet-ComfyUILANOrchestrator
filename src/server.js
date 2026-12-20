@@ -478,6 +478,33 @@ async function handleApi(req, res, url) {
     catch (err) { return sendJson(res, 500, { error: `MCP 列表读取失败：${String(err)}` }); }
   }
 
+  // ── task-mcp（生成任务提交 MCP）的发布链路：签名清单 + 发布包 ──
+  if (route === '/api/task-mcp/manifest.json' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', 'manifest.json'));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '没有 task-mcp 发布清单' }); }
+  }
+  if (route === '/api/task-mcp/manifest.sig' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', 'manifest.json'));
+      const sig = signWorkerManifest(data);
+      if (!sig) return sendJson(res, 500, { error: '没有签名密钥' });
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(sig), 'Cache-Control': 'no-store' });
+      return res.end(sig);
+    } catch { return sendJson(res, 404, { error: '没有 task-mcp 发布清单' }); }
+  }
+  if (route.startsWith('/api/task-mcp/release/') && req.method === 'GET') {
+    const file = decodeURIComponent(route.slice('/api/task-mcp/release/'.length));
+    if (!/^[\w.\-]+$/.test(file)) return sendJson(res, 400, { error: '非法文件名' });
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', file));
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '没有这个 task-mcp 发布文件' }); }
+  }
+
   // ── MCP 修复服务的发布链路（与 worker 同样的签名清单 + 发布包；本机 dev 上的 MCP 服务自动更新）──
   if (route === '/api/mcp/manifest.json' && req.method === 'GET') {
     try {
@@ -842,7 +869,10 @@ async function handleApi(req, res, url) {
   if (route === '/api/queue-tasks' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try {
-      return sendJson(res, 200, { tasks: await taskStore.listQueueTasks(u.searchParams.get('limit') || 20, u.searchParams.get('status') || '') });
+      const r = await taskStore.listQueueTasks(
+        u.searchParams.get('limit') || 20, u.searchParams.get('status') || '',
+        u.searchParams.get('offset') || 0, u.searchParams.get('date') || '');
+      return sendJson(res, 200, { tasks: r.tasks, total: r.total });
     } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }
   }
   if (route === '/api/queue-tasks' && req.method === 'POST') {
@@ -857,7 +887,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
-  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|artifact))?$/);
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|artifact))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);
     const act = qtM[2] || '';
@@ -884,6 +914,11 @@ async function handleApi(req, res, url) {
         const b = await readBody(req);
         const r = await taskStore.verifyQueueTask(qid, { ok: b?.ok === true, reason: b?.reason || '' });
         return sendJson(res, 200, { ok: true, ...r });
+      }
+      if (act === 'wake' && req.method === 'POST') {
+        const b = await readBody(req);
+        await taskStore.setQueueWake(qid, { ok: b?.ok === true, detail: b?.detail || '' });
+        return sendJson(res, 200, { ok: true });
       }
       if (act === 'artifact' && (req.method === 'PUT' || req.method === 'POST')) {
         const u = new URL(req.url, 'http://x');
@@ -928,6 +963,13 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
         instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts } });
     } catch (err) { return sendJson(res, 500, { error: `领取任务失败：${String(err)}` }); }
+  }
+  if (route === '/api/worker/queue-recover' && req.method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const n = await taskStore.recoverWorkerQueueTasks(b?.worker || '');
+      return sendJson(res, 200, { ok: true, recovered: n });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
   if (route === '/api/worker/queue-progress' && req.method === 'POST') {
     const b = await readBody(req);
@@ -1593,6 +1635,9 @@ function serveStatic(req, res, url) {
 export function createServer() {
   // 任务记录统一存 t430 的 MySQL —— 任务管理在 serv，不在 worker
   taskStore.ensureSchema().catch((err) => console.error('任务库初始化失败:', err.message));
+  // 队列 reaper：running 但长期没进展的任务回收重排（每 60 秒）
+  const reaper = setInterval(() => { taskStore.reapStaleQueueTasks().catch(() => {}); }, 60 * 1000);
+  if (reaper.unref) reaper.unref();
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     try {

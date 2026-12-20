@@ -180,10 +180,16 @@ export async function ensureSchema() {
     verified_at BIGINT NULL,
     finished_at BIGINT NULL,
     updated_at BIGINT NULL,
+    wake_status VARCHAR(16) NULL,
+    wake_detail VARCHAR(600) NULL,
+    woken_at BIGINT NULL,
     KEY idx_status (status),
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_status VARCHAR(16) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN wake_detail VARCHAR(600) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN woken_at BIGINT NULL'); } catch { /* 已有 */ }
   // ComfyUI 服务端口事件（down / auto-start / repair / recovered）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_service_events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -851,6 +857,7 @@ function queueRow(r) {
     created_at: Number(r.created_at) || 0, claimed_at: Number(r.claimed_at) || 0,
     produced_at: Number(r.produced_at) || 0, verified_at: Number(r.verified_at) || 0,
     finished_at: Number(r.finished_at) || 0, updated_at: Number(r.updated_at) || 0,
+    wake_status: r.wake_status || '', wake_detail: r.wake_detail || '', woken_at: Number(r.woken_at) || 0,
   };
 }
 
@@ -872,14 +879,23 @@ export async function createQueueTask(p) {
   return { id: Number(res.insertId), status: 'pending' };
 }
 
-export async function listQueueTasks(limit = 20, status = '') {
+export async function listQueueTasks(limit = 20, status = '', offset = 0, date = '') {
   const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const off = Math.max(0, Number(offset) || 0);
+  const conds = [];
   const args = [];
-  let where = '';
-  if (status) { where = 'WHERE status = ?'; args.push(String(status)); }
-  args.push(lim);
-  const [rows] = await pool.query(`SELECT * FROM queue_tasks ${where} ORDER BY id DESC LIMIT ?`, args);
-  return rows.map(queueRow);
+  if (status) { conds.push('status = ?'); args.push(String(status)); }
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+    // 按北京时间（UTC+8）自然日过滤 created_at
+    const start = new Date(`${date}T00:00:00+08:00`).getTime();
+    conds.push('created_at >= ? AND created_at < ?');
+    args.push(start, start + 24 * 3600 * 1000);
+  }
+  const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+  const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM queue_tasks ${where}`, args);
+  const [rows] = await pool.query(
+    `SELECT * FROM queue_tasks ${where} ORDER BY id DESC LIMIT ? OFFSET ?`, [...args, lim, off]);
+  return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
 }
 
 export async function getQueueTask(id) {
@@ -1011,4 +1027,40 @@ export async function addQueueArtifact(id, art) {
   await pool.query('UPDATE queue_tasks SET artifacts=?, updated_at=? WHERE id=?',
     [JSON.stringify(list), Date.now(), Number(id)]);
   return list;
+}
+
+/** 删除/重排前记录 wake 结果（task-mcp 唤醒对话后回调）。 */
+export async function setQueueWake(id, { ok, detail }) {
+  const now = Date.now();
+  await pool.query(
+    'UPDATE queue_tasks SET wake_status=?, wake_detail=?, woken_at=?, updated_at=? WHERE id=?',
+    [ok ? 'ok' : 'failed', String(detail || '').slice(0, 560), ok ? now : null, now, Number(id)]);
+}
+
+/** worker 重启回收：把它名下 running 的任务退回队列（comfy_prompt_id 未上报的立即回收）。 */
+export async function recoverWorkerQueueTasks(worker) {
+  const now = Date.now();
+  const [res] = await pool.query(
+    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
+       error='worker 重启回收，重新排队', updated_at=?
+     WHERE status='running' AND worker=?`,
+    [now, String(worker || '')]);
+  return Number(res.affectedRows) || 0;
+}
+
+/** 定时 reaper：running 但长时间没进展 / 超过上限的任务退回队列重试。 */
+export async function reapStaleQueueTasks() {
+  const now = Date.now();
+  const [r1] = await pool.query(
+    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
+       error='领取后长期未提交 ComfyUI，回收重排', updated_at=?
+     WHERE status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')
+       AND updated_at < ?`,
+    [now, now - 2 * 60 * 1000]);
+  const [r2] = await pool.query(
+    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
+       error='执行超时回收重排', updated_at=?
+     WHERE status='running' AND updated_at < ?`,
+    [now, now - 4 * 3600 * 1000]);
+  return (Number(r1.affectedRows) || 0) + (Number(r2.affectedRows) || 0);
 }

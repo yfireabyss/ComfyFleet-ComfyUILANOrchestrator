@@ -44,6 +44,10 @@ const state = {
   mcps: [],
   jobs: [],
   queueTasks: [],
+  queueTotal: 0,
+  queuePage: 0,
+  queueLimit: 20,
+  queueDate: '',
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
@@ -375,7 +379,8 @@ function selectTab(tab) {
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
   saveUi();
   if (tab === 'monitor') loadSeries();
-  if (tab === 'tasks') { loadFailures(); loadQueueTasks(); }
+  if (tab === 'tasks') loadFailures();
+  if (tab === 'queue') { state.queuePage = 0; loadQueueTasks(); }
   if (tab === 'management') loadComfyMgmt();
 }
 
@@ -774,6 +779,7 @@ function renderTasks() {
     </div>`;
   }).join('') : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
 
+  if (!recent) return;
   recent.innerHTML = state.outputs.length ? state.outputs.map((it) => {
     // ⚠ 机器名用真实的（10600），不是显示名（10600 工作站）——
     // serv 的产物代理只认真实名，用显示名会 404。
@@ -1574,10 +1580,24 @@ function renderJobs() {
 
 async function loadQueueTasks() {
   try {
-    const data = await api('api/queue-tasks?limit=15');
+    const off = state.queuePage * state.queueLimit;
+    const q = new URLSearchParams({ limit: String(state.queueLimit), offset: String(off) });
+    if (state.queueDate) q.set('date', state.queueDate);
+    const data = await api('api/queue-tasks?' + q.toString());
     state.queueTasks = data.tasks || [];
+    state.queueTotal = Number(data.total) || 0;
+    const pages = Math.max(1, Math.ceil(state.queueTotal / state.queueLimit));
+    if (state.queuePage >= pages) { state.queuePage = pages - 1; return loadQueueTasks(); }
     renderQueueTasks();
+    renderQueuePager();
   } catch { /* ignore */ }
+}
+
+function renderQueuePager() {
+  const el = $('#queue-page');
+  if (!el) return;
+  const pages = Math.max(1, Math.ceil((state.queueTotal || 0) / state.queueLimit));
+  el.textContent = `第 ${state.queuePage + 1} / ${pages} 页 · 共 ${state.queueTotal || 0} 条`;
 }
 
 function renderQueueTasks() {
@@ -1585,10 +1605,7 @@ function renderQueueTasks() {
   const sum = $('#queue-summary');
   if (!box) return;
   const items = state.queueTasks || [];
-  const pending = items.filter((t) => t.status === 'pending').length;
-  const running = items.filter((t) => t.status === 'running').length;
-  const produced = items.filter((t) => t.status === 'produced').length;
-  if (sum) sum.textContent = items.length ? `待领 ${pending} · 执行中 ${running} · 待校验 ${produced}` : '';
+  if (sum) sum.textContent = state.queueTotal ? `共 ${state.queueTotal} 条` : '';
   if (!items.length) { box.innerHTML = '<p class="text-[12px] text-ios-gray">队列为空。</p>'; return; }
   const label = { pending: '待领取', running: '执行中', produced: '已产出·待校验', verified: '已验证完成', failed: '失败', cancelled: '已取消' };
   const tone = (st) => st === 'verified' ? 'text-ios-green' : (st === 'failed' ? 'text-ios-red'
@@ -1673,9 +1690,9 @@ async function poll() {
     renderAll();
     if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
-    if (state.tab === 'tasks') {
-      loadQueueTasks();
-      if (Date.now() - (state._failuresAt || 0) > 15000) loadFailures();
+    if (state.tab === 'queue') loadQueueTasks();
+    if (state.tab === 'tasks' && Date.now() - (state._failuresAt || 0) > 15000) {
+      loadFailures();
     }
     if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
@@ -1698,7 +1715,7 @@ async function boot() {
 
   // 先把上次的位置读回来，再绑定页签控件
   const ui = loadUi();
-  const VALID_TABS = ['monitor', 'tasks', 'outputs', 'management'];
+  const VALID_TABS = ['monitor', 'tasks', 'queue', 'management'];
   if (ui.tab && VALID_TABS.includes(ui.tab)) state.tab = ui.tab;
   if (ui.hostSelected) state.hostSelected = ui.hostSelected;
   if (ui.chartMachine) state.chartMachine = ui.chartMachine;
@@ -1823,22 +1840,6 @@ async function boot() {
         .catch((err) => toast(err.message, 'error'));
       return;
     }
-    if (action === 'submit-queue-task') {
-      const txt = ($('#queue-json')?.value || '').trim();
-      if (!txt) { toast('先粘贴 ComfyUI API workflow JSON', 'error'); return; }
-      let prompt;
-      try { prompt = JSON.parse(txt); } catch (err) { toast('JSON 解析失败: ' + err.message, 'error'); return; }
-      const target = ($('#queue-target-instance')?.value || '').trim();
-      const message = ($('#queue-message')?.value || '').trim();
-      api('api/queue-tasks', { method: 'POST', body: { prompt, target_instance: target, message } })
-        .then((r) => {
-          toast(`任务 #${r.id} 已提交到队列`, 'good');
-          const ta = $('#queue-json'); if (ta) ta.value = '';
-          loadQueueTasks();
-        })
-        .catch((err) => toast(err.message, 'error'));
-      return;
-    }
     if (action === 'cancel-queue-task') {
       const btn = event.target.closest('[data-action="cancel-queue-task"]');
       const id = btn?.dataset.queueId;
@@ -1849,6 +1850,19 @@ async function boot() {
       return;
     }
     if (action === 'queue-refresh') { loadQueueTasks(); return; }
+    if (action === 'queue-prev' && state.queuePage > 0) { state.queuePage -= 1; loadQueueTasks(); return; }
+    if (action === 'queue-next') {
+      const pages = Math.max(1, Math.ceil((state.queueTotal || 0) / state.queueLimit));
+      if (state.queuePage + 1 < pages) { state.queuePage += 1; loadQueueTasks(); }
+      return;
+    }
+    if (action === 'queue-date-clear') {
+      state.queueDate = '';
+      const d = $('#queue-date'); if (d) d.value = '';
+      state.queuePage = 0;
+      loadQueueTasks();
+      return;
+    }
     if (action === 'jobs-refresh') { loadComfyMgmt(); return; }
     if (action === 'toggle-auto') {
       state.auto = !state.auto;
@@ -1867,6 +1881,11 @@ async function boot() {
     renderArchive();
   });
 
+  $('#queue-date')?.addEventListener('change', (e) => {
+    state.queueDate = e.target.value || '';
+    state.queuePage = 0;
+    loadQueueTasks();
+  });
   $('#host-select')?.addEventListener('change', (e) => {
     state.hostSelected = e.target.value;
     saveUi();

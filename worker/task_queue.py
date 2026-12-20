@@ -48,10 +48,13 @@ def _tracker_busy(tracker):
     return False
 
 
-def _submit_prompt(port, prompt, worker_name, timeout=40):
+def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):
+    # ⚠ client_id 必须与 tracker 的 WebSocket client_id 一致
+    # （ComfyUI 只把 progress/execution 事件推给提交任务的 client_id；不一致 tracker 收不到事件）
+    cid = client_id or f"comfyfleet-worker-{worker_name}"
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/prompt",
-        data=json.dumps({"prompt": prompt, "client_id": f"comfyfleet-worker-{worker_name}"}).encode("utf-8"),
+        data=json.dumps({"prompt": prompt, "client_id": cid}).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace") or "{}")
@@ -67,7 +70,8 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
         task_id = task.get("id")
         port = int(cfg.get("port") or 8188)
         try:
-            resp = _submit_prompt(port, task.get("prompt"), worker_name)
+            cid = getattr(tracker, "client_id", None) or f"comfyfleet-worker-{inst}"
+            resp = _submit_prompt(port, task.get("prompt"), worker_name, client_id=cid)
         except Exception as exc:
             _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 失败: {exc}"})
             return
@@ -126,6 +130,16 @@ def _error_text(status):
     return ""
 
 
+def recover_on_start(serv, worker_name):
+    """worker 启动时让 serv 把本 worker 名下 running 的任务退回队列（worker 重启/崩溃不丢任务）。"""
+    if not serv:
+        return
+    try:
+        _http(serv, "/api/worker/queue-recover", {"worker": worker_name}, timeout=10)
+    except Exception:
+        pass
+
+
 def on_comfy_done(record, serv):
     """monitor 的 on_task_done 里调用：若该 ComfyUI 任务来自队列，上传产物并回报结果。"""
     pid = str((record or {}).get("prompt_id") or "")
@@ -141,6 +155,16 @@ def on_comfy_done(record, serv):
     with _LOCK:
         _ACTIVE.pop(inst, None)
     history = (record or {}).get("comfy_history") or {}
+    # WS execution_success 触发的 record 可能还没有 comfy_history（status/outputs）→ 直接向 ComfyUI 拉完整 history
+    if not history.get("status") or history.get("outputs") is None:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/history/{pid}", timeout=8) as r:
+                full = json.loads(r.read().decode("utf-8", "replace") or "{}")
+            entry = full.get(pid) if isinstance(full, dict) else None
+            if isinstance(entry, dict) and entry:
+                history = entry
+        except Exception:
+            pass
     status = history.get("status") or {}
     if status.get("status_str") != "success":
         err = _error_text(status) or "ComfyUI 任务失败"

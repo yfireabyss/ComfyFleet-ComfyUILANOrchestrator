@@ -773,6 +773,10 @@ def main():
         updater.startup_guard(STATE["serv_url"], STATE["name"])
         info = updater.register(STATE["serv_url"], STATE["name"])
         updater.on_started(STATE["serv_url"], STATE["name"])
+        try:
+            task_queue.recover_on_start(STATE["serv_url"], STATE["name"])
+        except Exception:
+            pass
         if updater.maybe_update(STATE["serv_url"], STATE["name"], info):
             return
 

@@ -91,10 +91,14 @@ _name_from_args = lambda: ""   # 占位，下面 main 里覆盖
 
 
 def _acquire_single_instance():
-    """只允许一个 launcher 在跑（多个 launcher 会抢 9760 端口、互相误触发回退 —— 实测踩过）。"""
+    """只允许一个 launcher 在跑（多个 launcher 会抢端口、互相误触发回退 —— 实测踩过）。
+
+    锁端口默认 9761；同机多服务（job-mcp / task-mcp）用 CF_LAUNCHER_LOCK_PORT 区分。
+    """
+    port = int(os.environ.get("CF_LAUNCHER_LOCK_PORT", "9761"))
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("127.0.0.1", 9761))
+        sock.bind(("127.0.0.1", port))
         sock.listen(1)
         return sock
     except OSError:
