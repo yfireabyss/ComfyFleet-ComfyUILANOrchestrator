@@ -42,7 +42,9 @@ class TestBridge(unittest.TestCase):
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         old = bridge.DSH_BIN
+        olddir = bridge.PROJECT_DIR
         bridge.DSH_BIN = "/bin/echo"
+        bridge.PROJECT_DIR = os.path.abspath(os.path.join(HERE, ".."))
         try:
             bridge._run(f"http://127.0.0.1:{port}",
                         {"id": 7, "worker": "10600", "instance": "4070",
@@ -50,6 +52,7 @@ class TestBridge(unittest.TestCase):
                         "/api/incidents/7/fix-result")
         finally:
             bridge.DSH_BIN = old
+            bridge.PROJECT_DIR = olddir
             srv.shutdown()
         self.assertEqual(len(RECEIVED), 1, RECEIVED)
         path, body = RECEIVED[0]
