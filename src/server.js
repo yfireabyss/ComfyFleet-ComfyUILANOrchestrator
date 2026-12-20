@@ -393,8 +393,68 @@ async function startWork(payload) {
 
 /* ---------------------------------------------------------------- routes */
 
+function workerReleaseManifest() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'worker-releases', 'manifest.json'), 'utf8'));
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch { return null; }
+}
+
 async function handleApi(req, res, url) {
   const route = url.pathname;
+
+  // ── worker 自动更新与连接登记（2026-12-20）──
+  // worker 启动时 POST /api/worker/register（带主机标识 name + 版本），
+  // serv 回最新版本信息；worker 自己下载 /api/worker/release/<file> 校验 sha256 后切换。
+  if (route === '/api/worker/register' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body?.name || '').trim();
+    if (!name) return sendJson(res, 400, { error: '缺少 name（主机标识）' });
+    try { await taskStore.workerRegister(body); } catch { /* 库暂不可用也不挡登记 */ }
+    const manifest = workerReleaseManifest();
+    const current = String(body?.version || '');
+    const out = { ok: true, version: manifest?.version || '' };
+    if (manifest && manifest.version && manifest.version !== current) {
+      out.update = true;
+      out.version = manifest.version;
+      out.url = '/api/worker/release/' + encodeURIComponent(manifest.file || '');
+      out.sha256 = manifest.sha256 || '';
+    }
+    return sendJson(res, 200, out);
+  }
+  if (route === '/api/worker/heartbeat' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { await taskStore.workerHeartbeat(String(body?.name || '')); } catch { /* 忽略 */ }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === '/api/worker/update-result' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { await taskStore.workerUpdateResult(body || {}); } catch { /* 忽略 */ }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === '/api/worker/latest' && req.method === 'GET') {
+    const manifest = workerReleaseManifest();
+    const cur = new URL(req.url, 'http://x').searchParams.get('version') || '';
+    if (!manifest) return sendJson(res, 200, { update: false, version: cur });
+    const out = { update: false, version: manifest.version || '' };
+    if (manifest.version && manifest.version !== cur) {
+      out.update = true;
+      out.url = '/api/worker/release/' + encodeURIComponent(manifest.file || '');
+      out.sha256 = manifest.sha256 || '';
+    }
+    return sendJson(res, 200, out);
+  }
+  if (route.startsWith('/api/worker/release/') && req.method === 'GET') {
+    const file = decodeURIComponent(route.slice('/api/worker/release/'.length));
+    if (!/^[\w.\-]+$/.test(file)) return sendJson(res, 400, { error: '非法文件名' });
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'worker-releases', file));
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch {
+      return sendJson(res, 404, { error: '没有这个发布文件' });
+    }
+  }
 
   if (route === '/api/state' && req.method === 'GET') {
     let config;

@@ -68,3 +68,28 @@ worker 启动连接 serv 时必须带主机标识：`--name 10600`（现有）+ 
 3. worker 自动更新（serv 发 release + manifest，worker 启动检查/下载/切换/回退/上报）
 4. web：worker 连接数量、主机信息、版本号、只显示「更新失败」
 5. 队列（serv MySQL 队列表 + worker 领任务）+ MCP 提交/校验/唤醒 + web 队列页（原建议第 1~4 步）
+
+## 五、自动更新重写（成熟方案，2026-12-20 开干）
+
+参考 GitHub 成熟做法：TUF 签名元数据/防回滚、Squirrel/Velopack 的稳定 stub、
+原子目录切换 + 健康检查回退。
+
+落地结构：
+```
+worker/
+  launcher.py                稳定入口（不随版本更新）
+  launcher_pubkey.pem        固定公钥（验签发布清单用，改它=重装）
+  current.json               {current, previous, good}
+  releases/<version>/        每个版本一份（monitor.py / comfy_tracker.py / updater.py …）
+```
+- serv 用 Ed25519 私钥签 `worker-releases/manifest.json` → `manifest.sig`
+  （字段：version / file / sha256 / released_at / expires / notes）
+- worker：拉 manifest + sig → 验签（pinned 公钥）→ 校验 expires 未过期、
+  version 严格大于当前（防回滚）→ 下载 tar.gz 校 sha256 → 解到
+  releases/<version>/ → 原子改 current.json（current=新, previous=旧, good=旧）
+  → 退出码 42 让 launcher 重启用新版本
+- 健康检查：新版本启动后 90 秒内必须在 current.json 把 good 标成自己
+  （register 成功后 mark_good）；否则 launcher 杀掉子进程、current 切回 previous、
+  向 serv 报 update-result failed
+- serv：`/api/worker/manifest.json`、`/api/worker/manifest.sig`、
+  `/api/worker/release/<file>`、register/heartbeat/update-result；worker_connections 表照旧

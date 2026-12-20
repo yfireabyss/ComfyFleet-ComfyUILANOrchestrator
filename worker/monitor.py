@@ -34,6 +34,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 import collectors  # noqa: E402
 import host_history  # noqa: E402
+import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
 import task_view  # noqa: E402
 
@@ -715,6 +716,16 @@ def main():
     STATE["collect_interval"] = max(0.5, args.interval)
     STATE["serv_url"] = (args.serv or "").strip()
     SPEECH_URL = args.speech
+
+    # worker 自动更新（serv 发版）：先检查上一轮更新是否成功（失败自动回退），
+    # 再带主机标识登记并向 serv 查最新版本；有新版就下载、校验、切换并自重启。
+    if STATE["serv_url"]:
+        if updater.startup_guard(STATE["serv_url"], STATE["name"]):
+            return
+        info = updater.register(STATE["serv_url"], STATE["name"])
+        updater.report_ok_later(STATE["serv_url"], STATE["name"])
+        if updater.maybe_update(STATE["serv_url"], STATE["name"], info):
+            return
 
     def on_task_done(record):
         """任务完成：档案永久落盘。"""

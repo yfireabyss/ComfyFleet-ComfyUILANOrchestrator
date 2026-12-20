@@ -65,6 +65,17 @@ export async function ensureSchema() {
     KEY idx_status_finished (status, finished_at),
     KEY idx_finished (finished_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // worker 连接登记（启动时 register → 记主机/版本/时间；自动更新结果也记这里）
+  await pool.query(`CREATE TABLE IF NOT EXISTS worker_connections (
+    worker VARCHAR(64) NOT NULL PRIMARY KEY,
+    hostname VARCHAR(128) NULL,
+    ip VARCHAR(64) NULL,
+    version VARCHAR(32) NULL,
+    started_at BIGINT NULL,
+    last_seen BIGINT NULL,
+    update_status VARCHAR(16) NULL,
+    update_error VARCHAR(400) NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 }
 
 function extractOutputs(rec) {
@@ -196,4 +207,40 @@ export async function getRecord(promptId) {
   );
   if (!rows.length) return null;
   try { return JSON.parse(rows[0].record); } catch { return null; }
+}
+
+/** worker 启动登记（主机标识/主机名/IP/版本）。 */
+export async function workerRegister(p) {
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO worker_connections (worker, hostname, ip, version, started_at, last_seen)
+     VALUES (?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), ip=VALUES(ip),
+       version=VALUES(version), started_at=VALUES(started_at), last_seen=VALUES(last_seen)`,
+    [String(p.name || '?'), String(p.hostname || ''), String(p.ip || ''),
+     String(p.version || ''), now, now],
+  );
+}
+
+export async function workerHeartbeat(name) {
+  await pool.query('UPDATE worker_connections SET last_seen = ? WHERE worker = ?', [Date.now(), String(name)]);
+}
+
+/** 自动更新结果：ok → 记 ok；失败 → update_status='failed' + 原因。 */
+export async function workerUpdateResult(p) {
+  const ok = p.ok === true;
+  await pool.query(
+    `UPDATE worker_connections SET update_status = ?, update_error = ?, last_seen = ? WHERE worker = ?`,
+    [ok ? 'ok' : 'failed', ok ? null : String(p.error || '').slice(0, 380), Date.now(), String(p.name || '')],
+  );
+}
+
+/** worker 连接清单（web 显示连接数/主机/版本/更新失败）。 */
+export async function queryWorkers() {
+  const [rows] = await pool.query('SELECT * FROM worker_connections ORDER BY last_seen DESC');
+  return rows.map((r) => ({
+    name: r.worker, hostname: r.hostname || '', ip: r.ip || '', version: r.version || '',
+    started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
+    update_status: r.update_status || '', update_error: r.update_error || '',
+  }));
 }
