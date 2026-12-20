@@ -5,7 +5,7 @@ DSH 的 MCP 客户端不会把对话 id 传给 MCP 服务。本模块在提交�
   2. 找最近一次调用该提交工具（submit_job / submit_task）且参数里带提交文本片段的会话
   3. 把「任务 id → 对话 id」写入本地对照表 JSON（conversation_map.json，本地日志）
   4. 调用方再把对照回填到 serv（POST /api/jobs|queue-tasks/:id/conversation）
-产物生成/任务完成后，job-mcp / task-mcp 按 serv 上的对话 id 用 --session-id 唤醒该对话。
+产物生成/任务完成后，job-mcp 按 serv 上的对话 id 用 --session-id 唤醒该对话。
 """
 import glob
 import json

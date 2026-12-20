@@ -1215,7 +1215,7 @@ export async function addQueueArtifact(id, art) {
   return list;
 }
 
-/** 删除/重排前记录 wake 结果（task-mcp 唤醒对话后回调）。 */
+/** 删除/重排前记录 wake 结果（job-mcp 唤醒对话后回调）。 */
 export async function setQueueWake(id, { ok, detail }) {
   const now = Date.now();
   await pool.query(
@@ -1391,7 +1391,7 @@ export async function listConversationMap(limit = 50) {
   return out;
 }
 
-/** job 唤醒抢占：只有 wake_status 为空时才能抢到（防止 job-mcp 与 task-mcp 重复唤醒）。 */
+/** job 唤醒抢占：只有 wake_status 为空时才能抢到（防止重复唤醒）。 */
 export async function claimJobWake(id) {
   const [res] = await pool.query(
     "UPDATE jobs SET wake_status='waking' WHERE id=? AND (wake_status IS NULL OR wake_status='')",

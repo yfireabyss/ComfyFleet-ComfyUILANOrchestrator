@@ -569,33 +569,6 @@ async function handleApi(req, res, url) {
     catch (err) { return sendJson(res, 500, { error: `MCP 列表读取失败：${String(err)}` }); }
   }
 
-  // ── task-mcp（生成任务提交 MCP）的发布链路：签名清单 + 发布包 ──
-  if (route === '/api/task-mcp/manifest.json' && req.method === 'GET') {
-    try {
-      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', 'manifest.json'));
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
-      return res.end(data);
-    } catch { return sendJson(res, 404, { error: '没有 task-mcp 发布清单' }); }
-  }
-  if (route === '/api/task-mcp/manifest.sig' && req.method === 'GET') {
-    try {
-      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', 'manifest.json'));
-      const sig = signWorkerManifest(data);
-      if (!sig) return sendJson(res, 500, { error: '没有签名密钥' });
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(sig), 'Cache-Control': 'no-store' });
-      return res.end(sig);
-    } catch { return sendJson(res, 404, { error: '没有 task-mcp 发布清单' }); }
-  }
-  if (route.startsWith('/api/task-mcp/release/') && req.method === 'GET') {
-    const file = decodeURIComponent(route.slice('/api/task-mcp/release/'.length));
-    if (!/^[\w.\-]+$/.test(file)) return sendJson(res, 400, { error: '非法文件名' });
-    try {
-      const data = fs.readFileSync(path.join(APP_ROOT, 'task-mcp-releases', file));
-      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
-      return res.end(data);
-    } catch { return sendJson(res, 404, { error: '没有这个 task-mcp 发布文件' }); }
-  }
-
   // ── MCP 修复服务的发布链路（与 worker 同样的签名清单 + 发布包；本机 dev 上的 MCP 服务自动更新）──
   if (route === '/api/mcp/manifest.json' && req.method === 'GET') {
     try {
@@ -1990,7 +1963,7 @@ export function createServer() {
     taskStore.reapStaleJobs().catch(() => {});
   }, 60 * 1000);
   if (reaper.unref) reaper.unref();
-  // 服务看门狗：worker / job-mcp 连接超过 10 分钟没有心跳 → 调 task-mcp /recover 主动拉起对应服务
+  // 服务看门狗：worker / job-mcp 连接超过 10 分钟没有心跳 → 调 job-mcp /recover 主动拉起对应服务
   const WATCHDOG_DOWN_MS = Number(process.env.CF_WATCHDOG_DOWN_MS || 10 * 60 * 1000);
   const RECOVER_URL = process.env.CF_RECOVER_URL || 'http://192.168.188.108:8799/recover';
   const _recoverAt = new Map();
@@ -2032,7 +2005,7 @@ export function createServer() {
     try {
       const apiToken = getApiToken();
       // 自动更新用的公开只读路由（旧版 worker/mcp 拉新版时需要，否则改 token 后无法自更新）
-      const publicRelease = req.method === 'GET' && /^\/api\/(mcp|task-mcp|worker)\/(manifest\.(json|sig)|release\/)/.test(url.pathname);
+      const publicRelease = req.method === 'GET' && /^\/api\/(mcp|worker)\/(manifest\.(json|sig)|release\/)/.test(url.pathname);
       if (apiToken && url.pathname.startsWith('/api/') && !publicRelease && !tokenAuthorized(req, url, apiToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: '未授权：缺少或错误的 X-CF-Token（从 ~/.cf-token 或网页登录态获取）' }));

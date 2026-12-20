@@ -1,4 +1,4 @@
-"""task-mcp：ComfyFleet 生成任务提交 MCP 服务（dev 本机，:8800）。
+"""生成任务工具模块（已合并进 job-mcp：submit_task/list_tasks/get_task/产物校验与唤醒）。
 
 一、MCP Streamable HTTP（/mcp，JSON-RPC 2.0）工具：
    submit_task(prompt, target_worker?, target_instance?, message?, conversation_id?, max_attempts?)
@@ -12,7 +12,7 @@
              `dsh --profile headless --json --session-id <conv> "系统通知：…"`
              → POST /api/queue-tasks/<id>/wake {ok, detail}
         fail → serv 按重试次数退回 pending 或标 failed
-三、启动登记/心跳 serv；自动更新走签名清单（CF_UPDATE_BASE=/api/task-mcp）
+三、启动登记/心跳 serv；自动更新走签名清单（CF_UPDATE_BASE=/api/mcp）
 """
 import json
 import os
@@ -30,7 +30,7 @@ PROJECT_DIR = os.environ.get("CF_PROJECT_DIR", "/home/fireabyss/31-Projects/comf
 SERV = os.environ.get("CF_SERV_URL", "http://127.0.0.1:8787")
 PORT = int(os.environ.get("CF_TASK_MCP_PORT", "8800"))
 DSH_BIN = os.environ.get("CF_DSH_BIN") or shutil.which("dsh") or "dsh"
-SERVER_NAME = os.environ.get("CF_MCP_NAME", "task-mcp")
+SERVER_NAME = os.environ.get("CF_MCP_NAME", "job-mcp")
 VALID_INTERVAL = float(os.environ.get("CF_TASK_VALIDATE_INTERVAL", "4"))
 WAKE_TIMEOUT = int(os.environ.get("CF_WAKE_TIMEOUT", "600"))
 
@@ -47,7 +47,7 @@ def recover_service(target, name=""):
                                capture_output=True, text=True, timeout=60)
             ok = r.returncode == 0
             msg = ((r.stdout or "") + (r.stderr or "")).strip()[:300] or ("已重启 job-mcp" if ok else f"rc={r.returncode}")
-            print(f"[task-mcp] recover job-mcp ok={ok} {msg[:120]}", flush=True)
+            print(f"[job-mcp] recover job-mcp ok={ok} {msg[:120]}", flush=True)
             return ok, msg
         if target == "worker":
             ssh = _sh.which("ssh") or "/usr/bin/ssh"
@@ -57,11 +57,11 @@ def recover_service(target, name=""):
                                capture_output=True, text=True, timeout=90)
             ok = r.returncode == 0
             msg = ((r.stdout or "") + (r.stderr or "")).strip()[:300] or ("已重启 worker" if ok else f"rc={r.returncode}")
-            print(f"[task-mcp] recover worker ok={ok} {msg[:120]}", flush=True)
+            print(f"[job-mcp] recover worker ok={ok} {msg[:120]}", flush=True)
             return ok, msg
         return False, f"unknown target: {target}"
     except Exception as exc:
-        print(f"[task-mcp] recover {target} 失败: {exc}", flush=True)
+        print(f"[job-mcp] recover {target} 失败: {exc}", flush=True)
         return False, f"恢复失败: {exc}"
 
 
@@ -181,7 +181,7 @@ def validate_task(task):
         if not ok:
             return False, f"产物 {name} 不合法：{why}"
         if ffprobe and ext in (".mp4", ".webm", ".mkv", ".mov", ".m4a", ".mp3", ".wav", ".png", ".jpg", ".jpeg", ".webp"):
-            tmp = f"/tmp/task-mcp-{task.get('id')}-{a.get('name') or 'a'}"
+            tmp = f"/tmp/job-mcp-{task.get('id')}-{a.get('name') or 'a'}"
             try:
                 with open(tmp, "wb") as fh:
                     fh.write(blob)
@@ -311,13 +311,13 @@ def _wake_jobs_once():
             if not claim.get("claimed"):
                 continue
             wok, wd = _wake_conversation_job(job)
-            print(f"[task-mcp] job #{job['id']} 兜底唤醒 ok={wok} {str(wd)[:120]}", flush=True)
+            print(f"[job-mcp] job #{job['id']} 兜底唤醒 ok={wok} {str(wd)[:120]}", flush=True)
             try:
                 _serv("POST", f"/api/jobs/{int(job['id'])}/wake", {"ok": wok, "detail": wd}, timeout=10)
             except Exception:
                 pass
         except Exception as exc:
-            print(f"[task-mcp] job 兜底唤醒异常: {exc}", flush=True)
+            print(f"[job-mcp] job 兜底唤醒异常: {exc}", flush=True)
 
 
 def _wake_conversation_job(job):
@@ -349,22 +349,22 @@ def _validate_loop():
                         continue
                     _seen.add(tid)
                 ok, reason = validate_task(task)
-                print(f"[task-mcp] task #{tid} validate ok={ok} {reason}", flush=True)
+                print(f"[job-mcp] task #{tid} validate ok={ok} {reason}", flush=True)
                 try:
                     _serv("POST", f"/api/queue-tasks/{tid}/verify", {"ok": ok, "reason": reason})
                 except Exception as exc:
-                    print(f"[task-mcp] task #{tid} verify 上报失败: {exc}", flush=True)
+                    print(f"[job-mcp] task #{tid} verify 上报失败: {exc}", flush=True)
                 if not ok:
                     continue
                 if task.get("conversation_id"):
                     wok, wdetail = wake_conversation(task)
-                    print(f"[task-mcp] task #{tid} wake ok={wok} {str(wdetail)[:140]}", flush=True)
+                    print(f"[job-mcp] task #{tid} wake ok={wok} {str(wdetail)[:140]}", flush=True)
                     try:
                         _serv("POST", f"/api/queue-tasks/{tid}/wake", {"ok": wok, "detail": wdetail})
                     except Exception as exc:
-                        print(f"[task-mcp] task #{tid} wake 上报失败: {exc}", flush=True)
+                        print(f"[job-mcp] task #{tid} wake 上报失败: {exc}", flush=True)
         except Exception as exc:
-            print(f"[task-mcp] validator err: {exc}", flush=True)
+            print(f"[job-mcp] validator err: {exc}", flush=True)
         try:
             _wake_jobs_once()
         except Exception:
@@ -377,7 +377,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 领取后提交 ComfyUI，产物上传 serv）。产物生成并通过校验后，task-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（不填则无法通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 领取后提交 ComfyUI，产物上传 serv）。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（不填则无法通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -442,9 +442,9 @@ def _call_tool(name, args):
                         int(r["id"]), extra={"message": msg[:60]})
                     if conv:
                         r["conversation_id"] = conv
-                        print(f"[task-mcp] task #{r['id']} 自动关联对话 {conv}", flush=True)
+                        print(f"[job-mcp] task #{r['id']} 自动关联对话 {conv}", flush=True)
                 except Exception as exc:
-                    print(f"[task-mcp] 自动发现提交对话失败: {exc}", flush=True)
+                    print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
             return _tool_result(json.dumps(r, ensure_ascii=False))
         if name == "list_tasks":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
@@ -556,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     serv = os.environ.get("CF_SERV_URL", SERV)
-    name = os.environ.get("CF_MCP_NAME", "task-mcp")
+    name = os.environ.get("CF_MCP_NAME", "job-mcp")
     try:
         import updater
         updater.on_started(serv, name)
@@ -564,10 +564,10 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:
-        print(f"[task-mcp] 自动更新检查失败: {exc}", flush=True)
+        print(f"[job-mcp] 自动更新检查失败: {exc}", flush=True)
     _register(serv, name)
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     threading.Thread(target=_validate_loop, daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
-    print(f"[task-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv}", flush=True)
+    print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()
