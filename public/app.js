@@ -739,13 +739,12 @@ function comfyProgressBlock(machine, comfy) {
   if (pct === null || pct === undefined) {
     const spent = cur?.elapsed_s;
     const phase = cur?.phase || '执行中';
-    const samplePart = (eta.breakdown || []).find((b) => b.phase === '采样');
-    const frameMatch = String(samplePart?.detail || '').match(/(\d+)\s*帧/);
-    const totalFrames = frameMatch ? frameMatch[1] : null;
     progressText = phase === '采样'
-      ? `采样中 · 等待进度检测${totalFrames ? `（共 ${totalFrames} 帧）` : ''} · 已用 ${fmtDuration(spent)}`
-      : `${esc(phase)} · 已用 ${fmtDuration(spent)}${totalFrames ? ` · 共 ${totalFrames} 帧` : ''}`;
+      ? `采样中 · 等待进度检测 · 已用 ${fmtDuration(spent)}`
+      : `${esc(phase)} · 已用 ${fmtDuration(spent)}`;
     pct = 0;
+  } else if (cur.total_steps) {
+    progressText = `采样 ${cur.cur_step ?? 0}/${cur.total_steps} 步 · ${pct}%`;
   } else if (cur.step !== null && cur.step !== undefined && cur.steps) {
     progressText = `${cur.step}/${cur.steps} ${esc(cur.unit || '步')} · ${pct}%`;
   } else {
@@ -1612,7 +1611,7 @@ function renderQueuePager() {
 const QUEUE_STATUS = {
   pending: { label: '待领取', bg: '#8e8e93' },
   locked: { label: '已锁定', bg: '#ff9f0a' },
-  running: { label: '正在执行', bg: '#0a84ff' },
+  running: { label: '执行中', bg: '#0a84ff' },
   produced: { label: '待校验', bg: '#5e5ce6' },
   verified: { label: '已完成', bg: '#34c759' },
   done: { label: '已完成', bg: '#34c759' },

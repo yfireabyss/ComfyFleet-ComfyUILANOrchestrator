@@ -832,6 +832,15 @@ class ComfyTracker:
                     self.current["step"] = value
                     self.current["steps"] = maximum
                     self.current["percent"] = round((value / maximum) * 100, 1)
+                    # 进度事件的 value/max 对 H3 是「帧」不是采样步数：用任务图 steps 换算成步数
+                    _total_steps = self._graph_steps()
+                    if _total_steps and maximum > _total_steps:
+                        self.current["unit"] = "步"
+                        self.current["total_steps"] = _total_steps
+                        self.current["cur_step"] = min(_total_steps, int(round((value / maximum) * _total_steps)))
+                    else:
+                        self.current.pop("total_steps", None)
+                        self.current.pop("cur_step", None)
                     if not self.sampling_start:
                         self.sampling_start = int(time.time() * 1000)
                     # 采样步的时间戳：走到第 2 步就能算出「每步多久」，
@@ -1534,6 +1543,18 @@ class ComfyTracker:
                 if pair not in meta["size"]:
                     meta["size"].append(pair)
         return meta
+
+    def _graph_steps(self):
+        """从任务图里取采样步数（BasicScheduler/KSampler 的 inputs.steps）。"""
+        g = getattr(self, "task_graph", None) or getattr(self, "graph", None) or {}
+        for n in (g or {}).values():
+            if not isinstance(n, dict):
+                continue
+            inp = n.get("inputs") or {}
+            st = inp.get("steps")
+            if isinstance(st, (int, float)) and st >= 2:
+                return int(st)
+        return 0
 
     def _class_of(self, node_id):
         """节点 id → class_type。

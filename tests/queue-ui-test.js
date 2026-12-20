@@ -76,10 +76,10 @@ console.log('【三】job 与显卡任务状态标签区分');
   api.renderQueueTasks();
   const html = env.els['queue-task-list'].innerHTML;
   const stats = env.els['queue-stats'].innerHTML;
-  check('显卡任务 running → 正在执行', html.includes('正在执行') && html.includes('#1'));
+  check('显卡任务 running → 执行中', html.includes('执行中') && html.includes('#1'));
   check('job running → 对话执行中', html.includes('对话执行中') && html.includes('job#5'));
   check('job pending → 待执行', html.includes('待执行'));
-  check('统计分开：正在执行 1 与 对话执行中 1', stats.includes('正在执行 1') && stats.includes('对话执行中 1'), stats.replace(/<[^>]+>/g, ' '));
+  check('统计分开：执行中 1 与 对话执行中 1', stats.includes('执行中 1') && stats.includes('对话执行中 1'), stats.replace(/<[^>]+>/g, ' '));
 }
 
 console.log('【四】已完成带产物才有「预览产物」按钮');
