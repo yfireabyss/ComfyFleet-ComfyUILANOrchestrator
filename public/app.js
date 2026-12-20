@@ -44,6 +44,7 @@ const state = {
   launchConfigs: [],
   restartCommands: [],
   hangAlerts: [],
+  incidents: [],
   manifest: null,
   // 这次会话里已经点过重跑的 prompt_id —— 避免重复提交
   rerunSent: new Set(),
@@ -1384,16 +1385,19 @@ function renderWorkerEvents() {
 
 async function loadComfyMgmt() {
   try {
-    const [cfgs, cmds, hangs] = await Promise.all([
+    const [cfgs, cmds, hangs, incs] = await Promise.all([
       api('api/comfy-launch-configs'),
       api('api/comfy-restart-commands?worker=&limit=12'),
       api('api/hang-alerts?limit=12').catch(() => ({ items: [] })),
+      api('api/incidents?limit=10').catch(() => ({ items: [] })),
     ]);
     state.launchConfigs = cfgs.configs || [];
     state.restartCommands = cmds.commands || [];
     state.hangAlerts = hangs.items || [];
+    state.incidents = incs.items || [];
     renderComfyMgmt();
     renderHangAlerts();
+    renderIncidents();
   } catch {
     /* 忽略，下次轮询再试 */
   }
@@ -1425,9 +1429,15 @@ function renderComfyMgmt() {
     const cmdTone = lastCmd
       ? (lastCmd.status === 'failed' ? 'text-ios-red' : lastCmd.status === 'done' ? 'text-ios-green' : 'text-ios-gray')
       : '';
+    // 实例的 GPU 绑定（来自 worker 登记的 comfy_instances.json；5060ti 用 CUDA_VISIBLE_DEVICES=1）
+    const conn = (state.workerConns || []).find((c) => c.name === worker) || {};
+    const meta = (conn.instances || {})[instance] || {};
+    const gpuBind = meta.cuda !== undefined && meta.cuda !== null
+      ? `CUDA_VISIBLE_DEVICES=${meta.cuda}` : '';
     return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-2" data-cfg-key="${esc(key)}">
       <div class="flex flex-wrap items-center gap-2">
         <span class="font-medium text-[13px]">${esc(workerLabel)} · ${esc(instance)}</span>
+        ${gpuBind ? `<span class="text-[11px] text-ios-green font-mono">${esc(gpuBind)}</span>` : ''}
         <span class="text-[11px] text-ios-gray">生效版本：${active ? esc(active.name) : '未设置'}</span>
         ${lastCmd ? `<span class="text-[11px] ${cmdTone}">重启：${esc(lastCmd.status)}${lastCmd.message ? ' · ' + esc(lastCmd.message) : ''}</span>` : ''}
       </div>
@@ -1466,6 +1476,36 @@ function renderHangAlerts() {
       <span class="text-ios-gray">GPU ${esc(String(a.util_pct ?? '—'))}% / 显存 ${esc(String(a.mem_pct ?? '—'))}% · 功耗 ${esc(String(a.power_w ?? '—'))}/${esc(String(a.power_limit_w ?? '—'))}W</span>
       ${a.prompt_id ? `<span class="font-mono text-[10px] text-ios-gray">${esc(a.prompt_id.slice(0, 8))}</span>` : ''}
       <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}${end ? ' → ' + esc(end) : ''}</span>
+    </div>`;
+  }).join('');
+}
+
+function renderIncidents() {
+  const box = $('#incident-list');
+  const sum = $('#incident-summary');
+  if (!box) return;
+  const items = state.incidents || [];
+  const label = { pending: '待修复', fixing: '修复中', fixed: '已修复', failed: '修复失败' };
+  const pendingN = items.filter((x) => x.status === 'pending').length;
+  const fixingN = items.filter((x) => x.status === 'fixing').length;
+  const fixedN = items.filter((x) => x.status === 'fixed').length;
+  if (sum) sum.textContent = items.length ? `待修复 ${pendingN} · 修复中 ${fixingN} · 已修复 ${fixedN}` : '';
+  if (!items.length) {
+    box.innerHTML = '<p class="text-[12px] text-ios-gray">暂无报错修复记录。</p>';
+    return;
+  }
+  box.innerHTML = items.map((it) => {
+    const t = it.created_at ? new Date(it.created_at).toLocaleString('zh-CN') : '';
+    const tone = it.status === 'fixed' ? 'text-ios-green' : (it.status === 'failed' ? 'text-ios-red' : 'text-ios-gray');
+    return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5 space-y-1">
+      <div class="flex flex-wrap items-baseline gap-2 text-[12px]">
+        <span class="font-medium">${esc(it.worker || '')}${it.instance ? ' · ' + esc(it.instance) : ''}</span>
+        <span class="font-mono text-[11px]">${esc((it.prompt_id || '').slice(0, 8))}</span>
+        <span class="${tone}">${esc(label[it.status] || it.status)}</span>
+        <span class="ml-auto font-mono text-[10px] text-ios-gray">${esc(t)}</span>
+      </div>
+      <div class="text-[11px] text-ios-gray break-all">${esc((it.error || '').slice(0, 200))}</div>
+      ${it.summary ? `<div class="text-[11px] text-ios-gray break-all">修复反馈：${esc(it.summary.slice(0, 300))}</div>` : ''}
     </div>`;
   }).join('');
 }

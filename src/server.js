@@ -17,8 +17,10 @@ import {
 import { DEFAULT_PORTS, scan } from './discover.js';
 import { FleetSupervisor } from './fleet.js';
 import * as taskStore from './store.js';
+import * as fixer from './fixer.js';
 import { HangWatcher } from './hang.js';
 import { APP_ROOT, FLEET_PATH, JOBS_DIR, PUBLIC_DIR, UI_STATE_PATH, UPLOAD_DIR, WORKFLOW_DIR } from './paths.js';
+fixer.configureFixer(APP_ROOT);
 import { pick } from './picker.js';
 import { checkMachine, describeMissing, summarize } from './preflight.js';
 import { restartMachine } from './restart.js';
@@ -441,6 +443,33 @@ async function handleApi(req, res, url) {
   // ── worker 自动更新与连接登记（2026-12-20）──
   // worker 启动时 POST /api/worker/register（带主机标识 name + 版本），
   // serv 回最新版本信息；worker 自己下载 /api/worker/release/<file> 校验 sha256 后切换。
+  // ── MCP 修复服务的发布链路（与 worker 同样的签名清单 + 发布包；本机 dev 上的 MCP 服务自动更新）──
+  if (route === '/api/mcp/manifest.json' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'mcp-releases', 'manifest.json'));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '没有 MCP 发布清单' }); }
+  }
+  if (route === '/api/mcp/manifest.sig' && req.method === 'GET') {
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'mcp-releases', 'manifest.json'));
+      const sig = signWorkerManifest(data);
+      if (!sig) return sendJson(res, 500, { error: '没有签名密钥' });
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(sig), 'Cache-Control': 'no-store' });
+      return res.end(sig);
+    } catch { return sendJson(res, 404, { error: '没有 MCP 发布清单' }); }
+  }
+  if (route.startsWith('/api/mcp/release/') && req.method === 'GET') {
+    const file = decodeURIComponent(route.slice('/api/mcp/release/'.length));
+    if (!/^[\w.\-]+$/.test(file)) return sendJson(res, 400, { error: '非法文件名' });
+    try {
+      const data = fs.readFileSync(path.join(APP_ROOT, 'mcp-releases', file));
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      return res.end(data);
+    } catch { return sendJson(res, 404, { error: '没有这个 MCP 发布文件' }); }
+  }
+
   if (route === '/api/worker/register' && req.method === 'POST') {
     const body = await readBody(req);
     const name = String(body?.name || '').trim();
@@ -689,6 +718,26 @@ async function handleApi(req, res, url) {
   // ── 监控 API ─────────────────────────────────────────────────────────
   // 标准 REST：客户端要数据就来拿，服务端不主动推。
   // 资源层级：/api/machines → /api/machines/:name → /api/machines/:name/xxx
+  // ── ComfyUI 报错自动修复事件（DSH goal 修复桥） ──
+  if (route === '/api/incidents' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, { items: await taskStore.listErrorIncidents(u.searchParams.get('limit') || 20) });
+    } catch (err) { return sendJson(res, 500, { error: `错误事件读取失败：${String(err)}` }); }
+  }
+  // 桥修复完成后回调：POST /api/incidents/:id/fix-result { ok, summary, session }
+  if (route.startsWith('/api/incidents/') && route.endsWith('/fix-result') && req.method === 'POST') {
+    const id = Number(route.slice('/api/incidents/'.length, -'/fix-result'.length));
+    const b = await readBody(req);
+    if (!Number.isFinite(id) || id <= 0) return sendJson(res, 400, { error: '非法事件 id' });
+    try {
+      await taskStore.setIncidentStatus(id, b?.ok === true ? 'fixed' : 'failed', {
+        summary: String(b?.summary || ''), session: String(b?.session || ''),
+      });
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: `修复结果写入失败：${String(err)}` }); }
+  }
+
   // GET /api/hang-alerts —— 假死预警记录
   if (route === '/api/hang-alerts' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
@@ -962,10 +1011,32 @@ async function handleApi(req, res, url) {
     }
     try {
       await taskStore.upsertRecord(worker, rec, body?.dismissed === true);
-      return sendJson(res, 200, { ok: true, prompt_id: rec.prompt_id });
     } catch (err) {
       return sendJson(res, 500, { error: `任务入库失败：${String(err)}` });
     }
+    // ComfyUI 报错 → 记一条错误事件 → 触发 DSH goal 修复对话（桥回调 fix-result 反馈）
+    if (rec?.comfy_history?.status?.status_str === 'error') {
+      try {
+        const msgs = rec.comfy_history.status.messages || [];
+        let errText = '';
+        for (const ev of msgs) {
+          if (Array.isArray(ev) && ev[0] === 'execution_error') {
+            errText = `${ev[1]?.node_type || ''}：${ev[1]?.exception_message || ''}`.slice(0, 700);
+            break;
+          }
+        }
+        if (!errText) errText = 'ComfyUI 任务执行失败';
+        const inc = await taskStore.recordErrorIncident({
+          worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText,
+        });
+        if (inc.isNew) {
+          fixer.triggerFix({
+            id: inc.id, worker, instance: rec.instance || '', prompt_id: rec.prompt_id, error: errText,
+          }).catch(() => {});
+        }
+      } catch { /* 事件记录失败不影响任务入库 */ }
+    }
+    return sendJson(res, 200, { ok: true, prompt_id: rec.prompt_id });
   }
 
   // GET /api/outputs —— 历史产物列表（分页）。读 serv 的 MySQL（任务管理在 serv）。

@@ -74,8 +74,10 @@ export async function ensureSchema() {
     started_at BIGINT NULL,
     last_seen BIGINT NULL,
     update_status VARCHAR(16) NULL,
-    update_error VARCHAR(400) NULL
+    update_error VARCHAR(400) NULL,
+    instances LONGTEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  try { await pool.query('ALTER TABLE worker_connections ADD COLUMN instances LONGTEXT NULL'); } catch { /* 已有 */ }
   // worker 连接/更新历史事件（上线、更新成功/失败）
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_connection_events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -133,6 +135,22 @@ export async function ensureSchema() {
     detail VARCHAR(400) NULL,
     KEY idx_worker (worker),
     KEY idx_active (active)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // ComfyUI 报错 → 自动拉起 DSH 对话修复的事件记录
+  await pool.query(`CREATE TABLE IF NOT EXISTS comfy_error_incidents (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    instance VARCHAR(32) NULL,
+    prompt_id VARCHAR(64) NULL,
+    error VARCHAR(800) NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    dsh_session VARCHAR(128) NULL,
+    summary VARCHAR(800) NULL,
+    created_at BIGINT NULL,
+    updated_at BIGINT NULL,
+    fixed_at BIGINT NULL,
+    KEY idx_prompt (prompt_id),
+    KEY idx_status (status)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // worker 上报的显卡 ComfyUI 队列快照（按 prompt_id 去重，已存在直接丢弃）
   await pool.query(`CREATE TABLE IF NOT EXISTS comfy_queue_seen (
@@ -280,13 +298,15 @@ export async function getRecord(promptId) {
 /** worker 启动登记（主机标识/主机名/IP/版本）。 */
 export async function workerRegister(p) {
   const now = Date.now();
+  const instances = p?.instances && typeof p.instances === 'object' ? JSON.stringify(p.instances) : null;
   await pool.query(
-    `INSERT INTO worker_connections (worker, hostname, ip, version, started_at, last_seen)
-     VALUES (?,?,?,?,?,?)
+    `INSERT INTO worker_connections (worker, hostname, ip, version, started_at, last_seen, instances)
+     VALUES (?,?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), ip=VALUES(ip),
-       version=VALUES(version), started_at=VALUES(started_at), last_seen=VALUES(last_seen)`,
+       version=VALUES(version), started_at=VALUES(started_at), last_seen=VALUES(last_seen),
+       instances=COALESCE(VALUES(instances), instances)`,
     [String(p.name || '?'), String(p.hostname || ''), String(p.ip || ''),
-     String(p.version || ''), now, now],
+     String(p.version || ''), now, now, instances],
   );
   await pool.query(
     'INSERT INTO worker_connection_events (worker, event, detail, at) VALUES (?,?,?,?)',
@@ -326,6 +346,7 @@ export async function queryWorkers() {
     name: r.worker, hostname: r.hostname || '', ip: r.ip || '', version: r.version || '',
     started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
     update_status: r.update_status || '', update_error: r.update_error || '',
+    instances: (() => { try { return JSON.parse(r.instances || '{}'); } catch { return {}; } })(),
   }));
 }
 
@@ -559,5 +580,41 @@ export async function listHangAlerts(limit = 20) {
     util_pct: r.util_pct, mem_pct: r.mem_pct, power_w: r.power_w, power_limit_w: r.power_limit_w,
     detected_at: Number(r.detected_at) || 0, last_seen_at: Number(r.last_seen_at) || 0,
     ended_at: Number(r.ended_at) || 0, active: !!r.active, detail: r.detail || '',
+  }));
+}
+
+// ───────────────────────────── ComfyUI 报错自动修复事件 ─────────────────────────────
+
+/** 记一条报错事件（同一 prompt_id 只记一次）。返回 { id, isNew }。 */
+export async function recordErrorIncident({ worker, instance, prompt_id, error }) {
+  const pid = String(prompt_id || '').trim();
+  if (!pid) return { id: 0, isNew: false };
+  const [rows] = await pool.query('SELECT id FROM comfy_error_incidents WHERE prompt_id=? LIMIT 1', [pid]);
+  if (rows.length) return { id: Number(rows[0].id), isNew: false };
+  const now = Date.now();
+  const [res] = await pool.query(
+    `INSERT INTO comfy_error_incidents (worker, instance, prompt_id, error, status, created_at, updated_at)
+     VALUES (?,?,?,?, 'pending', ?, ?)`,
+    [String(worker || ''), String(instance || ''), pid, String(error || '').slice(0, 780), now, now]);
+  return { id: Number(res.insertId), isNew: true };
+}
+
+export async function setIncidentStatus(id, status, extra = {}) {
+  const ok = { status, updated_at: Date.now() };
+  if (extra.summary !== undefined) ok.summary = String(extra.summary || '').slice(0, 780);
+  if (extra.session !== undefined) ok.dsh_session = String(extra.session || '').slice(0, 120);
+  if (status === 'fixed') ok.fixed_at = Date.now();
+  const cols = Object.keys(ok).map((k) => `${k}=?`).join(', ');
+  await pool.query(`UPDATE comfy_error_incidents SET ${cols} WHERE id=?`,
+    [...Object.values(ok), Number(id)]);
+}
+
+export async function listErrorIncidents(limit = 20) {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const [rows] = await pool.query('SELECT * FROM comfy_error_incidents ORDER BY id DESC LIMIT ?', [lim]);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker || '', instance: r.instance || '', prompt_id: r.prompt_id || '',
+    error: r.error || '', status: r.status || '', dsh_session: r.dsh_session || '', summary: r.summary || '',
+    created_at: Number(r.created_at) || 0, updated_at: Number(r.updated_at) || 0, fixed_at: Number(r.fixed_at) || 0,
   }));
 }

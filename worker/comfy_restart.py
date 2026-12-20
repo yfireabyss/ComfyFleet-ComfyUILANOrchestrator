@@ -127,7 +127,17 @@ def execute(serv, worker_name, cmd):
         report("running", f"开始重启 {inst}")
         cfg = _instances().get(inst, {})
         workdir = cfg.get("dir") or ""
-        args = _split_args(args_str)
+        raw_args = _split_args(args_str)
+        # 显卡绑定等环境变量可直接写进启动参数：`CUDA_VISIBLE_DEVICES=1 --port 8189 ...`
+        env_tokens = {}
+        args = []
+        for tok in raw_args:
+            if "=" in tok and not tok.startswith("-"):
+                k, v = tok.split("=", 1)
+                if k and k.replace("_", "").isalnum() and k.upper() == k:
+                    env_tokens[k] = v
+                    continue
+            args.append(tok)
         port = _port_from(args, int(cfg.get("port") or 8188))
         # 1) 停旧进程
         old = _pids_on_port(port)
@@ -144,6 +154,7 @@ def execute(serv, worker_name, cmd):
         env = os.environ.copy()
         if cfg.get("cuda") is not None:
             env["CUDA_VISIBLE_DEVICES"] = str(cfg["cuda"])
+        env.update(env_tokens)   # 启动参数里的 KEY=VALUE 优先级更高（显卡绑定以参数为准）
         env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
         logdir = os.path.join(_worker_root(), "logs")
         os.makedirs(logdir, exist_ok=True)

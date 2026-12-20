@@ -207,6 +207,15 @@
       <div id="hang-list" class="space-y-2 p-4 pt-0"></div>
     </div>
 
+    <!-- ComfyUI 报错自动修复 -->
+    <div class="card" id="incident-card">
+      <div class="card-head">
+        <h2 class="card-title">ComfyUI 报错自动修复 <span id="incident-summary" class="font-normal text-ios-gray"></span></h2>
+        <p class="card-sub">任务报错时 serv 自动拉起 DSH 会话（goal 模式）修复；完成后反馈到这里。</p>
+      </div>
+      <div id="incident-list" class="space-y-2 p-4 pt-0"></div>
+    </div>
+
     <!-- 连接与更新历史 -->
     <div class="card" id="worker-events-card">
       <div class="card-head">
@@ -228,10 +237,6 @@
       </div>
       <span class="font-mono text-[11px] text-ios-gray" id="self-url">—</span>
     </div>
-    <div class="mt-2 space-y-0.5 text-[11px] leading-relaxed text-ios-gray">
-      <p>本页数据来自 serv 的 REST API（/api/machines、/api/outputs、/api/failures、/api/tasks、/api/workers），每 3 秒拉一次</p>
-      <p>接口清单见 <span class="font-mono">/api/health</span> 与项目里的 <span class="font-mono">docs/api.md</span></p>
-    </div>
   </div>
 </footer>
 
@@ -239,6 +244,6 @@
 <div id="modal-root"></div>
 <div id="toasts" class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4"></div>
 
-<script type="module" src="app.js?v=20261220-1045"></script>
+<script type="module" src="app.js?v=20261220-1145"></script>
 </body>
 </html>

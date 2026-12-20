@@ -1,0 +1,23 @@
+# ComfyFleet serv 容器运行（在 t430 上：docker compose -f deploy/docker-compose.yml up -d）
+# - host 网络：容器内 127.0.0.1 可直接连本机 MySQL / Redis，worker 也能访问 8787
+# - config/ 与 worker-releases/ 挂载宿主目录（签名密钥、MySQL 凭据、发布包不进镜像）
+# - /var/run/docker.sock：serv 里重启/管理本机容器（可选）
+services:
+  serv:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: comfyfleet-serv:latest
+    container_name: comfyfleet-serv
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - NODE_ENV=production
+      - CF_MYSQL_HOST=127.0.0.1
+    volumes:
+      - ../config:/app/config
+      - ../worker-releases:/app/worker-releases
+      - ../history:/app/history
+      - ../jobs:/app/jobs
+      - ../uploads:/app/uploads
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -31,6 +31,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESTART_CODE = 42
+UPDATE_BASE = os.environ.get("CF_UPDATE_BASE", "/api/worker").rstrip("/")
 
 
 def _log(msg):
@@ -154,10 +155,19 @@ def register(serv, name):
             ip = socket.gethostbyname(socket.gethostname())
         except Exception:
             ip = ""
+    # 实例 → GPU 绑定 / 端口（来自本地 comfy_instances.json；管理页显示用）
+    instances = {}
+    try:
+        import comfy_restart
+        for k, v in (comfy_restart._instances() or {}).items():
+            if isinstance(v, dict):
+                instances[k] = {"cuda": v.get("cuda"), "port": v.get("port")}
+    except Exception:
+        pass
     try:
         return _http_json(serv.rstrip("/") + "/api/worker/register",
                           {"name": name, "hostname": socket.gethostname(),
-                           "ip": ip, "version": VERSION}, timeout=10)
+                           "ip": ip, "version": VERSION, "instances": instances}, timeout=10)
     except Exception as exc:
         _log(f"登记 serv 失败: {exc}")
         return None
@@ -197,8 +207,8 @@ def maybe_update(serv, name, info=None):
         _log("缺少 pinned 公钥 launcher_pubkey.pem，跳过自动更新")
         return False
     try:
-        manifest_bytes = _http_bytes(serv + "/api/worker/manifest.json", timeout=10)
-        sig_b64 = _http_bytes(serv + "/api/worker/manifest.sig", timeout=10).decode("utf-8", "replace")
+        manifest_bytes = _http_bytes(serv + UPDATE_BASE + "/manifest.json", timeout=10)
+        sig_b64 = _http_bytes(serv + UPDATE_BASE + "/manifest.sig", timeout=10).decode("utf-8", "replace")
     except Exception as exc:
         _log(f"拉取发布清单失败: {exc}")
         return False
@@ -227,7 +237,7 @@ def maybe_update(serv, name, info=None):
     if not file_name:
         return False
     try:
-        blob = _http_bytes(serv + "/api/worker/release/" + urllib.request.quote(file_name), timeout=60)
+        blob = _http_bytes(serv + UPDATE_BASE + "/release/" + urllib.request.quote(file_name), timeout=60)
     except Exception as exc:
         _log(f"下载新版本失败: {exc}")
         return False
