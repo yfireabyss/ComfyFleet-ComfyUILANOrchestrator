@@ -110,6 +110,21 @@ def _session_exists(sid):
     return bool(sid) and bool(_session_dirs(sid))
 
 
+def _session_ok(sid):
+    """会话目录存在且 zstd 日志能正常读取（防损坏会话一直拖垮 job）。"""
+    dirs = _session_dirs(sid)
+    if not dirs:
+        return False
+    f = os.path.join(dirs[0], "session.v4.jsonl.zstd")
+    if not os.path.isfile(f):
+        return False
+    try:
+        r = subprocess.run(["zstdcat", f], capture_output=True, timeout=15)
+        return r.returncode == 0 and len(r.stdout) > 0
+    except Exception:
+        return False
+
+
 def _session_cwd(sid):
     """会话所属的工作目录（唤醒时用，会话必须在它自己的项目目录下被 dsh 打开）。"""
     try:
@@ -125,49 +140,29 @@ def _session_cwd(sid):
 
 
 def _set_session_title(sid, title):
-    """给会话改标题：在 session.v4.jsonl.zstd 追加 session/title 事件 + 同步 projcache。"""
-    dirs = _session_dirs(sid)
-    if not dirs:
-        return False
-    f = os.path.join(dirs[0], "session.v4.jsonl.zstd")
+    """给会话改标题：只改 projcache 标题（不重写 zstd 会话日志 —— 重写会与 DSH 进程并发写冲突导致会话日志损坏）。"""
     try:
-        raw = subprocess.run(["zstdcat", f], capture_output=True, timeout=20).stdout.decode("utf-8", "replace")
-        lines = [ln for ln in raw.splitlines() if ln.strip()]
-        last_seq = 0
-        for ln in lines:
-            try:
-                last_seq = max(last_seq, int(json.loads(ln).get("seq") or 0))
-            except Exception:
-                continue
-        seq = last_seq + 1
-        now = int(time.time() * 1000)
-        lines.append(json.dumps({"type": "session/title", "seq": seq, "time": now,
-                                 "data": {"title": str(title), "messageSeqs": [], "source": {"kind": "user"}}},
-                                ensure_ascii=False))
-        comp = subprocess.run(["zstd", "-q", "-c"], input=("\n".join(lines) + "\n").encode("utf-8"),
-                              capture_output=True, timeout=30).stdout
-        tmp = f + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(comp)
-        os.replace(tmp, f)
         uuid = sid[len("session-"):] if str(sid).startswith("session-") else str(sid)
-        # projcache 文件名带 session- 前缀（实测），兼容两种命名
         pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/session-{uuid}.json")
         if not os.path.exists(pc):
             pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
-        if os.path.exists(pc):
-            with open(pc, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-            rows = (d.get("record") or {}).get("rows")
-            if isinstance(rows, dict):
-                rows["title"] = {"ver": 1, "seq": seq, "val": str(title)}
-                rows["titleSnapshot"] = {"ver": 1, "seq": seq, "val": {
-                    "title": str(title), "messageSeqs": [], "source": {"kind": "user"},
-                    "eventSeq": seq, "updatedAt": now}}
-                tmp2 = pc + ".tmp"
-                with open(tmp2, "w", encoding="utf-8") as fh:
-                    json.dump(d, fh, ensure_ascii=False)
-                os.replace(tmp2, pc)
+        if not os.path.exists(pc):
+            return False
+        with open(pc, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        rows = (d.get("record") or {}).get("rows")
+        if not isinstance(rows, dict):
+            return False
+        seq = int((rows.get("title") or {}).get("seq") or 0) + 1
+        now = int(time.time() * 1000)
+        rows["title"] = {"ver": 1, "seq": seq, "val": str(title)}
+        rows["titleSnapshot"] = {"ver": 1, "seq": seq, "val": {
+            "title": str(title), "messageSeqs": [], "source": {"kind": "user"},
+            "eventSeq": seq, "updatedAt": now}}
+        tmp2 = pc + ".tmp"
+        with open(tmp2, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False)
+        os.replace(tmp2, pc)
         return True
     except Exception as exc:
         print(f"[job-mcp] 设置会话标题失败 {sid}: {exc}", flush=True)
@@ -211,7 +206,7 @@ def _ensure_slots(serv=None):
     slots = []
     for name in SLOT_NAMES:
         sid = old.get(name, "")
-        if not _session_exists(sid):
+        if not sid or not _session_ok(sid):
             sid = _new_slot_session(name)
         else:
             try:
