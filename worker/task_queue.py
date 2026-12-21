@@ -110,6 +110,9 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
 
 
 def claim_and_submit(serv, worker_name, trackers):
+    # 只监控/管理本机 ComfyUI、不领取队列任务时设 CF_NO_CLAIM=1（新机显存不足先用它）
+    if os.environ.get("CF_NO_CLAIM") == "1":
+        return
     """主循环每轮调用（非阻塞：每个实例一个后台线程去领任务/提交）。"""
     if not serv:
         return

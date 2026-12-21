@@ -260,8 +260,9 @@ def restart_service(inst, args_str, wait_timeout=180):
         if "--port" not in args and not any(a.startswith("--port=") for a in args):
             args = args + ["--port", str(port)]
         flags = 0x08000000 if os.name == "nt" else 0
-        exe = sys.executable
-        if _is_wsl():
+        exe = cfg.get("python") or sys.executable
+        # native=true：在 WSL 内直接用 Linux python 跑 ComfyUI（本机 WSL 已有 CUDA torch 时用）
+        if _is_wsl() and not cfg.get("native"):
             # ⚠ WSL 下以前用 subprocess.Popen 直接拉 Windows python.exe：
             # 那个 Windows 进程是 worker（WSL 进程）的子进程，worker 一重启/升级就被连带杀掉
             # （实测 4070 ComfyUI 每次 worker 重启就掉线）。
@@ -311,8 +312,12 @@ def restart_service(inst, args_str, wait_timeout=180):
                 # 兜底：旧方式（至少 worker 重启不掉；WSL 关闭仍会掉）
                 subprocess.run([ps_exe, "-NoProfile", "-EncodedCommand", enc], capture_output=True, timeout=30)
         else:
-            subprocess.Popen([exe, "main.py"] + args, cwd=workdir, env=env,
-                             stdout=logf, stderr=subprocess.STDOUT, creationflags=flags)
+            popopen_kw = {"cwd": workdir, "env": env, "stdout": logf, "stderr": subprocess.STDOUT}
+            if os.name == "nt":
+                popopen_kw["creationflags"] = flags
+            else:
+                popopen_kw["start_new_session"] = True   # 脱离 worker 会话，worker 重启不杀 ComfyUI
+            subprocess.Popen([exe, "main.py"] + args, **popopen_kw)
         save_last_args(inst, args_str)
         if not _wait_up(port, timeout=wait_timeout):
             return False, f"ComfyUI 启动超时（端口 {port}，{wait_timeout} 秒内未就绪）"
