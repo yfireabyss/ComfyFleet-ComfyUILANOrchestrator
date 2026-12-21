@@ -1039,12 +1039,18 @@ export async function claimQueueTask(worker, instance) {
   try {
     await conn.beginTransaction();
     const [rows] = await conn.query(
+      // 软约束：优先领本卡任务；本卡没有时，16G 大卡(5060ti)可接 12G 小卡(4070)的任务，
+      // 反之不行（避免 12G 卡 OOM）。同优先级内按提交时间从早到晚。
       `SELECT * FROM queue_tasks
        WHERE status='pending'
          AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
-         AND (target_instance IS NULL OR target_instance='' OR target_instance=?)
-       ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
-      [String(worker || ''), String(instance || '')]);
+         AND (target_instance IS NULL OR target_instance='' OR target_instance=?
+              OR (?='5060ti' AND target_instance='4070'))
+       ORDER BY
+         CASE WHEN target_instance IS NULL OR target_instance='' OR target_instance=? THEN 0 ELSE 1 END,
+         created_at ASC, id ASC
+       LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [String(worker || ''), String(instance || ''), String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
