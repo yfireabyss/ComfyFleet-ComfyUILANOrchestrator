@@ -385,8 +385,8 @@ TOOLS = [
             "properties": {
                 "prompt": {"type": "object", "description": "ComfyUI API 格式的 workflow 对象"},
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
-                "target_instance": {"type": "string", "description": "可选：指定 ComfyUI 实例（如 4070 / 5060ti）；通常留空由生产端按能力派卡"},
-                "task_kind": {"type": "string", "description": "任务类型（决定哪台机器接）：image=图片 / tts=语音合成 / asr=语音识别 / video_short=单段≤5s短视频 / video_long=多段长视频；不填=通用任务，谁空闲谁领"},
+                "target_instance": {"type": "string", "description": "可选：指定 ComfyUI 实例（4060=8G 小卡，跑图/TTS/ASR/短视频；4070=12G、5060ti=16G 跑长视频）；通常留空由生产端按能力派卡"},
+                "task_kind": {"type": "string", "description": "任务类型（决定哪台机器接）：image=图片 / tts=语音合成 / asr=语音识别 / video_short=单段≤5s短视频 / video_long=多段长视频；不填=通用任务，谁空闲谁领。先调 list_workers_capabilities 看各主机实例与能力"},
                 "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},

@@ -89,11 +89,20 @@ def _worker_brief(w: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not w:
         return {}
     caps = w.get("capabilities") or {}
+    insts = w.get("instances") or {}
+    if isinstance(insts, str):
+        try:
+            import json
+            insts = json.loads(insts)
+        except Exception:
+            insts = {}
     return {
         "name": w.get("name") or "",
         "vram_gb": _worker_vram(w),
         "platform": caps.get("platform") or "",
         "kinds": _worker_kinds(w),
+        # ComfyUI 实例名（如 4060 / 4070 / 5060ti）：target_instance 填这个
+        "instances": sorted(insts.keys()) if isinstance(insts, dict) else [],
     }
 
 

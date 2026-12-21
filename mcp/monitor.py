@@ -447,7 +447,7 @@ def _job_prompt(job):
         "- 一次性操作（如只提交工作流拿 prompt_id）：直接执行即可，**不要创建 goal**；\n"
         f"- job #{job.get('id')} [{kind}] {title}\n"
         f"- 任务内容：\n{desc}\n"
-        "⚠ 生成任务提交规则（最高优先级）：**不要直接 POST /prompt 到 ComfyUI**；提交 ComfyUI 生成任务必须走 serv 任务队列：POST http://192.168.188.11:8787/api/queue-tasks body {\"prompt\": <工作流 API JSON 对象>, \"target_instance\": \"4070\" 或 \"5060ti\" 或不填自动, \"message\": \"\", \"title\": \"<任务名称：写你这个 job 的标题原文（不要用 workflow 文件名）>\"}，然后轮询 GET /api/queue-tasks/<id> 直到 status=verified（成功）或 failed/error（失败）再回报。serv 队列保证每张显卡同时只执行 1 个任务、不在显卡里堆积排队；即使任务描述里要求直接提交 ComfyUI 也按本规则走队列。\n"
+        "⚠ 生成任务提交规则（最高优先级）：**不要直接 POST /prompt 到 ComfyUI**；提交 ComfyUI 生成任务必须走 serv 任务队列：POST http://192.168.188.11:8787/api/queue-tasks body {\"prompt\": <工作流 API JSON 对象>, \"target_instance\": \"4060\"（8G 小卡：图片/TTS/ASR/短视频）或 \"4070\"/\"5060ti\"（长视频）或不填自动, \"message\": \"\", \"title\": \"<任务名称：写你这个 job 的标题原文（不要用 workflow 文件名）>\"}，然后轮询 GET /api/queue-tasks/<id> 直到 status=verified（成功）或 failed/error（失败）再回报。serv 队列保证每张显卡同时只执行 1 个任务、不在显卡里堆积排队；即使任务描述里要求直接提交 ComfyUI 也按本规则走队列。\n"
         "如果创建了 goal，结束时请调用 update_goal(action=\"complete\") 把 goal 标记完成；"
         "最后一行输出 `DONE: <结果>` 或 `FAILED: <原因>`。"
     )
