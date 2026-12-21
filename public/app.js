@@ -1791,7 +1791,8 @@ function renderProducts() {
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
     // 卡片只放预览本体（点击打开原文件），信息能省就省
     if (url && isImg) { const src = it.thumb || url;
-      return `<a href="${esc(url)}" target="_blank" rel="noopener" ${pidAttr} title="${esc(fn)}" class="block overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" /></a>`; }
+      // 点击图片 → 页内弹窗预览（带「关闭」按钮和「下载」），不再开新标签裸图
+      return `<button type="button" ${pidAttr} data-action="product-image" title="${esc(fn)}" class="block w-full overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" /></button>`; }
     if (url && isVid) {
       const thumb = it.thumb || '';
       const poster = thumb
@@ -2204,6 +2205,17 @@ async function boot() {
     if (action === 'product-play') {
       const btn = event.target.closest('[data-action="product-play"]');
       if (btn) openPlayModal(btn.dataset.url, btn.dataset.name);
+      return;
+    }
+    if (action === 'product-image') {
+      const btn = event.target.closest('[data-action="product-image"]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.productIdx);
+      const it = state.products?.[idx];
+      if (!it) return;
+      const url = productUrl(it);
+      openArtifactModal({ id: it.task_id || '', title: it.filename || it.name || '图片预览',
+        artifacts: [{ filename: it.filename || it.name || '', url }] });
       return;
     }
     if (event.target.closest('#product-menu-delete')) {
