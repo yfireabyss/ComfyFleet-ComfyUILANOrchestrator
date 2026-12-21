@@ -1,0 +1,47 @@
+---
+version: 2026.12.22-1
+updated_at: 2026-12-22T08:00:00+08:00
+---
+# ComfyFleet MCP 规约（对外暴露版）
+
+> 本文件是 job MCP 对外暴露的现行规约，带独立版本号。它与 MCP 代码版本分开管理：
+> 修改本文件（版本号 + 正文）后，MCP 的 `get_rules` 工具与新建 job 的提示会自动读取最新版，**无需重新发布 MCP**。
+> 位置：serv `config/mcp-rules.md`（也可 PUT `/api/rules` 更新）。
+
+## 1. 任务提交
+- 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
+- `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
+- `conversation_id` 填提交任务的 DSH 会话 id，任务完成会唤醒它。
+
+## 2. 派卡规则
+- **图片 / TTS / ASR / 单段 ≤5s 短视频（video_short）→ 4060（8G，r9000p）**
+- **多段 / 续接 / 长视频（video_long）→ 4070（12G）/ 5060ti（16G）**
+- 4060（8G）不接多段/长视频；8G 跑单张图片（FLUX 等）没问题。
+- 长视频单段帧数硬约束：**4070 每个采样器段 <277 帧**（合法帧网格 5+17k，最高 260 帧）；**362 帧/段只发 5060ti**。
+
+## 3. H3 视频 turbo LoRA 与步数（默认规则）
+- **默认必须挂 turbo LoRA**，两套 LoRA 对应不同底模，**不能混用**：
+  - **T2V / I2V / FL2V**（fl2va 底模，如 `MiniMaxH3ImageToVideo`）→
+    `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors`，**8 步**（strength 0.95）
+  - **R2V / Multiframe / ControlNet**（ref2va 底模，如 `MiniMaxH3ReferenceToVideo`、ControlNet/FunControl、MaskedContext/MotionContextTrim 多段续接）→
+    `minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors`，**4 步**（strength 1.0）
+- **4 步还是 8 步由工作流底模/任务类型决定**（不是二选一）：fl2va 底模 → fl2v_turbo_8step + 8 步；ref2va 底模 → ref2v_turbo_4step + 4 步；ControlNet/Multiframe 归 R2V 档（4 步）。用错底模/LoRA 混搭会被 MCP 拒绝。
+- **非 turbo 例外**：官方说明 R2V 的 4 步 turbo 对 reference/audio 较弱；若任务要求强参考身份/音频/特定特效，需用非 turbo（官方 20–25 步）→ 提交时传 `allow_no_turbo=true` 并在 message 说明原因；无 turbo 时默认最多 12 步，超过需同时传 `allow_high_steps=true` 并说明原因。
+- 步数下限 **4 步**（成片下限）；基础非 turbo 官方默认 20，本项目无 turbo 默认 12；超过允许档位会被 MCP 拒绝（`allow_high_steps=true` 例外，须说明原因）。
+
+## 4. 显存复用/清理
+- 任务完成时**不自动** `/free`；worker 拉到下一个任务时比较模型集合：与上一任务模型完全一致 → 保留显存缓存，跳过 `/free` 直接提交；不同/首次未知 → 先 `/free` 清理再提交。
+- 记录落盘 `last-models-<instance>.json`（跨重启恢复）；判据是上一任务的模型集合，不是直读 GPU 驻留模型（ComfyUI 无此 API）。
+
+## 5. 调度与并发
+- **推送式调度**：worker 空闲时上报本机显卡闲置（显卡型号/显存规格）→ serv 按能力/显存/任务类型匹配并**锁定**任务后下发 → worker 只接受任务，不再主动 claim/拉取。
+- 多张卡同时空闲：serv 端 DB 行锁保证同一任务只派给一张卡。
+- 任务回收/重排前会先中断原 ComfyUI prompt；不要取消/删除不是本对话提交的队列任务。
+
+## 6. 参考素材
+- `upload_reference(path, name?)` 上传到 serv 素材库；serv 按工作流里引用的文件名自动把附件挂到 pending/locked 任务；worker 领任务时下载到本机 input 目录并校验 md5。无需传 task_id。
+
+## 7. 更新方式（规约版本控制）
+- 修改 `config/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
+- 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
+- MCP 代码版本与规约文档版本分别独立控制。

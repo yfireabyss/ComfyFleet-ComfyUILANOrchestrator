@@ -1888,6 +1888,20 @@ async function handleApi(req, res, url) {
   }
 
   // GET /api/workers —— worker 清单 + 连接登记（主机标识/主机名/IP/版本/更新状态）
+  // MCP 对外规约文档（版本化、可单独更新；改文档无需重发 MCP/重启 serv）
+  if (route === '/api/rules' && req.method === 'GET') {
+    return sendJson(res, 200, readRulesDoc());
+  }
+  if (route === '/api/rules' && req.method === 'PUT') {
+    const b = await readBody(req).catch(() => ({}));
+    const content = String(b?.content || '');
+    const version = String(b?.version || '').trim();
+    if (!content.trim() || !version) return sendJson(res, 400, { ok: false, error: '需要 version 与 content' });
+    try {
+      const doc = writeRulesDoc(version, String(b?.updated_at || new Date().toISOString()), content);
+      return sendJson(res, 200, { ok: true, ...doc });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
+  }
   if (route === '/api/workers' && req.method === 'GET') {
     let connections = [];
     let events = [];
@@ -2458,3 +2472,41 @@ function localAddress() {
 }
 
 export { ComfyClient };
+
+
+/* ---------- MCP 对外规约文档（config/mcp-rules.md） ---------- */
+function _rulesPath() { return path.join(APP_ROOT, 'config', 'mcp-rules.md'); }
+
+function readRulesDoc() {
+  const file = _rulesPath();
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    let version = '', updated_at = '', content = raw;
+    const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    if (m) {
+      for (const line of m[1].split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx < 0) continue;
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+        if (k === 'version') version = v;
+        if (k === 'updated_at') updated_at = v;
+      }
+      content = raw.slice(m[0].length).trimStart();
+    }
+    return { version: version || 'unversioned', updated_at: updated_at || '', content, file: 'config/mcp-rules.md' };
+  } catch (err) {
+    return { version: '', updated_at: '', content: '', error: String(err) };
+  }
+}
+
+function writeRulesDoc(version, updatedAt, content) {
+  const file = _rulesPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const body = String(content || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trimStart();
+  const raw = '---\nversion: ' + version + '\nupdated_at: ' + updatedAt + '\n---\n' + body;
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, raw, 'utf8');
+  fs.renameSync(tmp, file);
+  return readRulesDoc();
+}

@@ -380,24 +380,29 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 空闲上报后由 serv 匹配派发，产物上传 serv）。任务类型与执行显卡由 serv 自动识别和分配：图片/TTS/ASR/单段≤5s 短视频→4060（8G）；多段长视频→4070（12G）/5060ti（16G）。派卡硬约束（serv 自动执行，无需手填卡）：4060（8G）只接短任务，不接多段/长视频；4070（12G）每个采样器段必须 <277 帧（合法帧网 5+17k，最高 260 帧）；362 帧/段的活只发 5060ti（16G）。target_instance 通常留空。H3 视频默认规则（MCP 强制校验）：默认必须挂 turbo LoRA——T2V/I2V/FL2V 用 minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；R2V/Multiframe/ControlNet 用 minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）；未挂 turbo LoRA 会被拒绝，除非工作流/节点明确要求非 turbo 并传 allow_no_turbo=true（此时默认最多 12 步）。官方口径：基础默认 20、turbo T2V/I2V 8 步、turbo R2V/Multiframe/ControlNet 4 步、4 步为成片下限；超过最少允许档位会被拒绝，仅工作流/节点明确要求更多步数时传 allow_high_steps=true 并说明原因。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "object", "description": "ComfyUI API 格式的 workflow 对象"},
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
-                "target_instance": {"type": "string", "description": "可选，通常留空：serv 会按任务类型自动派卡（4060=8G 小卡：图片/TTS/ASR/单段≤5s短视频；4070=12G / 5060ti=16G：多段长视频）；填错也会按类型纠正。只有必须指定某张卡的特殊情况才填"},
-                "task_kind": {"type": "string", "description": "可选，通常留空：serv 会从工作流自动识别（image/tts/asr/video_short/video_long）并按类型派卡；只有自动识别不准时才手动填"},
+                "target_instance": {"type": "string", "description": "可选，通常留空：serv 按任务类型/工作流自动派卡（规则见 get_rules），填错也会按类型纠正；只有必须指定某张卡的特殊情况才填"},
+                "task_kind": {"type": "string", "description": "可选，通常留空：serv 从工作流自动识别并按现行规约派卡（见 get_rules）；只有自动识别不准时才手动填"},
                 "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
                 "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它）"},
                 "max_attempts": {"type": "integer", "description": "最大尝试次数，默认 3"},
-                "allow_high_steps": {"type": "boolean", "description": "默认 false：拒绝超过最少允许档位的 H3 采样步数（turbo LoRA 按文件名档位：R2V/ControlNet/Multiframe 4 步、T2V/I2V/FL2V 8 步；无 turbo 默认 12 步；4 步为成片下限）。仅当工作流/节点明确要求更多步数时才设 true，并在 message 说明原因"},
-                "allow_no_turbo": {"type": "boolean", "description": "默认 false：H3 视频默认必须挂 turbo LoRA（fl2v_turbo_8step 8 步 / ref2v_turbo_4step 4 步）。仅当工作流/节点明确要求非 turbo（参考身份/音频/特定特效等）时才设 true，并在 message 说明原因；无 turbo 时默认最多 12 步"},
+                "allow_high_steps": {"type": "boolean", "description": "默认 false：超过规约允许的最少步数档位会被拒绝；仅当工作流/节点明确要求更多步数时才设 true，并在 message 说明原因（档位规则见 get_rules）"},
+                "allow_no_turbo": {"type": "boolean", "description": "默认 false：H3 视频默认必须挂 turbo LoRA（按底模族配对，见 get_rules）；仅当工作流/节点明确要求非 turbo（强参考身份/音频/特定特效等）时才设 true，并在 message 说明原因"},
             },
             "required": ["prompt"],
         },
+    },
+    {
+        "name": "get_rules",
+        "description": "获取 ComfyFleet MCP 现行规约文档（含独立版本号；serv 实时提供，更新规约无需升级 MCP）。提交任务/建工作流/派卡/步数/LoRA/显存等规则一律以本文档最新版为准。",
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "list_tasks",
@@ -417,7 +422,7 @@ TOOLS = [
     },
     {
         "name": "plan_video_segments",
-        "description": "规划长视频分段与选卡：按总时长切成若干 ≤5s 段（帧数对齐 H3 帧网格 5+17k），每段派 video_short 主机（优先 4060），多段续接派 video_long 主机。只规划不提交。返回计划表后，按 submit_order 逐段调用 submit_task。",
+        "description": "规划长视频分段与选卡：按总时长切成若干 ≤5s 段（帧数对齐 H3 帧网格 5+17k），多段续接按现行规约（见 get_rules）派卡。只规划不提交。返回计划表后按 submit_order 逐段调用 submit_task。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -462,9 +467,14 @@ TOOLS = [
 
 _MODEL_EXTS_H3 = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf")
 
-# 官方 H3 步数口径（见 knowledge-base/03-视频工作流/H3提示词与调用技能.md）：
-#   基础默认 20，turbo：T2V/I2V 8 步，R2V/Multiframe/ControlNet 4 步；4 步是成片下限；
-#   本项目无 turbo 时默认 12 步。MCP 默认按「当前任务可用的最少允许步数」限制提交。
+# H3 官方 turbo LoRA 与底模配对（官方文档 + knowledge-base/03-视频工作流）：
+#   fl2va 底模（T2V/I2V/FL2V，如 MiniMaxH3ImageToVideo）→ fl2v_turbo_8step，8 步
+#   ref2va 底模（R2V/Multiframe/ControlNet，如 MiniMaxH3ReferenceToVideo）→ ref2v_turbo_4step，4 步
+# 两套 LoRA 底模不同，不能混用。4 步为成片下限；非 turbo 默认 12 步（官方基础默认 20）。
+_H3_TURBO = {
+    "fl2v": ("minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", 8),
+    "ref2v": ("minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", 4),
+}
 _H3_DEFAULT_NONTURBO_STEPS = 12
 _H3_MIN_STEPS = 4
 
@@ -491,14 +501,17 @@ def _resolve_step_values(prompt, v, depth=0):
 
 
 def _h3_step_policy(prompt):
-    """检查 H3 视频工作流步数；返回 (允许的最大步数, 检测到的步数集合, turbo LoRA 名, 是否 H3)。"""
+    """检查 H3 视频工作流的底模族/turbo LoRA/步数；返回 dict（非 H3 返回 None）。"""
     if not isinstance(prompt, dict):
         return None
     h3 = False
     steps = set()
     turbo_loras = []
+    model_family = ""
+    node_family = ""
 
     def walk(v):
+        nonlocal model_family
         if isinstance(v, dict):
             for x in v.values():
                 walk(x)
@@ -506,9 +519,14 @@ def _h3_step_policy(prompt):
             for x in v:
                 walk(x)
         elif isinstance(v, str):
-            t = v.strip().lower()
-            if t.endswith(_MODEL_EXTS_H3) and "turbo" in t:
-                turbo_loras.append(t.replace("\\", "/").split("/")[-1])
+            t = v.strip().lower().replace("\\", "/").split("/")[-1]
+            if t.endswith(_MODEL_EXTS_H3):
+                if "turbo" in t:
+                    turbo_loras.append(t)
+                elif "ref2v" in t:
+                    model_family = "ref2v"
+                elif "fl2v" in t:
+                    model_family = "fl2v"
             if "minimax_h3" in t:
                 h3 = True
 
@@ -518,63 +536,89 @@ def _h3_step_policy(prompt):
         ct = str(node.get("class_type") or "")
         if "MiniMaxH3" in ct or ct.startswith("H3"):
             h3 = True
+        if any(k in ct for k in ("ReferenceToVideo", "FunControl", "MaskedContext", "MotionContextTrim", "ControlNet")):
+            node_family = "ref2v"
+        if any(k in ct for k in ("ImageToVideo", "FL2V", "TextToVideo")) and not node_family:
+            node_family = "fl2v"
         inp = node.get("inputs") or {}
         walk(inp)
         if "steps" in inp:
             steps.update(_resolve_step_values(prompt, inp.get("steps")))
     if not h3:
         return None
+    family = model_family or node_family
     allowed = _H3_DEFAULT_NONTURBO_STEPS
     turbo_name = ""
+    lora_family = ""
     if turbo_loras:
         turbo_name = sorted(turbo_loras)[0]
+        if "ref2v" in turbo_name:
+            lora_family = "ref2v"
+        elif "fl2v" in turbo_name:
+            lora_family = "fl2v"
         m = re.search(r"(\d+)\s*step", turbo_name)
         if m:
             allowed = int(m.group(1))
-        elif "ref2v" in turbo_name or "controlnet" in turbo_name or "multiframe" in turbo_name:
-            allowed = 4
+        elif lora_family:
+            allowed = _H3_TURBO[lora_family][1]
         else:
             allowed = 8
         allowed = max(_H3_MIN_STEPS, allowed)
-    return allowed, steps, turbo_name, h3
+    return {"h3": True, "family": family, "allowed": allowed, "steps": steps,
+            "turbo": turbo_name, "lora_family": lora_family}
 
 
 def _check_h3_steps(prompt, allow_high_steps=False, allow_no_turbo=False):
-    """提交前校验：
-    1) H3 视频默认应挂 turbo LoRA（fl2v 8 步 / ref2v 4 步），未挂需显式 allow_no_turbo=true；
+    """提交前校验（规则文档以 serv /api/rules 为准，可独立更新）：
+    1) H3 视频默认必须挂 turbo LoRA，且 LoRA 与底模族配对（fl2va→fl2v_turbo_8step+8 步；
+       ref2va→ref2v_turbo_4step+4 步；不能混用）；未挂需显式 allow_no_turbo=true；
     2) 默认拒绝超过「最少允许档位」的 H3 采样步数（超限需 allow_high_steps=true）。"""
     pol = _h3_step_policy(prompt)
     if not pol:
         return None
-    allowed, steps, turbo_name, _ = pol
-    if not turbo_name and not allow_no_turbo:
+    family = pol["family"]
+    allowed = pol["allowed"]
+    steps = pol["steps"]
+    turbo = pol["turbo"]
+    lora_family = pol["lora_family"]
+    if not turbo and not allow_no_turbo:
+        if family == "ref2v":
+            expect = ("ref2va 底模（R2V/Multiframe/ControlNet）→ "
+                      "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）")
+        elif family == "fl2v":
+            expect = ("fl2va 底模（T2V/I2V/FL2V）→ "
+                      "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）")
+        else:
+            expect = ("R2V/Multiframe/ControlNet → minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）；"
+                      "T2V/I2V/FL2V → minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）")
         raise ValueError(
-            "H3 视频默认应使用 turbo LoRA：T2V/I2V/FL2V → "
-            "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；"
-            "R2V/Multiframe/ControlNet → "
-            "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）。"
-            "只有工作流/节点明确要求非 turbo（如参考身份、音频、特定特效需更多步数）时才可不用 turbo LoRA，"
-            "此时请传 allow_no_turbo=true 并在 message 说明原因（无 turbo 时默认最多 12 步）。")
+            "H3 视频默认必须挂 turbo LoRA：" + expect + "。"
+            "两套 LoRA 底模不同、不能混用；只有工作流/节点明确要求非 turbo（强参考身份、音频、特定特效等）时"
+            "才可不用，此时请传 allow_no_turbo=true 并在 message 说明原因（无 turbo 默认最多 12 步）。")
+    if turbo and family and lora_family and family != lora_family:
+        exp = _H3_TURBO[family]
+        raise ValueError(
+            f"H3 底模与 turbo LoRA 不匹配：检测到底模族 {family}、LoRA {turbo}（{lora_family} 专用）。"
+            f"{family} 底模必须使用 {exp[0]}（{exp[1]} 步）；两套 turbo LoRA 对应不同底模，不能混用。")
     if not steps:
-        return None
+        return pol
     bad_high = sorted(s for s in steps if s > allowed)
     bad_low = sorted(s for s in steps if s < _H3_MIN_STEPS)
     if bad_low:
         raise ValueError(
-            f"H3 工作流采样步数 {sorted(steps)} 低于官方成片下限 {_H3_MIN_STEPS} 步；"
-            f"请调到 {allowed} 步（turbo LoRA 档位）或无 turbo 时 {_H3_DEFAULT_NONTURBO_STEPS} 步。")
+            f"H3 工作流采样步数 {sorted(steps)} 低于成片下限 {_H3_MIN_STEPS} 步；"
+            f"请调到 {allowed} 步（turbo 档位）或无 turbo 时 {_H3_DEFAULT_NONTURBO_STEPS} 步。")
     if bad_high and not allow_high_steps:
-        kind = (f"turbo LoRA（{turbo_name}）允许 {allowed} 步"
-                if turbo_name else f"无 turbo LoRA 默认 {allowed} 步")
+        kind = (f"turbo LoRA（{turbo}）按底模族 {family or lora_family or '?'} 允许 {allowed} 步"
+                if turbo else f"无 turbo（{family or '未知底模'}）默认 {allowed} 步")
         raise ValueError(
             f"H3 工作流采样步数 {sorted(steps)} 超过默认允许档位（{kind}）。"
-            f"默认按官方允许的最少步数执行：请把工作流 steps 调到 {allowed} 步或更少"
-            f"（最低 {_H3_MIN_STEPS} 步）后重新提交；仅当工作流/节点明确要求更多步数时，"
-            f"才传 allow_high_steps=true 并在 message 中说明原因。")
+            f"默认按官方允许的最少步数执行：请把工作流 steps 调到 {allowed} 步或更少（最低 {_H3_MIN_STEPS} 步）后重新提交；"
+            f"仅当工作流/节点明确要求更多步数时，才传 allow_high_steps=true 并在 message 中说明原因。")
     if bad_high:
-        print(f"[job-mcp] H3 步数例外：{sorted(steps)}（允许 {allowed}，turbo={turbo_name or '无'}），"
+        print(f"[job-mcp] H3 步数例外：{sorted(steps)}（允许 {allowed}，turbo={turbo or '无'}），"
               f"allow_high_steps=true 放行", flush=True)
-    return {"allowed": allowed, "steps": sorted(steps), "turbo_lora": turbo_name}
+    return pol
 
 
 def _tool_result(text, is_error=False):
@@ -619,6 +663,8 @@ def _call_tool(name, args):
                 except Exception as exc:
                     print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
             return _tool_result(json.dumps(r, ensure_ascii=False))
+        if name == "get_rules":
+            return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
         if name == "list_tasks":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks?{q}"), ensure_ascii=False))
