@@ -801,6 +801,97 @@ async function handleApi(req, res, url) {
     }
   }
   /* ---------- 环境部署指令：serv 下发 → worker 拉取执行 ---------- */
+  /* ---------- 任务预计完成时间（ETA）查询：按任务 id / worker / instance / prompt_id ---------- */
+  if (route === '/api/task-eta' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    const qid = Number(u.searchParams.get('id') || 0);
+    const qWorker = (u.searchParams.get('worker') || '').trim();
+    const qInst = (u.searchParams.get('instance') || '').trim();
+    const qPid = (u.searchParams.get('prompt_id') || '').trim();
+    let task = null;
+    if (qid) {
+      try { task = await taskStore.getQueueTask(qid); } catch { task = null; }
+      if (!task) return sendJson(res, 404, { ok: false, error: `任务不存在：${qid}` });
+    }
+    const wantWorker = (task && task.worker) || qWorker;
+    const wantInst = (task && task.instance) || qInst;
+    const wantPid = (task && task.comfy_prompt_id) || qPid;
+    const items = [];
+    for (const m of monitor.machines) {
+      if (wantWorker && m.name !== wantWorker) continue;
+      const data = monitor.latest.get(m.name);
+      if (!data) continue;
+      await enrichMachineWithServEta(data);
+      for (const c of data.comfy || []) {
+        const cur = c.current || null;
+        if (!cur) continue;
+        const pid = cur.prompt_id ? String(cur.prompt_id) : '';
+        if (wantPid && pid !== wantPid) continue;
+        if (!wantPid && wantInst && c.name !== wantInst) continue;
+        const eta = c.eta || null;
+        const item = {
+          worker: m.name,
+          instance: c.name,
+          prompt_id: pid,
+          task_title: cur.task_title || (task ? task.title : '') || '',
+          current: {
+            phase: cur.phase || null,
+            step: cur.step ?? null,
+            steps: cur.steps ?? null,
+            sampler_index: cur.sampler_index ?? null,
+            sampler_total: cur.sampler_total ?? null,
+            overall_percent: cur.overall_percent ?? null,
+            elapsed_s: cur.task_elapsed_s ?? cur.elapsed_s ?? null,
+          },
+          eta: eta ? {
+            eta_end: eta.eta_end,
+            eta_end_text: '',
+            eta_s: eta.eta_s,
+            confidence: eta.confidence,
+            basis: eta.basis,
+            rate: eta.rate,
+            elapsed_s: eta.elapsed_s,
+            breakdown: eta.breakdown,
+          } : null,
+        };
+        if (task) {
+          item.task_id = task.id;
+          item.task_no = task.task_no || undefined;
+          item.task_uid = task.task_uid || undefined;
+        } else if (cur.task_no || cur.task_uid) {
+          item.task_no = cur.task_no || undefined;
+          item.task_uid = cur.task_uid || undefined;
+        }
+        if (item.eta && item.eta.eta_end) {
+          // 容器时区是 UTC；统一按北京时间（UTC+8）输出可读时间
+          const d = new Date(item.eta.eta_end + 8 * 3600 * 1000);
+          const p2 = (n) => String(n).padStart(2, '0');
+          item.eta.eta_end_text = `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} `
+            + `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`;
+          item.eta.eta_end_tz = 'UTC+8';
+        }
+        items.push(item);
+      }
+    }
+    const body = { ok: true, now: Date.now(), items, count: items.length };
+    if (task) {
+      body.task = {
+        id: task.id, title: task.title || '', status: task.status,
+        worker: task.worker || '', instance: task.instance || '',
+        task_no: task.task_no || 0, task_uid: task.task_uid || '',
+        comfy_prompt_id: task.comfy_prompt_id || '',
+      };
+      if (!items.length) {
+        body.message = (task.status === 'running' || task.status === 'locked')
+          ? '任务在队列中标记为运行，但未在当前快照中找到对应实例（可能 worker 离线或快照尚未刷新）'
+          : `任务状态为 ${task.status}，暂无预计完成时间`;
+      }
+    } else if (!items.length) {
+      body.message = '当前没有运行中的任务（或没有匹配的实例）';
+    }
+    return sendJson(res, 200, body);
+  }
+
   if (route === '/api/deploy' && req.method === 'POST') {
     const body = await readBody(req);
     try {

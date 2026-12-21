@@ -445,6 +445,19 @@ TOOLS = [
             "required": ["path"],
         },
     },
+    {
+        "name": "get_task_eta",
+        "description": "查询任务预计完成时间（ETA）。传 id 查单个队列任务；不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "队列任务 id（可选）"},
+                "worker": {"type": "string", "description": "可选：按 worker 过滤（如 10600 / r9000p）"},
+                "instance": {"type": "string", "description": "可选：按 ComfyUI 实例过滤（4060 / 4070 / 5060ti）"},
+                "prompt_id": {"type": "string", "description": "可选：按 ComfyUI prompt_id 过滤"},
+            },
+        },
+    },
 ]
 
 
@@ -493,6 +506,18 @@ def _call_tool(name, args):
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks?{q}"), ensure_ascii=False))
         if name == "get_task":
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks/{int(args.get('id'))}"), ensure_ascii=False))
+        if name == "get_task_eta":
+            q = {}
+            for k in ("id", "worker", "instance", "prompt_id"):
+                if args.get(k) not in (None, ""):
+                    q[k] = args.get(k)
+            path = "/api/task-eta" + (("?" + urllib.parse.urlencode(q)) if q else "")
+            try:
+                out = _serv("GET", path)
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result(body, True)
+            return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "upload_reference":
             src = str(args.get("path") or "").strip()
             if not src:
