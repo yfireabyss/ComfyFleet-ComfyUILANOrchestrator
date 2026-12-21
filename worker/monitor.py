@@ -443,6 +443,17 @@ def _refresh_loop():
             task_queue.scan_gpu_queues(STATE.get("serv_url") or "", STATE.get("name") or "")
         except Exception:
             pass
+        # 运行中定时检查自动更新（原来只在启动时检查一次；现在每 60 秒检查，发版后不用手动重启）
+        if STATE.get("serv_url") and time.time() - float(STATE.get("upd_checked_at", 0) or 0) >= 60:
+            STATE["upd_checked_at"] = time.time()
+            try:
+                _uinfo = updater.register(STATE["serv_url"], STATE["name"])
+                if updater.maybe_update(STATE["serv_url"], STATE["name"], _uinfo):
+                    return
+            except SystemExit:
+                raise
+            except Exception as exc:
+                print(f"[worker] 运行中自动更新检查失败: {exc}", flush=True)
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
         elapsed = time.time() - started
         time.sleep(max(0.5, STATE["collect_interval"] - elapsed))

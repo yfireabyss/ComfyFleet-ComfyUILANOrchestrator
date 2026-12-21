@@ -501,6 +501,13 @@ function shortGpuName(name) {
   return key || 'GPU';
 }
 
+function gpuModelName(name) {
+  const s = String(name || '');
+  const m = s.match(/RTX\s*(\d{4})\s*(Ti)?/i);
+  if (m) return m[1] + (m[2] ? 'ti' : '');
+  return s.replace(/^NVIDIA\s+/i, '') || 'GPU';
+}
+
 function gpuBlock(gpu, index) {
   const temp = gpu.temp_c;
   const tempTone = temp > 85 ? 'text-ios-red' : temp > 75 ? 'text-ios-orange' : '';
@@ -521,7 +528,7 @@ function gpuBlock(gpu, index) {
     <div class="flex items-baseline justify-between gap-2">
       <span class="flex min-w-0 items-baseline gap-1.5 text-[12px] font-medium">
         <span class="inline-block h-3 w-1 shrink-0 rounded-full" style="background:${color}"></span>
-        <span class="truncate" style="color:${color}">GPU${index} · ${esc(gpu.name)}</span>
+        <span class="truncate" style="color:${color}" title="${esc(gpu.name)}">GPU${index} · ${esc(gpuModelName(gpu.name))}</span>
       </span>
       <span class="font-mono text-[13px] font-semibold ${tempTone}">${temp}°C</span>
     </div>
