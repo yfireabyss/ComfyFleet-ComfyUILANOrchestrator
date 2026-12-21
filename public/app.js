@@ -401,11 +401,14 @@ function selectTab(tab) {
 function renderOverview() {
   const box = $('#overview');
   if (!box) return;
-  const machines = state.monitor.machines || [];
-  if (!machines.length) {
+  const allMachines = state.monitor.machines || [];
+  if (!allMachines.length) {
     box.innerHTML = '<p class="col-span-4 py-6 text-center text-[12px] text-ios-gray">还没有收到数据，检查 worker 是否在运行。</p>';
     return;
   }
+  // 数据源跟随主机下拉：只统计所选主机（选中哪台，整页汇总/任务/显卡/主机/曲线都用它）
+  const chosenHost = allMachines.find((m) => m.name === state.hostSelected) || allMachines[0];
+  const machines = chosenHost ? [chosenHost] : allMachines;
   const online = machines.filter((m) => m.online).length;
   let maxCpu = 0;
   let maxMem = 0;
@@ -1224,7 +1227,10 @@ function timeAxisLabels(tMin, tMax, W, H, PAD, innerW, span) {
 async function loadSeries() {
   const machines = (state.monitor.machines || []).map((m) => m.name);
   if (!machines.length) return;
-  if (!state.chartMachine || !machines.includes(state.chartMachine)) {
+  // 曲线主机跟随主机下拉（原来那个下拉已删）
+  if (state.hostSelected && machines.includes(state.hostSelected)) {
+    if (state.chartMachine !== state.hostSelected) { state.chartMachine = state.hostSelected; saveUi(); }
+  } else if (!state.chartMachine || !machines.includes(state.chartMachine)) {
     state.chartMachine = machines[0];
     saveUi();
   }
@@ -2451,8 +2457,11 @@ async function boot() {
   });
   $('#host-select')?.addEventListener('change', (e) => {
     state.hostSelected = e.target.value;
+    state.chartMachine = state.hostSelected;
     saveUi();
     renderHosts();
+    renderOverview();
+    loadSeries();
   });
   $('#chart-machine')?.addEventListener('change', (e) => {
     state.chartMachine = e.target.value;
