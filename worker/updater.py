@@ -165,10 +165,18 @@ def register(serv, name):
                 instances[k] = {"cuda": v.get("cuda"), "port": v.get("port")}
     except Exception:
         pass
+    # 能力声明：本机能承接哪些任务类型（图片/TTS/ASR/短视频/长视频）
+    caps = {}
+    try:
+        import capabilities
+        caps = capabilities.detect()
+    except Exception:
+        caps = {}
     try:
         return _http_json(serv.rstrip("/") + "/api/worker/register",
                           {"name": name, "hostname": socket.gethostname(),
-                           "ip": ip, "version": VERSION, "instances": instances}, timeout=10)
+                           "ip": ip, "version": VERSION, "instances": instances,
+                           "capabilities": caps}, timeout=10)
     except Exception as exc:
         _log(f"登记 serv 失败: {exc}")
         return None

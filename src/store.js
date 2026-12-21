@@ -928,6 +928,7 @@ function queueRow(r) {
     title: r.title || r.message || '',
     task_uid: r.task_uid || '',
     task_no: Number(r.task_no) || 0,
+    task_kind: r.task_kind || '',
     linked_job_id: Number(r.linked_job_id) || 0,
   };
 }
@@ -1038,6 +1039,13 @@ export async function claimQueueTask(worker, instance) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    // 能力过滤：任务声明 task_kind 时，只有声明该 kind 的 worker 才领（kind 为空 = 通用任务）。
+    const caps = await workerCapabilities(worker);
+    const kinds = Array.isArray(caps?.kinds) && caps.kinds.length ? caps.kinds.map(String) : null;
+    const kindCond = kinds
+      ? `AND (task_kind IS NULL OR task_kind='' OR task_kind IN (${kinds.map(() => '?').join(',')}))`
+      : '';
+    const kindArgs = kinds ? kinds : [];
     const [rows] = await conn.query(
       // 软约束：优先领本卡任务；本卡没有时，16G 大卡(5060ti)可接 12G 小卡(4070)的任务，
       // 反之不行（避免 12G 卡 OOM）。同优先级内按提交时间从早到晚。
@@ -1046,11 +1054,13 @@ export async function claimQueueTask(worker, instance) {
          AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
          AND (target_instance IS NULL OR target_instance='' OR target_instance=?
               OR (?='5060ti' AND target_instance='4070'))
+         ${kindCond}
        ORDER BY
          CASE WHEN target_instance IS NULL OR target_instance='' OR target_instance=? THEN 0 ELSE 1 END,
+         CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
        LIMIT 1 FOR UPDATE SKIP LOCKED`,
-      [String(worker || ''), String(instance || ''), String(instance || ''), String(instance || '')]);
+      [String(worker || ''), String(instance || ''), String(instance || ''), String(instance || ''), ...kindArgs]);
     if (!rows.length) {
       await conn.commit();
       return null;

@@ -1,0 +1,137 @@
+"""worker 能力自动检测与声明。
+
+部署后自动探测本机环境（平台 / 显存 / 已装模型 / 磁盘），推导可承接的任务类型，
+随 register 上报给 serv。serv 领取任务时按 capabilities 过滤，不再硬编码卡名。
+
+任务类型（task_kind）：
+  image       图片生成（FLUX / Qwen-Image，需 >=6G 显存 + 对应模型）
+  tts         语音合成（CPU / 低显存即可）
+  asr         语音识别（CPU / 低显存即可）
+  video_short 单段短视频（<=5s，需 >=8G 显存 + H3 模型）
+  video_long  多段长视频（需 >=12G 显存 + H3 模型）
+
+能力可被环境变量 CF_KINDS 覆盖（逗号分隔），用于人工指定某主机的角色。
+"""
+
+import os
+import re
+import shutil
+import subprocess
+
+# 各任务类型的最低显存（GB）与所需模型文件名前缀
+KIND_RULES = {
+    "tts": {"min_vram": 0, "models": []},
+    "asr": {"min_vram": 0, "models": []},
+    "image": {"min_vram": 6, "models": ["flux-2-klein", "qwen_image"]},
+    "video_short": {"min_vram": 8, "models": ["minimax_h3"]},
+    "video_long": {"min_vram": 12, "models": ["minimax_h3"]},
+}
+ALL_KINDS = list(KIND_RULES)
+
+
+def _platform():
+    """返回 linux / wsl / windows / unknown。自动部署仅 linux/wsl 支持。"""
+    if os.name == "nt":
+        return "windows"
+    try:
+        with open("/proc/version", encoding="utf-8", errors="ignore") as f:
+            if "microsoft" in f.read().lower():
+                return "wsl"
+    except Exception:
+        pass
+    return "linux"
+
+
+def _vram_gb():
+    """用 nvidia-smi 取显卡显存（GB，向下取整到 0.1）。多卡取最大。"""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=8,
+        ).stdout or ""
+        vals = []
+        for line in out.splitlines():
+            m = re.search(r"(\d+(?:\.\d+)?)", line)
+            if m:
+                vals.append(float(m.group(1)) / 1024.0)
+        if vals:
+            return round(max(vals), 1)
+    except Exception:
+        pass
+    # WSL 里 nvidia-smi 可能不在 PATH，试 /usr/bin/nvidia-smi
+    try:
+        out = subprocess.run(
+            ["/usr/bin/nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=8,
+        ).stdout or ""
+        m = re.search(r"(\d+(?:\.\d+)?)", out)
+        if m:
+            return round(float(m.group(1)) / 1024.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _model_files():
+    """扫描本机 ComfyUI 的 models 目录，返回模型文件名集合（递归两层）。"""
+    import comfy_restart
+    roots = []
+    try:
+        for inst, cfg in (comfy_restart._instances() or {}).items():
+            d = (cfg or {}).get("dir") or ""
+            if d:
+                roots.append(os.path.join(d, "models"))
+    except Exception:
+        pass
+    names = set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, _dirs, files in os.walk(root):
+            for fn in files:
+                if fn.lower().endswith((".safetensors", ".ckpt", ".gguf", ".bin")):
+                    names.add(fn.lower())
+            # 只看两层，避免全盘扫
+            if dirpath.count(os.sep) - root.count(os.sep) >= 2:
+                _dirs[:] = []
+    return names
+
+
+def _disk_free_gb(path="/"):
+    try:
+        st = shutil.disk_usage(path)
+        return round(st.free / (1024 ** 3), 1)
+    except Exception:
+        return 0.0
+
+
+def detect():
+    """返回能力字典。"""
+    plat = _platform()
+    vram = _vram_gb()
+    models = _model_files()
+    kinds = []
+    for kind, rule in KIND_RULES.items():
+        if vram < rule["min_vram"]:
+            continue
+        if rule["models"]:
+            # 至少要有一个所需模型（按前缀匹配）
+            if not any(any(m.startswith(p) for p in rule["models"]) for m in models):
+                continue
+        kinds.append(kind)
+    # TTS/ASR 默认所有主机都能做（CPU 即可）
+    for k in ("tts", "asr"):
+        if k not in kinds:
+            kinds.append(k)
+    caps = {
+        "platform": plat,
+        "vram_gb": vram,
+        "kinds": kinds,
+        "models": sorted(models)[:200],  # 只上报前 200 个，避免 DB 过大
+        "disk_free_gb": _disk_free_gb("/"),
+        "can_deploy": plat in ("linux", "wsl"),
+    }
+    override = os.environ.get("CF_KINDS", "").strip()
+    if override:
+        caps["kinds"] = [k.strip() for k in override.split(",") if k.strip() in ALL_KINDS]
+    return caps

@@ -1035,7 +1035,8 @@ async function handleApi(req, res, url) {
         conversation_id: b.conversation_id || '', source: b.source || 'api',
         title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
         task_id: b.task_id || b.task_uid || '',
-      });
+        task_kind: b.task_kind || '',
+        });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
