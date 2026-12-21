@@ -44,29 +44,31 @@ def _platform():
 
 def _vram_gb():
     """用 nvidia-smi 取显卡显存（GB，向下取整到 0.1）。多卡取最大。"""
+    candidates = [["nvidia-smi"], ["/usr/bin/nvidia-smi"], ["/mnt/c/Windows/System32/nvidia-smi.exe"]]
+    for cmd in candidates:
+        try:
+            out = subprocess.run(
+                cmd + ["--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout or ""
+            vals = []
+            for line in out.splitlines():
+                m = re.search(r"(\d+(?:\.\d+)?)", line)
+                if m:
+                    vals.append(float(m.group(1)) / 1024.0)
+            if vals:
+                return round(max(vals), 1)
+        except Exception:
+            continue
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=8,
-        ).stdout or ""
-        vals = []
-        for line in out.splitlines():
-            m = re.search(r"(\d+(?:\.\d+)?)", line)
-            if m:
-                vals.append(float(m.group(1)) / 1024.0)
-        if vals:
-            return round(max(vals), 1)
-    except Exception:
-        pass
-    # WSL 里 nvidia-smi 可能不在 PATH，试 /usr/bin/nvidia-smi
-    try:
-        out = subprocess.run(
-            ["/usr/bin/nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=8,
-        ).stdout or ""
-        m = re.search(r"(\d+(?:\.\d+)?)", out)
-        if m:
-            return round(float(m.group(1)) / 1024.0, 1)
+        import pynvml
+        pynvml.nvmlInit()
+        best = 0.0
+        for i in range(pynvml.nvmlDeviceGetCount()):
+            h = pynvml.nvmlDeviceGetHandleByIndex(i)
+            best = max(best, pynvml.nvmlDeviceGetMemoryInfo(h).total / (1024 ** 3))
+        if best:
+            return round(best, 1)
     except Exception:
         pass
     return 0.0
@@ -83,6 +85,10 @@ def _model_files():
                 roots.append(os.path.join(d, "models"))
     except Exception:
         pass
+    for extra in (os.environ.get("CF_MODELS_DIR") or "").split(":"):
+        extra = extra.strip()
+        if extra:
+            roots.append(extra)
     names = set()
     for root in roots:
         if not root or not os.path.isdir(root):

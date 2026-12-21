@@ -30,6 +30,7 @@ import { MonitorStore } from './monitor.js';
 import { MetricsStore } from './metrics.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
+import { ProxyError, forward as proxyForward } from './proxy.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -621,6 +622,66 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     try { await taskStore.workerHeartbeat(String(body?.name || '')); } catch { /* 忽略 */ }
     return sendJson(res, 200, { ok: true });
+  }
+  /* ---------- 受控出网代理（worker 经 serv 访问 GitHub / HuggingFace） ---------- */
+  if (route === '/api/proxy' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const result = await proxyForward(req, res, {
+        url: body?.url,
+        method: body?.method || 'GET',
+        headers: body?.headers && typeof body.headers === 'object' ? body.headers : {},
+        body: body?.body,
+        timeoutMs: Number(body?.timeout_ms) || 600000,
+      });
+      return result;
+    } catch (err) {
+      const code = err instanceof ProxyError ? err.code : 'PROXY_ERROR';
+      if (!res.headersSent) return sendJson(res, 400, { error: String(err.message || err), code });
+      try { res.end(); } catch { /* 已断开 */ }
+      return undefined;
+    }
+  }
+  /* ---------- 环境部署指令：serv 下发 → worker 拉取执行 ---------- */
+  if (route === '/api/deploy' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const job = await taskStore.createDeployJob({
+        worker: body?.worker || '', kind: body?.kind || '', payload: body?.payload || {},
+      });
+      return sendJson(res, 200, { ok: true, id: job.id, kind: job.kind, status: job.status });
+    } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/deploy' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      return sendJson(res, 200, {
+        jobs: await taskStore.listDeployJobs(
+          Number(u.searchParams.get('limit')) || 20,
+          u.searchParams.get('worker') || ''),
+      });
+    } catch (err) { return sendJson(res, 500, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/deploy/claim' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const job = await taskStore.claimDeployJob(String(body?.worker || ''));
+      return sendJson(res, 200, { job });
+    } catch (err) { return sendJson(res, 500, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/deploy/log' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      await taskStore.appendDeployLog(Number(body?.id), String(body?.line || ''));
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: String(err.message || err) }); }
+  }
+  if (route === '/api/deploy/status' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      await taskStore.finishDeployJob(Number(body?.id), body?.status || 'failed', body?.error || '');
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { error: String(err.message || err) }); }
   }
   if (route === '/api/worker/update-result' && req.method === 'POST') {
     const body = await readBody(req);

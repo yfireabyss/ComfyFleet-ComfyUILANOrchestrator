@@ -35,3 +35,10 @@ config/mysql.json
 
 artifacts/
 .cf-token
+
+# worker 更新签名私钥（绝不入库）
+config/worker-signing-key.json
+
+# 构建产物（发布包由仓库脚本生成，不入版本库）
+worker-releases/
+mcp-releases/

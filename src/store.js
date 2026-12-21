@@ -88,6 +88,7 @@ export async function ensureSchema() {
     instances LONGTEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   try { await pool.query('ALTER TABLE worker_connections ADD COLUMN instances LONGTEXT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE worker_connections ADD COLUMN capabilities LONGTEXT NULL'); } catch { /* 已有 */ }
   // worker 连接/更新历史事件（上线、更新成功/失败）
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_connection_events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -205,6 +206,22 @@ export async function ensureSchema() {
     KEY idx_when (created_at),
     KEY idx_comfy (comfy_prompt_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // 环境部署指令（serv 下发 → worker 拉取执行 → 回传日志/错误）
+  await pool.query(`CREATE TABLE IF NOT EXISTS deploy_jobs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    worker VARCHAR(64) NULL,
+    kind VARCHAR(32) NOT NULL,
+    payload LONGTEXT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    log LONGTEXT NULL,
+    error VARCHAR(1000) NULL,
+    created_at BIGINT NULL,
+    started_at BIGINT NULL,
+    finished_at BIGINT NULL,
+    updated_at BIGINT NULL,
+    KEY idx_dworker (worker),
+    KEY idx_dstatus (status)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   await pool.query(`CREATE TABLE IF NOT EXISTS history_archive (
     kind VARCHAR(16) NOT NULL,
     ref_id VARCHAR(64) NOT NULL,
@@ -238,6 +255,7 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN linked_job_id BIGINT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_uid VARCHAR(64) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_no INT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_kind VARCHAR(24) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE jobs ADD COLUMN job_no INT NULL'); } catch { /* 已有 */ }
   // 三位循环编号（001..999）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
   try {
@@ -446,14 +464,16 @@ export async function getRecord(promptId) {
 export async function workerRegister(p) {
   const now = Date.now();
   const instances = p?.instances && typeof p.instances === 'object' ? JSON.stringify(p.instances) : null;
+  const capabilities = p?.capabilities && typeof p.capabilities === 'object' ? JSON.stringify(p.capabilities) : null;
   await pool.query(
-    `INSERT INTO worker_connections (worker, hostname, ip, version, started_at, last_seen, instances)
-     VALUES (?,?,?,?,?,?,?)
+    `INSERT INTO worker_connections (worker, hostname, ip, version, started_at, last_seen, instances, capabilities)
+     VALUES (?,?,?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE hostname=VALUES(hostname), ip=VALUES(ip),
        version=VALUES(version), started_at=VALUES(started_at), last_seen=VALUES(last_seen),
-       instances=COALESCE(VALUES(instances), instances)`,
+       instances=COALESCE(VALUES(instances), instances),
+       capabilities=COALESCE(VALUES(capabilities), capabilities)`,
     [String(p.name || '?'), String(p.hostname || ''), String(p.ip || ''),
-     String(p.version || ''), now, now, instances],
+     String(p.version || ''), now, now, instances, capabilities],
   );
   await pool.query(
     'INSERT INTO worker_connection_events (worker, event, detail, at) VALUES (?,?,?,?)',
@@ -494,7 +514,15 @@ export async function queryWorkers() {
     started_at: Number(r.started_at) || 0, last_seen: Number(r.last_seen) || 0,
     update_status: r.update_status || '', update_error: r.update_error || '',
     instances: (() => { try { return JSON.parse(r.instances || '{}'); } catch { return {}; } })(),
+    capabilities: (() => { try { return JSON.parse(r.capabilities || '{}'); } catch { return {}; } })(),
   }));
+}
+
+/** worker 声明的能力（可承接的任务类型/显存/模型/平台）。 */
+export async function workerCapabilities(worker) {
+  const [rows] = await pool.query('SELECT capabilities FROM worker_connections WHERE worker=?', [String(worker || '')]);
+  if (!rows || !rows[0]?.capabilities) return null;
+  try { return JSON.parse(rows[0].capabilities); } catch { return null; }
 }
 
 /** worker 上报显卡 ComfyUI 队列快照：按 prompt_id 去重，已存在的丢弃。 */
@@ -982,14 +1010,15 @@ export async function createQueueTask(p) {
   const _rand = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
   const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
   const taskNo = await _allocSeq('queue_task_no', 999);
+  const taskKind = String(p.task_kind || '').slice(0, 24);
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?)`,
+       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo]);
-  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo };
+     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind]);
+  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1700,4 +1729,83 @@ export async function restoreArchived(kind, refId) {
   }
   await pool.query('DELETE FROM history_archive WHERE kind=? AND ref_id=?', [String(kind), String(refId)]);
   return { ok: true, kind, ref_id: String(refId) };
+}
+
+/* ---------- 环境部署指令（serv 下发 → worker 执行） ---------- */
+
+/** 创建部署指令。 */
+export async function createDeployJob(p) {
+  const now = Date.now();
+  const kind = String(p.kind || '').slice(0, 32);
+  if (!kind) throw new Error('缺少 kind（部署指令类型）');
+  const payload = p.payload && typeof p.payload === 'object' ? JSON.stringify(p.payload) : '{}';
+  const [res] = await pool.query(
+    `INSERT INTO deploy_jobs (worker, kind, payload, status, created_at, updated_at)
+     VALUES (?,?,?,'pending',?,?)`,
+    [String(p.worker || ''), kind, payload, now, now]);
+  return { id: Number(res.insertId), kind, status: 'pending', worker: String(p.worker || '') };
+}
+
+/** worker 拉取待执行的部署指令（取一条并置为 running）。 */
+export async function claimDeployJob(worker) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      `SELECT * FROM deploy_jobs
+       WHERE status='pending' AND (worker IS NULL OR worker='' OR worker=?)
+       ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [String(worker || '')]);
+    if (!rows.length) { await conn.commit(); return null; }
+    const r = rows[0];
+    const now = Date.now();
+    await conn.query(
+      "UPDATE deploy_jobs SET status='running', started_at=?, updated_at=? WHERE id=?",
+      [now, now, r.id]);
+    await conn.commit();
+    return {
+      id: Number(r.id), kind: r.kind, worker: r.worker || '',
+      payload: (() => { try { return JSON.parse(r.payload || '{}'); } catch { return {}; } })(),
+    };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** worker 回传部署日志（追加）。 */
+export async function appendDeployLog(id, line) {
+  const now = Date.now();
+  const text = String(line || '').slice(0, 8000);
+  await pool.query(
+    "UPDATE deploy_jobs SET log=CONCAT(COALESCE(log,''), ?), updated_at=? WHERE id=?",
+    [`${text}\n`, now, Number(id)]);
+}
+
+/** worker 回传部署结果。 */
+export async function finishDeployJob(id, status, error) {
+  const now = Date.now();
+  const st = ['done', 'failed', 'cancelled'].includes(String(status)) ? String(status) : 'failed';
+  await pool.query(
+    'UPDATE deploy_jobs SET status=?, error=?, finished_at=?, updated_at=? WHERE id=?',
+    [st, String(error || '').slice(0, 1000) || null, now, now, Number(id)]);
+}
+
+/** 部署指令清单。 */
+export async function listDeployJobs(limit = 20, worker = '') {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  const args = [];
+  let where = '';
+  if (worker) { where = 'WHERE worker=?'; args.push(String(worker)); }
+  const [rows] = await pool.query(
+    `SELECT * FROM deploy_jobs ${where} ORDER BY id DESC LIMIT ?`, [...args, lim]);
+  return rows.map((r) => ({
+    id: Number(r.id), worker: r.worker || '', kind: r.kind, status: r.status,
+    payload: (() => { try { return JSON.parse(r.payload || '{}'); } catch { return {}; } })(),
+    log: String(r.log || '').slice(-4000), error: r.error || '',
+    created_at: Number(r.created_at) || 0, started_at: Number(r.started_at) || 0,
+    finished_at: Number(r.finished_at) || 0,
+  }));
 }

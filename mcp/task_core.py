@@ -405,6 +405,28 @@ TOOLS = [
         "description": "查看某个生成任务的完整信息。",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
     },
+    {
+        "name": "list_workers_capabilities",
+        "description": "列出各主机的真实能力（显存/可承接任务类型/平台/模型数），用于提交任务前选卡。数据来自各 worker 开机自报，不是硬编码。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "plan_video_segments",
+        "description": "规划长视频分段与选卡：按总时长切成若干 ≤5s 段（帧数对齐 H3 帧网格 5+17k），每段派 video_short 主机（优先 4060），多段续接派 video_long 主机。只规划不提交。返回计划表后，按 submit_order 逐段调用 submit_task。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "total_seconds": {"type": "number", "description": "视频总时长（秒），必填"},
+                "segment_seconds": {"type": "number", "description": "每段目标时长（秒），默认 5"},
+                "fps": {"type": "number", "description": "帧率，默认 24"},
+                "title": {"type": "string", "description": "任务原文标题（可选，写入计划）"},
+                "explicit_short": {"type": "string", "description": "可选：强制指定短视频段主机（须有 video_short 能力）"},
+                "explicit_long": {"type": "string", "description": "可选：强制指定续接主机（须有 video_long 能力）"},
+                "kind": {"type": "string", "description": "可选：只规划图片/TTS/ASR 的单机分工，取 image/tts/asr"},
+            },
+            "required": ["total_seconds"],
+        },
+    },
 ]
 
 
@@ -424,6 +446,7 @@ def _call_tool(name, args):
                 "prompt": prompt,
                 "target_worker": args.get("target_worker") or "",
                 "target_instance": args.get("target_instance") or "",
+                "task_kind": args.get("task_kind") or "",
                 "title": args.get("title") or "",
                 "message": msg,
                 "conversation_id": conv,
@@ -452,6 +475,29 @@ def _call_tool(name, args):
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks?{q}"), ensure_ascii=False))
         if name == "get_task":
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks/{int(args.get('id'))}"), ensure_ascii=False))
+        if name == "list_workers_capabilities":
+            import planner as _pl
+            data = _serv("GET", "/api/workers")
+            rows = data.get("connections") or data.get("workers") or []
+            return _tool_result(json.dumps(_pl.capabilities_table(rows), ensure_ascii=False))
+        if name == "plan_video_segments":
+            import planner as _pl
+            data = _serv("GET", "/api/workers")
+            rows = data.get("connections") or data.get("workers") or []
+            kind = str(args.get("kind") or "").strip()
+            if kind in ("image", "tts", "asr"):
+                out = _pl.plan_media(kind, rows, str(args.get("explicit_short") or ""))
+            else:
+                out = _pl.plan_video(
+                    total_seconds=float(args.get("total_seconds") or 0),
+                    segment_seconds=float(args.get("segment_seconds") or 5),
+                    fps=float(args.get("fps") or 24),
+                    workers=rows,
+                    explicit_short=str(args.get("explicit_short") or ""),
+                    explicit_long=str(args.get("explicit_long") or ""),
+                    title=str(args.get("title") or ""),
+                )
+            return _tool_result(json.dumps(out, ensure_ascii=False), is_error=not out.get("ok", False))
         if name == "cancel_task":
             return _tool_result("error: MCP 不提供取消队列任务（防止误取消他人任务）；请让用户在 队列 页面手动取消", True)
         raise ValueError(f"unknown tool: {name}")

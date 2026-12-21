@@ -14,6 +14,7 @@
                       --speech http://127.0.0.1:8090
 """
 
+import deployer
 import argparse
 import json
 import os
@@ -433,6 +434,15 @@ def _refresh_loop():
             task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "", TRACKERS)
         except Exception as exc:
             print(f"[worker] claim_and_submit 异常: {exc}", flush=True)
+        # 环境部署指令：serv 下发 → 本机执行（pip/git/apt/下载，走 serv 代理）→ 回传日志
+        try:
+            _dj = deployer.poll_once(STATE.get("serv_url") or "", STATE.get("name") or "")
+            if _dj:
+                print(f"[deploy] 指令 #{_dj.get('id')} {_dj.get('kind')} -> "
+                      f"{'成功' if _dj.get('ok') else '失败：' + str(_dj.get('message'))[:200]}",
+                      flush=True)
+        except Exception as exc:
+            print(f"[worker] 部署指令异常: {exc}", flush=True)
         # 撤回：轮询 serv 下发的取消指令 → 到 ComfyUI 现场中断/删排队
         try:
             task_queue.poll_cancel_commands(STATE.get("serv_url") or "", STATE.get("name") or "")
