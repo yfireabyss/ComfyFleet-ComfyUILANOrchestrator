@@ -241,6 +241,95 @@ async function enrichMachineWithServEta(data) {
   return data;
 }
 
+/* ---------- 参考素材上传：serv 按 worker/task_kind/instance 路由到目标 worker 的 /input ---------- */
+
+/** 取 worker 的监控地址（来自配置的 workers 段）。 */
+function _machineUrlByName(name) {
+  const m = (monitor.machines || []).find((x) => x.name === name);
+  return m ? String(m.url || '').replace(/\/$/, '') : '';
+}
+
+function _workerIsOnline(name) {
+  return monitor.online.get(name) !== false;
+}
+
+/**
+ * 解析上传目标 worker（路由）：
+ *   workers=逗号列表 > worker > instance > task_kind（全部能承接该类型的在线 worker）> 全部在线 worker
+ */
+async function resolveInputTargets(params) {
+  const explicit = String(params.workers || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (explicit.length) return { targets: explicit };
+  if (params.worker) return { targets: [String(params.worker).trim()] };
+  const onlineNames = (monitor.machines || []).map((m) => m.name).filter(_workerIsOnline);
+  let conns = [];
+  try { conns = await taskStore.queryWorkers(); } catch { conns = []; }
+  if (params.instance) {
+    const hit = (conns || []).find((c) => c.instances && Object.prototype.hasOwnProperty.call(c.instances, params.instance));
+    if (!hit) return { error: `没有找到实例 ${params.instance} 所属的 worker` };
+    return { targets: [hit.name] };
+  }
+  const kind = String(params.task_kind || '').trim();
+  if (kind) {
+    const capable = (conns || []).filter((c) => onlineNames.includes(c.name)
+      && ((c.capabilities && c.capabilities.kinds) || []).includes(kind)).map((c) => c.name);
+    if (!capable.length) return { error: `没有可承接 ${kind} 的在线 worker` };
+    return { targets: capable };
+  }
+  if (!onlineNames.length) return { error: '没有在线 worker' };
+  return { targets: onlineNames };
+}
+
+/** 把临时文件转发到一台 worker 的 POST /input（带 md5，要求对方校验通过才 ok）。 */
+function pushInputToWorker(workerName, name, tmpPath, md5, size) {
+  return new Promise((resolve) => {
+    const base = _machineUrlByName(workerName);
+    if (!base) return resolve({ worker: workerName, ok: false, error: `找不到 worker 地址：${workerName}` });
+    let u;
+    try { u = new URL(base); } catch {
+      return resolve({ worker: workerName, ok: false, error: 'worker 地址非法' });
+    }
+    const qs = `name=${encodeURIComponent(name)}&md5=${encodeURIComponent(md5)}`;
+    const req = http.request({
+      host: u.hostname,
+      port: u.port || 80,
+      method: 'POST',
+      path: `/input?${qs}`,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': size,
+        Connection: 'close',
+      },
+      timeout: 30 * 60 * 1000,
+    }, (resp) => {
+      let raw = '';
+      resp.setEncoding('utf8');
+      resp.on('data', (c) => { raw += c; });
+      resp.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(raw || '{}'); } catch { /* 非 JSON */ }
+        const ok = resp.statusCode === 200 && !!body && body.ok === true
+          && body.verified === true && String(body.md5 || '') === md5;
+        resolve({
+          worker: workerName,
+          ok,
+          status: resp.statusCode,
+          md5: body && body.md5 ? body.md5 : '',
+          bytes: body && body.bytes != null ? body.bytes : null,
+          files: body && body.files ? body.files : [],
+          message: body && body.message ? body.message : '',
+          error: ok ? '' : ((body && body.error) || `HTTP ${resp.statusCode}`),
+        });
+      });
+    });
+    req.on('error', (err) => resolve({ worker: workerName, ok: false, error: `请求失败：${err.message}` }));
+    req.on('timeout', () => req.destroy(new Error('上传超时')));
+    const rs = fs.createReadStream(tmpPath);
+    rs.on('error', (err) => req.destroy(err));
+    rs.pipe(req);
+  });
+}
+
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1930,6 +2019,75 @@ async function handleApi(req, res, url) {
       results.push({ machine: machine.name, ...outcome });
     }
     return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
+  }
+
+  /* ---------- 参考素材上传：serv 接收 → 按路由转发给 worker 的 /input（校验 md5） ---------- */
+  if (route === '/api/inputs' && req.method === 'POST') {
+    const q = new URL(req.url, 'http://x').searchParams;
+    const rawName = q.get('name') || 'upload';
+    const name = path.basename(String(rawName).replace(/\\/g, '/')).trim();
+    if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\')) {
+      return sendJson(res, 400, { ok: false, error: '非法文件名' });
+    }
+    const wantMd5 = String(q.get('md5') || '').trim().toLowerCase();
+    const picked = await resolveInputTargets({
+      workers: q.get('workers') || '',
+      worker: q.get('worker') || '',
+      instance: q.get('instance') || '',
+      task_kind: q.get('task_kind') || '',
+    });
+    if (picked.error) return sendJson(res, 400, { ok: false, error: picked.error });
+    const targets = picked.targets;
+
+    // 流式落临时文件并算 serv 端 md5
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-input-'));
+    const tmp = path.join(tmpDir, 'payload');
+    const hash = crypto.createHash('md5');
+    let size = 0;
+    const limit = 4 * 1024 ** 3;
+    const out = fs.createWriteStream(tmp);
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > limit) throw new Error('文件超过 4GB 上限');
+        hash.update(chunk);
+        if (!out.write(chunk)) await new Promise((resolve) => out.once('drain', resolve));
+      }
+      await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    } catch (err) {
+      out.destroy();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 400, { ok: false, error: `接收失败：${err.message}` });
+    }
+    if (size === 0) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 400, { ok: false, error: '文件为空' });
+    }
+    const md5 = hash.digest('hex');
+    if (wantMd5 && wantMd5 !== md5) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 409, { ok: false, error: 'md5 与上传方声明不一致', md5, expected: wantMd5 });
+    }
+
+    let results = [];
+    try {
+      results = await Promise.all(targets.map((w) => pushInputToWorker(w, name, tmp, md5, size)));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    const ok = results.length > 0 && results.every((r) => r.ok === true);
+    const body = {
+      ok,
+      name,
+      md5,
+      bytes: size,
+      targets: results,
+      message: ok
+        ? `上传成功：${results.map((r) => r.worker).join('、')} 文件已存在且 md5 一致`
+        : '上传失败：至少一个目标未校验通过',
+      error: ok ? '' : results.filter((r) => !r.ok).map((r) => `${r.worker}：${r.error}`).join('；'),
+    };
+    return sendJson(res, ok ? 200 : 502, body);
   }
 
   if (route === '/api/upload' && req.method === 'POST') {

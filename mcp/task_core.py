@@ -14,6 +14,7 @@
         fail → serv 按重试次数退回 pending 或标 failed
 三、启动登记/心跳 serv；自动更新走签名清单（CF_UPDATE_BASE=/api/mcp）
 """
+import hashlib
 import json
 import os
 import shutil
@@ -21,6 +22,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -427,6 +429,22 @@ TOOLS = [
             "required": ["total_seconds"],
         },
     },
+    {
+        "name": "upload_reference",
+        "description": "上传参考素材（参考图/参考视频/参考音频）到目标 worker 的 ComfyUI input 目录，供工作流 LoadImage/LoadVideo/LoadAudio 等节点按文件名引用。上传后自动校验：目标端文件存在且 md5 与上传端一致才返回 ok=true。返回的文件名直接填进工作流输入即可。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径，或 http(s) URL"},
+                "name": {"type": "string", "description": "保存到 ComfyUI input 的文件名（可选，默认取源文件名）"},
+                "worker": {"type": "string", "description": "可选：目标 worker（如 r9000p / 10600），不填走自动路由"},
+                "task_kind": {"type": "string", "description": "可选：按任务类型路由（image/tts/asr/video_short → 4060 优先；video_long → 大卡）；不填则同步到所有在线 worker"},
+                "instance": {"type": "string", "description": "可选：按 ComfyUI 实例名反查所属 worker（如 4060 / 4070 / 5060ti）"},
+                "workers": {"type": "string", "description": "可选：逗号分隔的多个目标 worker"},
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -475,6 +493,51 @@ def _call_tool(name, args):
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks?{q}"), ensure_ascii=False))
         if name == "get_task":
             return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks/{int(args.get('id'))}"), ensure_ascii=False))
+        if name == "upload_reference":
+            src = str(args.get("path") or "").strip()
+            if not src:
+                raise ValueError("path is required")
+            name_hint = str(args.get("name") or "").strip()
+            data = b""
+            if src.lower().startswith(("http://", "https://")):
+                try:
+                    with urllib.request.urlopen(src, timeout=600) as r:
+                        data = r.read()
+                except Exception as exc:
+                    raise ValueError(f"下载参考素材失败：{exc}")
+                fname = name_hint or os.path.basename(urllib.parse.urlparse(src).path) or "reference"
+            else:
+                if not os.path.isfile(src):
+                    raise ValueError(f"文件不存在：{src}")
+                with open(src, "rb") as fh:
+                    data = fh.read()
+                fname = name_hint or os.path.basename(src)
+            if not data:
+                raise ValueError("文件为空")
+            md5 = hashlib.md5(data).hexdigest()
+            q = {"name": fname, "md5": md5}
+            for k in ("worker", "task_kind", "instance", "workers"):
+                if args.get(k):
+                    q[k] = str(args.get(k))
+            url = SERV.rstrip("/") + "/api/inputs?" + urllib.parse.urlencode(q)
+            req = urllib.request.Request(url, data=data,
+                                         headers={"Content-Type": "application/octet-stream"},
+                                         method="POST")
+            status = 200
+            try:
+                with urllib.request.urlopen(req, timeout=1800) as r:
+                    raw = r.read().decode("utf-8", "replace")
+                    status = r.status
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8", "replace")
+                status = exc.code
+            try:
+                parsed = json.loads(raw or "{}")
+            except Exception:
+                parsed = {"ok": False, "error": raw[:400]}
+            parsed.setdefault("http_status", status)
+            parsed.setdefault("source_md5", md5)
+            return _tool_result(json.dumps(parsed, ensure_ascii=False), is_error=not parsed.get("ok"))
         if name == "list_workers_capabilities":
             import planner as _pl
             data = _serv("GET", "/api/workers")

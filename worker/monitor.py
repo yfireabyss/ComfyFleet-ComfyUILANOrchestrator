@@ -16,8 +16,11 @@
 
 import deployer
 import argparse
+import hashlib
 import json
 import os
+import re
+import secrets
 import sys
 import threading
 import time
@@ -327,6 +330,99 @@ def report_comfy_queues():
     except Exception as exc:
         print(f"[worker] 上报显卡队列失败: {exc}", flush=True)
 TRACKERS = []
+
+# ── ComfyUI 输入目录（参考图/参考视频/参考音频的上传落点）──────────────
+# worker 启动初始化时就检查 dir/write 权限；上传时再次用实际写探针确认。
+INPUT_DIR_STATUS = {}
+# 允许上传到 ComfyUI input 目录的扩展名（参考图/视频/音频）
+_INPUT_EXTS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif",
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
+    ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg",
+}
+
+
+def _win_to_local_path(p):
+    """把 Windows 路径（E:\03-input）转成当前系统可访问的路径。"""
+    p = str(p or "").strip().strip('"').strip("'")
+    if not p:
+        return ""
+    if os.name == "nt":
+        return p
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", p)
+    if m and os.path.isdir("/mnt"):
+        drive = m.group(1).lower()
+        rest = m.group(2).replace("\\", "/").lstrip("/")
+        return os.path.join("/mnt", drive, rest)
+    return p.replace("\\", "/")
+
+
+def input_dir_for_instance(inst):
+    """取某 ComfyUI 实例的输入目录：启动参数 --input-directory 优先，其次 <实例目录>/input。"""
+    args = ""
+    try:
+        args = comfy_restart.last_args(inst) or ""
+    except Exception:
+        args = ""
+    m = re.search(r'--input[-_]directory(?:=|\s+)(?:"([^"]+)"|(\S+))', args)
+    if m:
+        return _win_to_local_path(m.group(1) or m.group(2))
+    cfg = (comfy_restart._instances() or {}).get(inst) or {}
+    d = _win_to_local_path(cfg.get("dir") or "")
+    return os.path.join(d, "input") if d else ""
+
+
+def _probe_writable(path):
+    """实际写一个探针文件确认目录可写。返回 (ok, error)。"""
+    if not path:
+        return False, "未配置输入目录"
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, f".cf-write-test-{os.getpid()}-{secrets.token_hex(3)}")
+        with open(probe, "wb") as fh:
+            fh.write(b"ok")
+        os.remove(probe)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def input_dirs_map():
+    """本机所有实例的输入目录：{实例: {dir, instances}}，相同目录去重。"""
+    out = {}
+    for inst in (comfy_restart._instances() or {}):
+        d = input_dir_for_instance(inst)
+        if not d:
+            continue
+        if d not in out:
+            out[d] = {"dir": d, "instances": [inst]}
+        else:
+            out[d]["instances"].append(inst)
+    return out
+
+
+def init_input_dirs():
+    """worker 启动时确认各实例输入目录可写（初始化检查）。"""
+    out = {}
+    for inst in (comfy_restart._instances() or {}):
+        d = input_dir_for_instance(inst)
+        ok, err = _probe_writable(d)
+        out[inst] = {"dir": d, "writable": ok, "error": err}
+        print(f"[input] {inst} 输入目录 {d} -> {'可写' if ok else '不可写：' + err}", flush=True)
+    INPUT_DIR_STATUS.update(out)
+    return out
+
+
+def _file_md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        while True:
+            b = fh.read(1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
 SPEECH_URL = ""
 HOST_CACHE = {"at": 0.0, "value": None}
 GPU_CACHE = {"at": 0.0, "value": None}
@@ -504,6 +600,7 @@ def health():
         "name": STATE["name"],
         "uptime_s": int(time.time() * 1000 - STATE["started_at"]) // 1000,
         "comfy": len(TRACKERS),
+        "input": INPUT_DIR_STATUS,
     }
 
 
@@ -635,6 +732,139 @@ async def rerun(request: Request):
         print(f"[worker] 标记重跑已处理失败: {exc}", flush=True)
     print(f"[worker] 重跑 {prompt_id[:8]} → {str(new_id)[:8]}（{instance}）", flush=True)
     return {"ok": True, "prompt_id": new_id, "instance": instance, "source_prompt_id": prompt_id}
+
+
+@app.post("/input")
+async def upload_input(request: Request, name: str = "", md5: str = "", instance: str = ""):
+    """接收参考素材（图/视频/音频）并写入本机 ComfyUI 输入目录。
+
+    成功判据（上传方与接收方一致才返回 ok=true）：
+      - 文件确实落在目标 input 目录、存在且大小一致
+      - 文件 md5 与上传方提供的 md5 一致（上传方不传则返回实测 md5 由上传方比对）
+    """
+    raw_name = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    if not raw_name or raw_name.startswith(".") or len(raw_name) > 180:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "非法文件名"})
+    if not re.fullmatch(r"[A-Za-z0-9._\-\u4e00-\u9fa5]+", raw_name):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "文件名含不允许的字符"})
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in _INPUT_EXTS:
+        return JSONResponse(status_code=400, content={"ok": False, "error": f"不支持的文件类型：{ext or '无扩展名'}"})
+    expected = str(md5 or "").strip().lower()
+
+    all_dirs = input_dirs_map()
+    if not all_dirs:
+        return JSONResponse(status_code=503, content={"ok": False, "error": "本机没有可用的 ComfyUI 输入目录"})
+    if instance:
+        picked = {d: info for d, info in all_dirs.items() if instance in info["instances"]}
+        if not picked:
+            return JSONResponse(status_code=400, content={"ok": False, "error": f"未知实例：{instance}"})
+        dirs = picked
+    else:
+        dirs = all_dirs
+    for d in dirs:
+        ok, err = _probe_writable(d)
+        if not ok:
+            return JSONResponse(status_code=500, content={
+                "ok": False, "error": f"输入目录不可写：{d}（{err}）", "dir": d})
+    # 启动初始化检查结果也记一下
+    for inst in (comfy_restart._instances() or {}):
+        p = input_dir_for_instance(inst)
+        if p:
+            INPUT_DIR_STATUS.setdefault(inst, {})["dir"] = p
+            INPUT_DIR_STATUS[inst]["writable"] = True
+
+    first_dir = next(iter(dirs))
+    token = secrets.token_hex(6)
+    tmp = os.path.join(first_dir, f".cf-up-{token}.part")
+    h = hashlib.md5()
+    size = 0
+    try:
+        with open(tmp, "wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > 4 * 1024 ** 3:
+                    raise ValueError("文件超过 4GB 上限")
+                h.update(chunk)
+                fh.write(chunk)
+    except Exception as exc:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return JSONResponse(status_code=400, content={"ok": False, "error": f"接收失败：{exc}"})
+    if size == 0:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return JSONResponse(status_code=400, content={"ok": False, "error": "文件为空"})
+    got = h.hexdigest()
+    if expected and got != expected:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return JSONResponse(status_code=409, content={
+            "ok": False, "error": "md5 与上传方不一致", "md5": got, "expected": expected})
+
+    files = []
+    try:
+        for d, info in dirs.items():
+            dest = os.path.join(d, raw_name)
+            existed = False
+            try:
+                if os.path.isfile(dest) and os.path.getsize(dest) == size and _file_md5(dest) == got:
+                    existed = True
+            except Exception:
+                existed = False
+            if not existed:
+                if d == first_dir:
+                    os.replace(tmp, dest)
+                else:
+                    t2 = os.path.join(d, f".cf-up-{token}.part")
+                    with open(tmp, "rb") as src, open(t2, "wb") as dst:
+                        while True:
+                            b = src.read(1024 * 1024)
+                            if not b:
+                                break
+                            dst.write(b)
+                    os.replace(t2, dest)
+            files.append({"dir": d, "instances": info["instances"], "path": dest,
+                          "bytes": size, "md5": got, "existed": existed})
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return JSONResponse(status_code=500, content={"ok": False, "error": f"写入失败：{exc}"})
+
+    # 写后校验：文件存在、大小一致、md5 一致
+    for f in files:
+        try:
+            if not os.path.isfile(f["path"]):
+                return JSONResponse(status_code=500, content={
+                    "ok": False, "error": f"校验失败：文件不存在 {f['path']}"})
+            real = _file_md5(f["path"])
+            if real != got or os.path.getsize(f["path"]) != size:
+                return JSONResponse(status_code=500, content={
+                    "ok": False, "error": "校验失败：接收端 md5 不一致", "md5": real, "expected": got})
+            f["md5"] = real
+            f["verified"] = True
+        except Exception as exc:
+            return JSONResponse(status_code=500, content={"ok": False, "error": f"校验异常：{exc}"})
+
+    print(f"[input] 上传 {raw_name} {size} bytes md5={got[:12]} -> {[f['dir'] for f in files]}", flush=True)
+    return {"ok": True, "name": raw_name, "md5": got, "bytes": size, "files": files,
+            "verified": True, "message": "已写入输入目录并校验 md5 一致"}
 
 
 @app.get("/output")
@@ -873,6 +1103,11 @@ def main():
         print(f"[worker] ComfyUI {name} -> {url}", flush=True)
 
     _ensure_dirs()
+    # 初始化阶段确认各 ComfyUI 实例 input 目录权限（参考素材上传落点）
+    try:
+        init_input_dirs()
+    except Exception as exc:
+        print(f"[input] 初始化输入目录检查失败: {exc}", flush=True)
     cleanup_old_logs()
     _WATCHDOG["at"] = time.time()
     threading.Thread(target=_refresh_loop, daemon=True).start()

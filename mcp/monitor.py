@@ -664,7 +664,8 @@ def _tool_result(text, is_error=False):
 
 def _call_tool(name, args):
     try:
-        if name in ('submit_task', 'list_tasks', 'get_task', 'cancel_task'):
+        # 按 task_core 实际注册的工具名动态转发（新增工具不用再改这里）
+        if name in {t.get("name") for t in (tc.TOOLS or [])}:
             return tc._call_tool(name, args)
         if name in ('extract_audio', 'list_deliverables'):
             return st._call_tool(name, args)
