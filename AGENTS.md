@@ -188,6 +188,7 @@ DOM 桩里的 `requestAnimationFrame` 是同步执行的，
 | **真实浏览器** | `tests/e2e-browser.js` | 用 Edge 的 CDP 协议驱动，零依赖 |
 | 验收 | `scripts/monitor-smoke.js` | 接口与静态资源 |
 | 主套件 | `tests/run-tests.js` | 服务端逻辑 |
+| 语音模型完整性 | `tests/speech-model-integrity-test.py` | 模型存档自检（截断/补零/缺失），含旧代码回归验证 |
 
 **新增的 bug 修复必须配测试**，
 且要验证「旧代码在测试下会失败」—— 否则测试是摆设。

@@ -122,6 +122,57 @@ def _list_kokoro_voices() -> list:
         return []
 
 
+# torch 的 .pt / .pth 都是 zip 容器，中央目录（EOCD）在文件末尾。
+_ZIP_EOCD = b"PK\x05\x06"
+_ZIP_SCAN = 64 * 1024   # EOCD 固定 22 字节 + 注释最多 64KB
+_TAIL_ZERO_PROBE = 4096
+
+
+def _check_torch_archive(path: str, label: str, expected_bytes: int = 0) -> None:
+    """加载前校验 torch 存档（zip 容器）是否完整，损坏时抛带排查指引的中文错误。
+
+    背景（job #9008，2026-12-21）：r9000p 的 E:\\05-Models\\speech\\sensevoice\\model.pt
+    在一次**未完成的拷贝**过程中被执行 —— 当时只有 422MB（正常 936MB），尾部全是 0，
+    于是 torch.load 抛的是
+    "PytorchStreamReader failed reading zip archive: failed finding central directory"，
+    完全看不出「文件没拷完」，白排查了一轮。
+
+    这里只读文件末尾 64KB，代价可忽略，但能把「多大、缺什么、怎么修」直接写进报错。
+    """
+    if not os.path.isfile(path):
+        raise RuntimeError(f"{label} 模型文件不存在：{path}")
+    size = os.path.getsize(path)
+    problems = []
+    if expected_bytes and size != expected_bytes:
+        delta = expected_bytes - size
+        problems.append(
+            f"大小 {size} 字节，期望 {expected_bytes} 字节"
+            f"（{'少' if delta > 0 else '多'} {abs(delta)}）"
+        )
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - _ZIP_SCAN))
+            tail = fh.read()
+        if _ZIP_EOCD not in tail:
+            problems.append("文件尾部找不到 zip 中央目录（PK\\x05\\x06），存档不完整")
+        if size >= _TAIL_ZERO_PROBE:
+            with open(path, "rb") as fh:
+                fh.seek(size - _TAIL_ZERO_PROBE)
+                if not fh.read().strip(b"\x00"):
+                    problems.append(f"文件尾部 {_TAIL_ZERO_PROBE} 字节全是 0（拷贝未完成的典型特征）")
+    except OSError as exc:
+        problems.append(f"读取失败：{exc}")
+    if not problems:
+        return
+    raise RuntimeError(
+        f"{label} 模型文件已损坏：{path}（{size} 字节）\n"
+        "  - " + "\n  - ".join(problems) + "\n"
+        "  常见原因：拷贝/下载中断、边拷边用、磁盘写入未落盘。\n"
+        "  修复：从完整副本重新拷贝，拷完核对字节数与 md5 再执行；"
+        "本机可对照 10600 的 E:\\05-Models\\speech 下同名文件。"
+    )
+
+
 def _resolve_device(kind: str) -> str:
     """设备选择：环境变量 > 自动（有 CUDA 用 cuda，否则 cpu）。"""
     env = os.environ.get("COMFY_SPEECH_DEVICE", "").strip()
@@ -142,6 +193,8 @@ def _resolve_device(kind: str) -> str:
 # ---------------------------------------------------------------------------
 
 _KOKORO_SR = 24000
+# 已知完整大小（字节）：Kokoro-82M-v1.1-zh。为 0 表示不做大小校验（换模型时不至于误报）
+_KOKORO_MODEL_BYTES = 327247856
 
 
 def _load_kokoro():
@@ -159,6 +212,8 @@ def _load_kokoro():
             raise RuntimeError(
                 f"Kokoro 模型不完整：{kdir}（需要 kokoro-v1_1-zh.pth 与 config.json）"
             )
+        # 加载前先自检：文件没拷完时 torch.load 只会抛「zip 中央目录找不到」，看不出根因
+        _check_torch_archive(model_file, "Kokoro", _KOKORO_MODEL_BYTES)
         from kokoro import KModel, KPipeline
         from misaki.zh import ZHG2P
         t0 = time.time()
@@ -281,6 +336,8 @@ class SpeechKokoroTTS:
 # ---------------------------------------------------------------------------
 
 _ASR_CACHE_LOCK = threading.Lock()
+# SenseVoiceSmall 已知完整大小（字节）；为 0 表示不做大小校验
+_SENSEVOICE_MODEL_BYTES = 936291369
 
 
 def _load_sensevoice(device: str):
@@ -294,6 +351,10 @@ def _load_sensevoice(device: str):
             return cached
         if not os.path.isdir(svdir):
             raise RuntimeError(f"SenseVoice 模型目录不存在：{svdir}")
+        # 加载前先自检：文件没拷完时 funasr/torch 只会抛「zip 中央目录找不到」，看不出根因
+        _check_torch_archive(
+            os.path.join(svdir, "model.pt"), "SenseVoice", _SENSEVOICE_MODEL_BYTES
+        )
         from funasr import AutoModel
         t0 = time.time()
         try:

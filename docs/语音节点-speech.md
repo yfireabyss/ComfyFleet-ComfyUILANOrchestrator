@@ -143,3 +143,77 @@ PY
 - 测试时发现 dev 上 `ssh dsh-host` 会因 `/etc/ssh/ssh_config.d` 属主不是 root 报
   `Bad owner or permissions`，本次用 `ssh -F ~/.ssh/config` 绕过；未修改系统配置。
 
+
+## 6. 事故与加固：4060 上 SenseVoice 模型损坏（2026-12-21，job #9008）
+
+### 6.1 现象
+
+```
+SpeechSenseVoiceASR：PytorchStreamReader failed reading zip archive: failed finding
+central directory. This is an internal miniz error. If you are seeing this error,
+there is a high likelihood that your checkpoint file is corrupted.
+```
+
+- 位置：r9000p worker、实例 4060（ComfyUI 8188），prompt_id `47fefdbf-926f-4920-b399-d53957072650`
+- 工作流：`SpeechKokoroTTS` → `SpeechSenseVoiceASR`（节点 1 成功，节点 2 报错）
+- 报错时刻 20:25:15，节点 1 已产出 `tts_tts_test.wav`，说明 TTS 侧模型正常
+
+### 6.2 根因
+
+**不是模型文件本身坏了，是「一边拷贝一边执行」。**
+
+| 时间 | `E:\05-Models\speech\sensevoice\model.pt` 大小 |
+|---|---|
+| 20:25:15（报错时） | 422,051,840 字节（约 402 MB） |
+| 20:28–20:30（正在被拷贝） | 逐步增长，约 70 MB/s |
+| 20:30:43（拷完） | 936,291,369 字节（约 893 MB） |
+
+判定证据：
+
+1. 报错时文件只有正常大小的 **45%**，尾部 4MB **全是 0**（稀疏补零，拷贝未落盘的典型特征）；
+2. 尾部 4MB 内找不到 zip 中央目录 `PK\x05\x06` → torch 才会说 "failed finding central directory"；
+3. 文件在报错后 5 分钟内持续增长，说明有拷贝进程在写它（WSL 侧 `cat > model.pt`，PID 15390/15391）；
+4. 拷完后文件 md5 = `f68e43213feb29605a145ded1cdcc1f4`，与 10600（dsh-host）上的完整副本**逐字节一致**；
+5. 拷完后同一个工作流连续两次执行均成功（20:30:52 `b30ac7da`、20:32:15 `788511ca`）。
+
+同目录其它文件（`config.yaml`、`configuration.json`、`tokens.json`、`am.mvn`、`*.bpe.model`）
+与 10600 副本 md5 全部一致；`kokoro-zh` 的 `kokoro-v1_1-zh.pth`（510 个 zip 条目）与 103 个
+`voices/*.pt` 也全部完好 —— 只有 `model.pt` 这一个文件当时在拷。
+
+### 6.3 修复
+
+**数据侧**：等拷贝完成，核对字节数与 md5（已一致，无需重新下载）。
+
+**代码侧**：`comfyui-speech/nodes.py` 新增 `_check_torch_archive()`，在 `_load_kokoro` /
+`_load_sensevoice` 真正 `torch.load` **之前**读文件末尾 64KB 自检：
+
+- 文件不存在 → 明确说路径；
+- 字节数与已知完整大小不符 → 报出「实际 / 期望 / 差多少」；
+- 尾部找不到 zip 中央目录 `PK\x05\x06` → 报「存档不完整」；
+- 尾部 4096 字节全是 0 → 报「拷贝未完成的典型特征」；
+- 一并给出修复指引（重新拷贝、核对字节数与 md5、对照 10600 副本）。
+
+代价：只读 64KB，加载耗时无感。收益：同类问题下次直接看到中文根因，不必再从
+torch 的英文 zip 报错反推。
+
+已知完整大小常量：`_SENSEVOICE_MODEL_BYTES = 936291369`、`_KOKORO_MODEL_BYTES = 327247856`；
+设成 0 即关闭大小校验（换模型时不会误报）。
+
+### 6.4 复测（走 serv 队列，target_instance=4060）
+
+| 任务 | 工作流 | 状态 | prompt_id | 产物 |
+|---|---|---|---|---|
+| #9059 | `speech_tts_asr.json`（拷完、未加固时） | verified | 788511ca | wav 116444 B + txt 23 B（`测试语音合成。`） |
+| #9060 | `speech_tts_asr.json`（加固版 nodes.py 已同步后） | verified | d5cf1a6a | wav 116444 B + txt 23 B（`测试语音合成。`） |
+
+- #9060 的 ComfyUI 执行记录：`status_str=success`、`completed=true`，两个节点 output 齐全。
+- 加固版在 Windows ComfyUI venv（`E:\ComfyUI\venv\python.exe`）内实测：完好文件自检通过；
+  用真实完整文件截断到 45% 造的坏文件被拦下，报错点名「大小不符 + 尾部无中央目录」。
+- 单元测试：`tests/speech-model-integrity-test.py`（11 项，含「旧代码会失败」的回归验证）。
+
+### 6.5 遗留提醒
+
+- `E:\05-Models\speech` 是**两个实例共享**的模型目录。往里拷大文件时，
+  要么先拷到临时文件再 `mv` 原子替换，要么确保拷贝期间没有任务执行；
+  否则任何一边执行都会撞上「半截文件」。
+- 本次拷贝是**从 WSL 侧用 `cat >` 重定向写的**，不是原子操作 —— 这正是漏洞来源。
