@@ -10,8 +10,10 @@ monitor 的 on_task_done(record) 调 on_comfy_done(record, serv)：
     /api/queue-tasks/{id}/artifact → POST /api/queue-tasks/{id}/result {ok, error, comfy_prompt_id}
 """
 import os
+import re
 import json
 import threading
+import time
 import urllib.parse
 import urllib.request
 
@@ -59,6 +61,107 @@ def _tracker_busy(tracker):
     return False
 
 
+_MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft")
+_LAST_MODELS = {}   # inst -> 上一任务所用模型文件名集合（用于判断下一任务能否复用显存里的模型）
+
+def _last_models_path(inst):
+    base = os.environ.get("CF_DATA_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+    # 发布布局：releases/<ver>/task_queue.py → 上一级不是 data；优先用固定路径
+    cand = [
+        base,
+        os.path.join(os.path.expanduser("~"), "comfyfleet-worker", "data"),
+        os.path.dirname(os.path.abspath(__file__)),
+    ]
+    for b in cand:
+        try:
+            os.makedirs(b, exist_ok=True)
+            return os.path.join(b, f"last-models-{inst}.json")
+        except Exception:
+            continue
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), f"last-models-{inst}.json")
+
+
+def _load_last_models(inst):
+    if inst in _LAST_MODELS:
+        return set(_LAST_MODELS[inst])
+    try:
+        with open(_last_models_path(inst), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        models = set(str(x) for x in (d.get("models") or []))
+        if models:
+            _LAST_MODELS[inst] = models
+            return models
+    except Exception:
+        pass
+    return set()
+
+
+def _save_last_models(inst, models):
+    _LAST_MODELS[inst] = set(models or ())
+    try:
+        path = _last_models_path(inst)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"models": sorted(models or ()), "at": int(time.time() * 1000)}, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _model_signature(prompt):
+    """从工作流 prompt 提取用到的模型文件名集合（UNET/CLIP/VAE/LoRA/ControlNet/ModelPatch 等）。"""
+    out = set()
+
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str):
+            t = v.strip().lower()
+            if t and any(t.endswith(e) for e in _MODEL_EXTS):
+                out.add(t.replace("\\", "/").split("/")[-1])
+
+    walk(prompt or {})
+    return out
+
+
+def _log_resident_models(port, timeout=6):
+    """读取 ComfyUI 当前驻留/缓存的模型（ComfyUI 无「已加载模型」API，读 /internal/logs/raw）。
+    解析 'Model storage policy ... paths=[...]'、'model_path is ...'；从最后一次有模型被卸载
+    （N models unloaded, N>0）之后开始收集，返回模型文件名（小写 basename）集合。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/internal/logs/raw", timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except Exception:
+        return set()
+    msgs = [re.sub(r"\x1b\[[0-9;]*m", "", str(e.get("m") or "")) for e in (d.get("entries") or [])]
+    start = 0
+    for i, m in enumerate(msgs):
+        mm = re.search(r"(\d+)\s+models?\s+unloaded", m)
+        if mm and int(mm.group(1)) > 0:
+            start = i + 1
+    out = set()
+    for m in msgs[start:]:
+        if "Model storage policy" in m and "paths=[" in m:
+            for p in re.findall(r"paths=\[(.*?)\]", m):
+                for item in p.split(","):
+                    nm = item.strip().strip("'\" ")
+                    if not nm:
+                        continue
+                    nm = nm.replace("\\\\", "/").replace("\\", "/").split("/")[-1].lower()
+                    if any(nm.endswith(e) for e in _MODEL_EXTS):
+                        out.add(nm)
+        for mm in re.finditer(r"model_path is ([^\s]+)", m):
+            nm = mm.group(1).strip().strip("'\"").replace("\\\\", "/").replace("\\", "/").split("/")[-1].lower()
+            if any(nm.endswith(e) for e in _MODEL_EXTS):
+                out.add(nm)
+    return out
+
+
 def _free_vram(port, timeout=8):
     """分配任务前清一下该显卡的显存占用：让 ComfyUI 卸载模型并释放显存缓存（/free）。"""
     try:
@@ -73,6 +176,20 @@ def _free_vram(port, timeout=8):
         return False
 
 
+def free_if_idle(inst, timeout=8):
+    """任务完成后：若该实例 ComfyUI 队列空闲，卸载模型并释放显存缓存（/free）。"""
+    cfg = (comfy_restart._instances() or {}).get(inst) or {}
+    port = int(cfg.get("port") or 8188)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=5) as r:
+            q = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        if (q.get("queue_running") or []) or (q.get("queue_pending") or []):
+            return False
+    except Exception:
+        return False
+    return _free_vram(port, timeout=timeout)
+
+
 def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):
     # ⚠ client_id 必须与 tracker 的 WebSocket client_id 一致
     # （ComfyUI 只把 progress/execution 事件推给提交任务的 client_id；不一致 tracker 收不到事件）
@@ -85,13 +202,23 @@ def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):
         return json.loads(r.read().decode("utf-8", "replace") or "{}")
 
 
-def _claim_thread(serv, worker_name, inst, cfg, tracker):
+def _claim_thread(serv, worker_name, inst, cfg, tracker, gpu_info=None):
     task_id = None
+    gpu_info = gpu_info or {}
     try:
-        data = _http(serv, "/api/worker/queue-claim", {"worker": worker_name, "instance": inst}, timeout=15)
+        # 推送式：上报「本实例显卡闲置 + 显卡型号/显存规格」→ 服务端匹配并锁定任务后下发
+        data = _http(serv, "/api/worker/idle-report", {
+            "worker": worker_name, "instance": inst,
+            "cuda": cfg.get("cuda"), "port": int(cfg.get("port") or 8188),
+            "gpu_model": gpu_info.get("gpu_model") or "",
+            "vram_gb": gpu_info.get("vram_gb") or 0,
+        }, timeout=15)
         task = data.get("task")
         if task:
-            print(f"[claim] {inst} 领取任务 #{task.get('id')}（{str(task.get('title') or '')[:40]}）", flush=True)
+            gm = gpu_info.get("gpu_model") or "?"
+            vg = gpu_info.get("vram_gb") or "?"
+            print(f"[dispatch] {inst} 上报闲置（{gm} {vg}G）→ 服务端派发任务 #{task.get('id')}"
+                  f"（{str(task.get('title') or '')[:40]}）", flush=True)
         if not task:
             return
         task_id = task.get("id")
@@ -100,22 +227,37 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
         atts = task.get("attachments") or []
         if atts:
             names = ", ".join(str(a.get("name") or "") for a in atts)
-            print(f"[claim] {inst} 任务 #{task_id} 需要参考素材 {len(atts)} 个：{names}", flush=True)
+            print(f"[dispatch] {inst} 任务 #{task_id} 需要参考素材 {len(atts)} 个：{names}", flush=True)
         for a in atts:
             nm = str(a.get("name") or "")
             ok_dl, msg_dl = inputfiles.download_attachment(
                 serv, nm, a.get("md5") or "", a.get("bytes") or 0, inst)
             if not ok_dl:
-                print(f"[claim] 参考素材 {nm} 拉取失败：{msg_dl}", flush=True)
+                print(f"[dispatch] 参考素材 {nm} 拉取失败：{msg_dl}", flush=True)
                 _http(serv, f"/api/queue-tasks/{task_id}/result",
                       {"ok": False, "error": f"拉取参考素材失败（{nm}）：{msg_dl}"})
                 return
-            print(f"[claim] 参考素材 {nm}：{msg_dl}", flush=True)
+            print(f"[dispatch] 参考素材 {nm}：{msg_dl}", flush=True)
         port = int(cfg.get("port") or 8188)
+        # 拉到下一个任务后先判断显卡里驻留的模型能否复用：
+        #   · 与上一任务模型集合完全一致 → 不清理显存，直接提交（省掉模型重复加载时间）
+        #   · 不同 / 首次未知 → 先 /free 卸载模型并释放显存缓存，再提交
+        new_models = _model_signature(task.get("prompt"))
+        # 显卡里驻留的模型 = 上一任务加载的模型集合（任务都由本 worker 提交；且任务完成时不再自动 /free，
+        # 模型缓存会留在显存/内存里）。记录落盘，worker 重启也能恢复。
+        # ComfyUI 没有「已加载模型」API（/api/models 只是模型目录）；/internal/logs/raw 也不是权威——
+        # 实测 /free 后日志里仍会混着旧模型路径，所以不用它做判断。
+        resident_models = _load_last_models(inst)
+        same_models = bool(resident_models) and bool(new_models) and resident_models == new_models
         try:
             cid = getattr(tracker, "client_id", None) or f"comfyfleet-worker-{inst}"
-            # 分配前清显存（卸载模型 + 释放缓存），再提交任务
-            _free_vram(port)
+            if same_models:
+                print(f"[dispatch] {inst} 与上一任务模型完全一致（{len(new_models)} 个）→ 保留显存，跳过 /free", flush=True)
+                print(f"[dispatch] {inst} 缓存模型: {', '.join(sorted(resident_models))}", flush=True)
+            else:
+                rd = f"{len(resident_models)} 个" if resident_models else "未知"
+                print(f"[dispatch] {inst} 与上一任务模型不同（上次 {rd} / 本次 {len(new_models)} 个）→ 先 /free 清理显存再提交", flush=True)
+                _free_vram(port)
             resp = _submit_prompt(port, task.get("prompt"), worker_name, client_id=cid)
         except Exception as exc:
             _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 失败: {exc}"})
@@ -125,6 +267,8 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
             err = json.dumps(resp.get("node_errors") or resp, ensure_ascii=False)[:500]
             _http(serv, f"/api/queue-tasks/{task_id}/result", {"ok": False, "error": f"提交 ComfyUI 被拒: {err}"})
             return
+        if new_models:
+            _save_last_models(inst, new_models)
         info = {"task_id": task_id, "comfy_prompt_id": prompt_id, "port": port,
                 "worker": worker_name, "instance": inst}
         with _LOCK:
@@ -134,19 +278,21 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
               {"task_id": task_id, "comfy_prompt_id": prompt_id,
                "message": f"已提交 ComfyUI（prompt_id {prompt_id[:8]}）"})
     except Exception as exc:
-        print(f"[claim] {inst} 领取/提交异常: {exc}", flush=True)
+        print(f"[dispatch] {inst} 上报/提交异常: {exc}", flush=True)
     finally:
         with _LOCK:
             _CLAIMING.discard(inst)
 
 
-def claim_and_submit(serv, worker_name, trackers):
-    # 只监控/管理本机 ComfyUI、不领取队列任务时设 CF_NO_CLAIM=1（新机显存不足先用它）
+def claim_and_submit(serv, worker_name, trackers, gpu_info_by_inst=None):
+    # 只监控/管理本机 ComfyUI、不接收任务时设 CF_NO_CLAIM=1（新机显存不足先用它）
     if os.environ.get("CF_NO_CLAIM") == "1":
         return
-    """主循环每轮调用（非阻塞：每个实例一个后台线程去领任务/提交）。"""
+    """主循环每轮调用（非阻塞）：本机某实例空闲 → 上报闲置显卡（型号/显存）→ 服务端匹配后下发任务。
+    推送式调度：worker 不再主动 claim/挑任务，服务端锁好任务再给它。"""
     if not serv:
         return
+    gpu_map = gpu_info_by_inst or {}
     tr_by_name = {getattr(t, "name", ""): t for t in (trackers or [])}
     for inst, cfg in (comfy_restart._instances() or {}).items():
         if not isinstance(cfg, dict):
@@ -167,7 +313,7 @@ def claim_and_submit(serv, worker_name, trackers):
                 continue
             _CLAIMING.add(inst)
         threading.Thread(target=_claim_thread, daemon=True,
-                         args=(serv, worker_name, inst, cfg, tracker)).start()
+                         args=(serv, worker_name, inst, cfg, tracker, gpu_map.get(inst) or {})).start()
 
 
 def _error_text(status):

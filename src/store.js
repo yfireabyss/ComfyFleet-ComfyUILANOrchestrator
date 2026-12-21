@@ -89,6 +89,7 @@ export async function ensureSchema() {
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   try { await pool.query('ALTER TABLE worker_connections ADD COLUMN instances LONGTEXT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE worker_connections ADD COLUMN capabilities LONGTEXT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE worker_connections ADD COLUMN gpu_idle LONGTEXT NULL'); } catch { /* 已有 */ }
   // worker 连接/更新历史事件（上线、更新成功/失败）
   await pool.query(`CREATE TABLE IF NOT EXISTS worker_connection_events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -525,6 +526,7 @@ export async function queryWorkers() {
     update_status: r.update_status || '', update_error: r.update_error || '',
     instances: (() => { try { return JSON.parse(r.instances || '{}'); } catch { return {}; } })(),
     capabilities: (() => { try { return JSON.parse(r.capabilities || '{}'); } catch { return {}; } })(),
+    gpu_idle: (() => { try { return JSON.parse(r.gpu_idle || 'null'); } catch { return null; } })(),
   }));
 }
 
@@ -1689,7 +1691,7 @@ export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, worker, instance, status, attempts, max_attempts, comfy_prompt_id,
        source, title, message, created_at, claimed_at, updated_at)
-     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?,?)`,
+     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?)`,
     [JSON.stringify(prompt || {}), String(worker || ''), String(instance || ''), String(comfy_prompt_id || ''),
      String(title || deriveTaskTitle(prompt) || message || '未命名任务').slice(0, 180), String(message || '').slice(0, 300),
      now, now, now]);
@@ -2082,4 +2084,83 @@ export async function attachInputToPendingTasks(name, att) {
     } catch { /* 跳过单个任务 */ }
   }
   return out;
+}
+
+
+/* ---------- 闲置显卡上报 + 服务端匹配派发（推送式调度） ---------- */
+
+/** 记录 worker 上报的闲置显卡信息（型号/显存/实例/时间）。 */
+export async function workerIdleReport(worker, info) {
+  const payload = {
+    instance: String(info?.instance || ''),
+    gpu_model: String(info?.gpu_model || ''),
+    vram_gb: Number(info?.vram_gb) || 0,
+    cuda: info?.cuda != null ? String(info.cuda) : '',
+    port: Number(info?.port) || 0,
+    at: Number(info?.at) || Date.now(),
+  };
+  try {
+    await pool.query('UPDATE worker_connections SET gpu_idle=? WHERE worker=?',
+      [JSON.stringify(payload), String(worker || '')]);
+  } catch { /* 忽略 */ }
+  return payload;
+}
+
+/**
+ * 服务端为「上报了闲置 GPU 的 worker/实例」匹配并锁定一个任务（推送式，不再由 worker 主动 claim）。
+ * 匹配依据：worker 声明的 capabilities.kinds + 本次上报的显存规格（vram_gb）+ 任务派卡规则：
+ *   · task_kind 必须在 worker 能力范围内
+ *   · video_long 需要显存 >= 12G；image/tts/asr/video_short 需要显存 >= 6G
+ *   · target_instance 匹配本实例 / 空 / 5060ti 可接 4070 / 4060 忙时大卡可溢出
+ *   · 6G/8G 小卡不接 video_long；16G 大卡不抢 4060 空闲时的短任务
+ * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
+ */
+export async function dispatchTaskToIdle(worker, instance, info = {}) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const caps = await workerCapabilities(worker);
+    const kinds = Array.isArray(caps?.kinds) && caps.kinds.length ? caps.kinds.map(String) : null;
+    const kindCond = kinds
+      ? `AND (task_kind IS NULL OR task_kind='' OR task_kind IN (${kinds.map(() => '?').join(',')}))`
+      : '';
+    const kindArgs = kinds ? kinds : [];
+    const vram = Number(info.vram_gb) || Number(caps?.vram_gb) || 0;
+    const allowOverflow = info && info.allowOverflow4060 ? 1 : 0;
+    const [rows] = await conn.query(
+      `SELECT * FROM queue_tasks
+       WHERE status='pending'
+         AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
+         AND (target_instance IS NULL OR target_instance='' OR target_instance=?
+              OR (?='5060ti' AND target_instance='4070')
+              OR (?=1 AND target_instance='4060'))
+         ${kindCond}
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind<>'video_long') OR ? >= 12)
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr','video_short')) OR ? >= 6)
+       ORDER BY
+         CASE WHEN target_instance = ? THEN 0
+              WHEN target_instance IS NULL OR target_instance='' THEN 1
+              ELSE 2 END,
+         CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
+         created_at ASC, id ASC
+       LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
+       ...kindArgs, vram, vram, String(instance || '')]);
+    if (!rows.length) {
+      await conn.commit();
+      return null;
+    }
+    const r = rows[0];
+    const now = Date.now();
+    const attempts = (Number(r.attempts) || 0) + 1;
+    await conn.query(
+      "UPDATE queue_tasks SET status='locked', worker=?, instance=?, attempts=?, claimed_at=?, updated_at=? WHERE id=?",
+      [String(worker || ''), String(instance || ''), attempts, now, now, r.id]);
+    await conn.commit();
+    return queueRow({ ...r, status: 'locked', worker: String(worker || ''), instance: String(instance || ''),
+      attempts, claimed_at: now, updated_at: now });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally { conn.release(); }
 }

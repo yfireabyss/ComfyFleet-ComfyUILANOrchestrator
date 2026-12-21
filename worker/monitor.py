@@ -350,6 +350,47 @@ HOST_CACHE = {"at": 0.0, "value": None}
 GPU_CACHE = {"at": 0.0, "value": None}
 
 
+_GPU_INFO_CACHE = {}
+
+
+def _gpu_info_map():
+    """各 ComfyUI 实例对应显卡的型号与显存规格（上报给 serv 用于匹配派发）。"""
+    gpus = GPU_CACHE.get("value") or []
+    if not gpus:
+        # GPU 采集偶发空（nvidia-smi/重启瞬间）→ 沿用上次结果，避免上报成 ? ?G
+        return dict(_GPU_INFO_CACHE)
+    out = {}
+    for t in TRACKERS:
+        inst = getattr(t, "name", "")
+        if not inst:
+            continue
+        idx = None
+        try:
+            idx = t._gpu_index_for_instance()
+        except Exception:
+            idx = None
+        if idx is None and gpus:
+            key = str(inst).lower()
+            for i, g in enumerate(gpus):
+                nm = str((g or {}).get("name") or "").lower()
+                if key and key in nm:
+                    idx = i
+                    break
+            if idx is None and len(gpus) == 1:
+                idx = 0
+        if idx is not None and 0 <= idx < len(gpus):
+            g = gpus[idx] or {}
+            mt = g.get("mem_total_mb")
+            out[inst] = {"gpu_model": g.get("name") or "",
+                         "vram_gb": round(float(mt) / 1024.0, 1) if mt else 0.0}
+        else:
+            out[inst] = {"gpu_model": "", "vram_gb": 0.0}
+    for k, v in out.items():
+        if v.get("gpu_model"):
+            _GPU_INFO_CACHE[k] = dict(v)
+    return out
+
+
 def _host_snapshot():
     """主机指标。采集在专用线程里做，这里只读结果。"""
     return HOST_CACHE["value"] or {}
@@ -471,7 +512,8 @@ def _refresh_loop():
             pass
         # 领任务模式：向 serv 任务队列领任务 → 提交本机 ComfyUI（每实例空闲才领）
         try:
-            task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "", TRACKERS)
+            task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "",
+                                        TRACKERS, _gpu_info_map())
         except Exception as exc:
             print(f"[worker] claim_and_submit 异常: {exc}", flush=True)
         # 环境部署指令：serv 下发 → 本机执行（pip/git/apt/下载，走 serv 代理）→ 回传日志
@@ -1007,6 +1049,8 @@ def main():
             task_queue.on_comfy_done(record, STATE.get("serv_url") or "")
         except Exception:
             pass
+        # 注：不在任务完成时清显存。改为拉到下一个任务时比较模型集合：
+        # 相同模型复用显存缓存（不 /free），不同模型才清理（见 task_queue._claim_thread）。
 
     for spec in args.comfy:
         name, _, url = spec.partition("=")

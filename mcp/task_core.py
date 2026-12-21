@@ -379,13 +379,13 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 领取后提交 ComfyUI，产物上传 serv）。任务类型与执行显卡由 serv 自动识别和分配（图片/TTS/ASR/单段≤5s 视频→4060；多段长视频→4070/5060ti），target_instance 通常不用填。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 空闲上报后由 serv 匹配派发，产物上传 serv）。任务类型与执行显卡由 serv 自动识别和分配：图片/TTS/ASR/单段≤5s 短视频→4060（8G）；多段长视频→4070（12G）/5060ti（16G）。派卡硬约束（serv 自动执行，无需手填卡）：4060（8G）只接短任务，不接多段/长视频；4070（12G）每个采样器段必须 <277 帧（合法帧网 5+17k，最高 260 帧）；362 帧/段的活只发 5060ti（16G）。target_instance 通常留空。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "object", "description": "ComfyUI API 格式的 workflow 对象"},
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
-                "target_instance": {"type": "string", "description": "可选，通常留空：serv 会按任务类型自动派卡（4060=8G 小卡：图片/TTS/ASR/单段短视频；4070/5060ti=长视频）。只有特殊情况才手动指定"},
+                "target_instance": {"type": "string", "description": "可选，通常留空：serv 会按任务类型自动派卡（4060=8G 小卡：图片/TTS/ASR/单段≤5s短视频；4070=12G / 5060ti=16G：多段长视频）；填错也会按类型纠正。只有必须指定某张卡的特殊情况才填"},
                 "task_kind": {"type": "string", "description": "可选，通常留空：serv 会从工作流自动识别（image/tts/asr/video_short/video_long）并按类型派卡；只有自动识别不准时才手动填"},
                 "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},

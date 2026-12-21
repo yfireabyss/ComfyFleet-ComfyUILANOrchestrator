@@ -1584,7 +1584,7 @@ function renderQueuePager() {
 }
 
 const QUEUE_STATUS = {
-  pending: { label: '待领取', bg: '#8e8e93' },
+  pending: { label: '排队中', bg: '#8e8e93' },
   locked: { label: '已锁定', bg: '#ff9f0a' },
   running: { label: '执行中', bg: '#0a84ff' },
   produced: { label: '待校验', bg: '#5e5ce6' },

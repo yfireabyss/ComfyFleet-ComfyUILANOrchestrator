@@ -241,6 +241,22 @@ async function enrichMachineWithServEta(data) {
   return data;
 }
 
+/** 4060 空闲/在线时，大卡不接它的短任务；4060 忙或离线时才允许溢出。 */
+function _allowOverflow4060(instNow) {
+  if (!instNow || instNow === '4060') return 0;
+  let f4060 = null;
+  for (const m of monitor.machines) {
+    const d = monitor.latest.get(m.name);
+    for (const c of (d && d.comfy) || []) {
+      if (c && c.name === '4060') f4060 = { m, c };
+    }
+  }
+  const online4060 = !!(f4060 && f4060.c.online !== false && monitor.online.get(f4060.m.name) !== false);
+  const busy4060 = !!(f4060 && (f4060.c.current
+    || (f4060.c.queue_running || []).length || (f4060.c.queue_pending || []).length));
+  return (!online4060 || busy4060) ? 1 : 0;
+}
+
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1423,6 +1439,34 @@ async function handleApi(req, res, url) {
         attachments: task.attachments || [] } });
     } catch (err) { return sendJson(res, 500, { error: `领取任务失败：${String(err)}` }); }
   }
+  // 推送式调度：worker 上报「本机某实例的显卡闲置 + 型号/显存」→ serv 匹配并锁定任务后随响应下发
+  if (route === '/api/worker/idle-report' && req.method === 'POST') {
+    const b = await readBody(req);
+    const worker = String(b?.worker || '').trim();
+    const inst = String(b?.instance || '').trim();
+    if (!worker || !inst) return sendJson(res, 400, { ok: false, error: '缺少 worker 或 instance' });
+    const gpuModel = String(b?.gpu_model || '').trim();
+    const vramGb = Number(b?.vram_gb) || 0;
+    try {
+      await taskStore.workerIdleReport(worker, {
+        instance: inst, gpu_model: gpuModel, vram_gb: vramGb,
+        cuda: b?.cuda, port: b?.port, at: Date.now(),
+      });
+    } catch { /* 上报记录失败不挡派发 */ }
+    let task = null;
+    try {
+      task = await taskStore.dispatchTaskToIdle(worker, inst, {
+        gpu_model: gpuModel, vram_gb: vramGb,
+        allowOverflow4060: _allowOverflow4060(inst),
+      });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: `派发失败：${String(err)}` }); }
+    if (!task) return sendJson(res, 200, { ok: true, task: null });
+    pushLog(`→ 派发任务 #${task.id}「${task.title || ''}」给 ${worker}/${inst}（${gpuModel || 'GPU'} ${vramGb || '?'}G）`);
+    return sendJson(res, 200, { ok: true, task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
+      instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts,
+      attachments: task.attachments || [] } });
+  }
+  // （旧接口，保留兼容；worker 现在走 /api/worker/idle-report 由服务端匹配派发，不再主动 claim）
   // worker 对账显卡排队任务：serv 认识哪些 prompt（不存在 = 绕过队列直提的 → worker 删掉）
   if (route === '/api/worker/queue-known' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
