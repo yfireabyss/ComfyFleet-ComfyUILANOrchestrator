@@ -1357,22 +1357,41 @@ export async function recoverWorkerQueueTasks(worker) {
   return Number(res.affectedRows) || 0;
 }
 
-/** 定时 reaper：running 但长时间没进展 / 超过上限的任务退回队列重试。 */
+/** 定时 reaper：running 但长时间没进展 / 超过上限的任务退回队列重试。
+ *  ⚠ 回收前先给原 worker 发取消指令，中断/删除原 ComfyUI prompt ——
+ *  否则会被重排后由另一张卡再跑一遍，原来那个 prompt 变成「未走队列」的孤儿仍在跑。 */
 export async function reapStaleQueueTasks() {
   const now = Date.now();
-  // 已锁定（worker 领取后 2 分钟没提交 ComfyUI）或 running 无 prompt_id → 回收重排
-  const [r1] = await pool.query(
-    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
-       error='领取后长期未提交 ComfyUI，回收重排', message='', updated_at=?
-     WHERE (status='locked' OR (status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')))
-       AND updated_at < ?`,
-    [now, now - 2 * 60 * 1000]);
-  const [r2] = await pool.query(
-    `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
-       error='执行超时回收重排', message='', updated_at=?
-     WHERE status='running' AND updated_at < ?`,
-    [now, now - 4 * 3600 * 1000]);
-  return (Number(r1.affectedRows) || 0) + (Number(r2.affectedRows) || 0);
+  const cond = `((status='locked' OR (status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')))
+       AND updated_at < ?) OR (status='running' AND updated_at < ?)`;
+  const args = [now - 2 * 60 * 1000, now - 4 * 3600 * 1000];
+  let rows = [];
+  try {
+    const [r] = await pool.query(
+      `SELECT id, worker, instance, comfy_prompt_id, status FROM queue_tasks WHERE ${cond}`, args);
+    rows = r || [];
+  } catch { rows = []; }
+  let recovered = 0;
+  for (const r of rows) {
+    // 有原 worker + 原 prompt 的运行中任务：先插取消指令（worker 会到 ComfyUI 现场 interrupt/delete）
+    try {
+      if (r.worker && r.comfy_prompt_id) {
+        await pool.query(
+          `INSERT INTO worker_cancel_commands (worker, instance, task_id, comfy_prompt_id, status, created_at, updated_at)
+           VALUES (?,?,?,?,'pending',?,?)`,
+          [String(r.worker), String(r.instance || ''), Number(r.id), String(r.comfy_prompt_id), now, now]);
+      }
+    } catch { /* 忽略：取消指令失败也照样回收 */ }
+    try {
+      const [res] = await pool.query(
+        `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
+           error='执行超时/无进展回收重排（已中断原 ComfyUI prompt）', message='', updated_at=?
+         WHERE id=?`,
+        [now, Number(r.id)]);
+      recovered += Number(res.affectedRows) || 0;
+    } catch { /* 忽略单个 */ }
+  }
+  return recovered;
 }
 
 /** job-mcp 启动时回收：把上次进程中断遗留的 running job 标成 failed。 */
