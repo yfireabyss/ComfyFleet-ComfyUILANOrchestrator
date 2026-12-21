@@ -406,25 +406,25 @@ function renderOverview() {
     box.innerHTML = '<p class="col-span-4 py-6 text-center text-[12px] text-ios-gray">还没有收到数据，检查 worker 是否在运行。</p>';
     return;
   }
-  // 数据源跟随主机下拉：只统计所选主机（选中哪台，整页汇总/任务/显卡/主机/曲线都用它）
+  // 顶部：Worker 在线数 / 在跑任务数 = 全体真实总数（集群状态）；
+  // CPU/内存/GPU 温度 = 所选主机（数据源跟随主机下拉）
   const chosenHost = allMachines.find((m) => m.name === state.hostSelected) || allMachines[0];
-  const machines = chosenHost ? [chosenHost] : allMachines;
-  const online = machines.filter((m) => m.online).length;
+  const online = allMachines.filter((m) => m.online).length;
+  let running = 0;
+  for (const m of allMachines) {
+    for (const c of m.comfy || []) if (c.current) running += 1;
+  }
   let maxCpu = 0;
   let maxMem = 0;
   let maxGpuTemp = 0;
-  let running = 0;
-  for (const m of machines) {
-    const host = m.host || {};
-    maxCpu = Math.max(maxCpu, host.cpu?.total ?? m.cpu_percent ?? 0);
-    maxMem = Math.max(maxMem, host.memory?.percent ?? m.memory_percent ?? 0);
-    for (const g of m.gpus || []) maxGpuTemp = Math.max(maxGpuTemp, g.temp_c || 0);
-    for (const c of m.comfy || []) {
-      if (c.current) running += 1;
-    }
+  if (chosenHost) {
+    const host = chosenHost.host || {};
+    maxCpu = host.cpu?.total ?? chosenHost.cpu_percent ?? 0;
+    maxMem = host.memory?.percent ?? chosenHost.memory_percent ?? 0;
+    for (const g of chosenHost.gpus || []) maxGpuTemp = Math.max(maxGpuTemp, g.temp_c || 0);
   }
   const cards = [
-    { label: 'Worker 在线', value: `${online}/${machines.length}`, tone: online === machines.length ? 'good' : 'bad' },
+    { label: 'Worker 在线', value: `${online}/${allMachines.length}`, tone: online === allMachines.length ? 'good' : 'bad' },
     { label: 'CPU 占用', value: `${Math.round(maxCpu)}%`, tone: maxCpu > 85 ? 'warn' : '' },
     { label: '内存占用', value: `${Math.round(maxMem)}%`, tone: maxMem > 90 ? 'bad' : maxMem > 75 ? 'warn' : '' },
     { label: 'GPU 最高温', value: maxGpuTemp ? `${Math.round(maxGpuTemp)}°` : '—', tone: maxGpuTemp > 85 ? 'bad' : maxGpuTemp > 75 ? 'warn' : 'good' },
@@ -435,9 +435,9 @@ function renderOverview() {
 
   const summary = $('#cluster-summary');
   if (summary) {
-    summary.classList.toggle('hidden', machines.length === 0);
+    summary.classList.toggle('hidden', allMachines.length === 0);
     const dot = summary.querySelector('span[data-count]');
-    if (dot) dot.textContent = `Worker ${online}/${machines.length} 在线 · ${running} 个任务在跑`;
+    if (dot) dot.textContent = `Worker ${online}/${allMachines.length} 在线 · ${running} 个任务在跑`;
   }
 }
 
