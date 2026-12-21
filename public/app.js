@@ -1755,13 +1755,19 @@ async function loadProducts() {
     if (state.productsDateFrom) q.set('date_from', state.productsDateFrom);
     if (state.productsDateTo) q.set('date_to', state.productsDateTo);
     const data = await api('api/products?' + q.toString());
-    state.products = data.items || [];
-    state.productsTotal = Number(data.total) || 0;
-    const pages = Math.max(1, Math.ceil(state.productsTotal / state.productsLimit));
+    const items = data.items || [];
+    const total = Number(data.total) || 0;
+    // 静默对比：数据没变就不重新渲染（否则每 3 秒替换整个 DOM → 图片/视频闪烁、页面整体刷新感）
+    const sig = JSON.stringify({ total, items });
+    const pages = Math.max(1, Math.ceil(total / state.productsLimit));
     if (state.productsPage >= pages) { state.productsPage = pages - 1; return loadProducts(); }
-    renderProducts();
     const el = $('#products-page');
-    if (el) el.textContent = `第 ${state.productsPage + 1} / ${pages} 页 · 共 ${state.productsTotal} 个`;
+    if (el) el.textContent = `第 ${state.productsPage + 1} / ${pages} 页 · 共 ${total} 个`;
+    if (sig === state._productsSig) return;
+    state._productsSig = sig;
+    state.products = items;
+    state.productsTotal = total;
+    renderProducts();
   } catch { /* ignore */ }
 }
 
@@ -2016,7 +2022,7 @@ async function poll() {
     if (state.tab === 'monitor') loadSeries();
     // 失败列表在任务页顺带刷新（15 秒一次，别每次心跳都打 worker）
     if (state.tab === 'queue') await loadQueueTasks();
-    if (state.tab === 'products') await loadProducts();
+    // 产物页不在 3 秒心跳里重拉：用下面独立的 20 秒慢刷新（且数据没变不重渲染）
     if (state.tab === 'management' && Date.now() - (state._failuresAt || 0) > 15000) loadFailures();
     if (state.tab === 'management') loadComfyMgmt();
   } catch (err) {
@@ -2024,9 +2030,15 @@ async function poll() {
   }
 }
 
+let productsSlowTimer = null;
 function startPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(poll, 3000);
+  // 产物页慢刷新：20 秒一次，且数据没变时不重渲染（避免图片/视频闪烁、页面整体刷新的感觉）
+  if (productsSlowTimer) clearInterval(productsSlowTimer);
+  productsSlowTimer = setInterval(() => {
+    if (state.tab === 'products' && !document.hidden && state.auto) loadProducts();
+  }, 20000);
 }
 
 // ─────────────────────────────────────────────── 启动
