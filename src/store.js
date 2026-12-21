@@ -1007,6 +1007,48 @@ async function _backfillSeq(table, col, counter) {
   }
 }
 
+/** 任务类型自动识别（供提交时自动派卡）：asr / tts / video_short / video_long / image / '' */
+const FRAME_INPUT_KEYS = ['length', 'num_frames', 'frames', 'video_length', 'frame_count', 'n_frames'];
+const VIDEO_CLASS_HINTS = ['minimaxh3', 'videogeneration', 'animatediff', 'hunyuanvideo', 'wan', 'ltxvideo', 'svd'];
+export function inferTaskKind(prompt) {
+  try {
+    if (!prompt || typeof prompt !== 'object') return '';
+    const nodes = Object.values(prompt).filter((n) => n && typeof n === 'object');
+    const classes = nodes.map((n) => String(n.class_type || ''));
+    if (classes.some((c) => /ASR|SenseVoice|Whisper|SpeechRecognition/i.test(c))) return 'asr';
+    if (classes.some((c) => /TTS|TextToSpeech|Kokoro|CosyVoice|SpeechSynthes/i.test(c))) return 'tts';
+    const videoHint = VIDEO_CLASS_HINTS.some((h) => classes.some((c) => c.toLowerCase().includes(h)));
+    let segs = 0;
+    let frames = 0;
+    for (const n of nodes) {
+      const low = String(n.class_type || '').toLowerCase();
+      const inputs = n.inputs || {};
+      let f = 0;
+      for (const k of FRAME_INPUT_KEYS) {
+        const v = inputs[k];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) { f = v; break; }
+      }
+      if (!f) continue;
+      if (/(context|trim|concat|combine|save)/.test(low)) continue;
+      segs += 1;
+      frames += f;
+    }
+    if (videoHint || (segs > 0 && frames > 0)) {
+      // ≤150 帧（约 5~6 秒 @24fps）且只有 1 段 → 单段短视频；否则多段长视频
+      if (segs <= 1 && frames <= 150) return 'video_short';
+      return 'video_long';
+    }
+    if (classes.some((c) => /SaveImage|KSampler|SamplerCustom|Flux|QwenImage/i.test(c))) return 'image';
+    return '';
+  } catch { return ''; }
+}
+
+/** 任务类型对应的显卡角色：短任务固定 4060；长视频交给 4070/5060ti（target_instance 留空，谁空谁接）。 */
+export function roleTargetInstance(taskKind) {
+  if (['image', 'tts', 'asr', 'video_short'].includes(String(taskKind || ''))) return '4060';
+  return '';
+}
+
 export async function createQueueTask(p) {
   const promptObj = typeof p.prompt === 'string' ? JSON.parse(p.prompt) : p.prompt;
   if (!promptObj || typeof promptObj !== 'object' || Array.isArray(promptObj)) {
@@ -1021,7 +1063,14 @@ export async function createQueueTask(p) {
   const _rand = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
   const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
   const taskNo = await _allocSeq('queue_task_no', 999);
-  const taskKind = String(p.task_kind || '').slice(0, 24);
+  // 任务类型：调用方没填时由 serv 从工作流结构自动识别（图/语音/单段短视频/长视频）
+  let taskKind = String(p.task_kind || '').trim().slice(0, 24);
+  if (!taskKind) taskKind = inferTaskKind(promptObj);
+  // 显卡任务分配：按三卡角色自动定 target_instance（短任务 → 4060；长视频 → 4070/5060ti）
+  let targetInst = String(p.target_instance || '').trim();
+  const roleInst = roleTargetInstance(taskKind);
+  if (roleInst) targetInst = roleInst;                        // 短任务一律 4060（即使提交方写错成 4070）
+  else if (taskKind === 'video_long' && targetInst === '4060') targetInst = '';  // 长视频不能派给 8G 小卡
   // 附件：自动匹配 serv 素材注册表里被这个工作流引用的文件名；也支持调用方直接传 attachments
   let attachments = _mergeAttachments([], Array.isArray(p.attachments) ? p.attachments : []);
   try {
@@ -1033,12 +1082,12 @@ export async function createQueueTask(p) {
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
        conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
      VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?)`,
-    [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
+    [JSON.stringify(promptObj), String(p.target_worker || ''), targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
      String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
      JSON.stringify(attachments)]);
   return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
-    attachments };
+    target_instance: targetInst, attachments };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1084,7 +1133,7 @@ export async function findQueueTaskByComfyPrompt(comfyPromptId) {
 }
 
 /** worker 领取一个任务（事务 + FOR UPDATE SKIP LOCKED）：匹配 worker/instance 或任意实例。 */
-export async function claimQueueTask(worker, instance) {
+export async function claimQueueTask(worker, instance, opts = {}) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -1095,21 +1144,30 @@ export async function claimQueueTask(worker, instance) {
       ? `AND (task_kind IS NULL OR task_kind='' OR task_kind IN (${kinds.map(() => '?').join(',')}))`
       : '';
     const kindArgs = kinds ? kinds : [];
+    // 三卡角色规则：
+    //   · 任务按类型派卡——image/tts/asr/video_short 固定 target=4060；video_long 交给 4070/5060ti（target 留空）
+    //   · 本卡任务优先；空 target 的任务谁空闲谁领
+    //   · 软约束：5060ti(16G) 可接 4070(12G) 的任务（反向不行，防 OOM）
+    //   · 溢出：4060 忙/离线时，大卡可接原本派给 4060 的短任务（opts.allowOverflow4060=1），避免大卡空转
+    //   · 能力过滤：只领自己声明能承接的 task_kind
+    const allowOverflow = opts && opts.allowOverflow4060 ? 1 : 0;
     const [rows] = await conn.query(
-      // 软约束：优先领本卡任务；本卡没有时，16G 大卡(5060ti)可接 12G 小卡(4070)的任务，
-      // 反之不行（避免 12G 卡 OOM）。同优先级内按提交时间从早到晚。
       `SELECT * FROM queue_tasks
        WHERE status='pending'
          AND (target_worker IS NULL OR target_worker='' OR target_worker=?)
          AND (target_instance IS NULL OR target_instance='' OR target_instance=?
-              OR (?='5060ti' AND target_instance='4070'))
+              OR (?='5060ti' AND target_instance='4070')
+              OR (?=1 AND target_instance='4060'))
          ${kindCond}
        ORDER BY
-         CASE WHEN target_instance IS NULL OR target_instance='' OR target_instance=? THEN 0 ELSE 1 END,
+         CASE WHEN target_instance = ? THEN 0
+              WHEN target_instance IS NULL OR target_instance='' THEN 1
+              ELSE 2 END,
          CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
        LIMIT 1 FOR UPDATE SKIP LOCKED`,
-      [String(worker || ''), String(instance || ''), String(instance || ''), ...kindArgs, String(instance || '')]);
+      [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
+       ...kindArgs, String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;

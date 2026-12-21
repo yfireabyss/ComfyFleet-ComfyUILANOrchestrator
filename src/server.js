@@ -1275,7 +1275,8 @@ async function handleApi(req, res, url) {
         task_id: b.task_id || b.task_uid || '',
         task_kind: b.task_kind || '',
         });
-      return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no });
+      return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no,
+        task_kind: t.task_kind || '', target_instance: t.target_instance || '' });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {
@@ -1398,7 +1399,23 @@ async function handleApi(req, res, url) {
   if (route === '/api/worker/queue-claim' && req.method === 'POST') {
     const b = await readBody(req);
     try {
-      const task = await taskStore.claimQueueTask(b?.worker || '', b?.instance || '');
+      // 三卡角色：短任务固定给 4060；4060 忙/离线时，大卡（4070/5060ti）才允许溢出接短任务
+      const instNow = String(b?.instance || '');
+      let allowOverflow4060 = 0;
+      if (instNow && instNow !== '4060') {
+        let f4060 = null;
+        for (const m of monitor.machines) {
+          const d = monitor.latest.get(m.name);
+          for (const c of (d && d.comfy) || []) {
+            if (c && c.name === '4060') f4060 = { m, c };
+          }
+        }
+        const online4060 = !!(f4060 && f4060.c.online !== false && monitor.online.get(f4060.m.name) !== false);
+        const busy4060 = !!(f4060 && (f4060.c.current
+          || (f4060.c.queue_running || []).length || (f4060.c.queue_pending || []).length));
+        allowOverflow4060 = (!online4060 || busy4060) ? 1 : 0;
+      }
+      const task = await taskStore.claimQueueTask(b?.worker || '', b?.instance || '', { allowOverflow4060 });
       if (!task) return sendJson(res, 200, { task: null });
       // 参考素材附件：直接取任务记录里的 attachments（上传时已登记），worker 领到后拉取到本机 input 目录
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,

@@ -843,24 +843,31 @@ class ComfyTracker:
                 if self.current is None:
                     return
                 if maximum:
-                    self.current["step"] = value
-                    self.current["steps"] = maximum
-                    self.current["percent"] = round((value / maximum) * 100, 1)
-                    # 进度事件的 value/max 对 H3 是「帧」不是采样步数：用任务图 steps 换算成步数
+                    # 进度事件的 value/max 对 H3 有时是「帧」不是采样步数（实测 1066/1066 vs 20 步）：
+                    # 用任务图 steps 按比例换算成步数，step/steps 必须写换算后的值（ETA 与看板都读它）
                     _total_steps = self._graph_steps()
                     if _total_steps and maximum > _total_steps:
+                        _cur = min(_total_steps, max(0, int(round((value / maximum) * _total_steps))))
+                        self.current["step"] = _cur
+                        self.current["steps"] = _total_steps
                         self.current["unit"] = "步"
                         self.current["total_steps"] = _total_steps
-                        self.current["cur_step"] = min(_total_steps, int(round((value / maximum) * _total_steps)))
+                        self.current["cur_step"] = _cur
+                        _step_for_times = _cur
                     else:
+                        self.current["step"] = value
+                        self.current["steps"] = maximum
+                        self.current["unit"] = "步"
                         self.current.pop("total_steps", None)
                         self.current.pop("cur_step", None)
+                        _step_for_times = value
+                    self.current["percent"] = round((value / maximum) * 100, 1)
                     if not self.sampling_start:
                         self.sampling_start = int(time.time() * 1000)
                     # 采样步的时间戳：走到第 2 步就能算出「每步多久」，
                     # 这是 ETA 精确估算的关键
-                    if not self.step_times or self.step_times[-1]["step"] != value:
-                        self.step_times.append({"step": value, "at": int(time.time() * 1000)})
+                    if not self.step_times or self.step_times[-1]["step"] != _step_for_times:
+                        self.step_times.append({"step": _step_for_times, "at": int(time.time() * 1000)})
                 if node is not None:
                     class_type = self._class_of(node)
                     if class_type:
@@ -1651,8 +1658,14 @@ class ComfyTracker:
                 self.current["sampler_index"] = max(1, self._sampler_index())
 
     def _graph_steps(self):
-        """从任务图里取采样步数（BasicScheduler/KSampler 的 inputs.steps）。"""
+        """从任务图里取采样步数（要沿链接解析 sigmas→BasicScheduler→steps→PrimitiveInt）。"""
         g = getattr(self, "task_graph", None) or getattr(self, "graph", None) or {}
+        try:
+            _cnt, total = timing_model.sampler_steps(g)
+            if total and total >= 2:
+                return int(total)
+        except Exception:
+            pass
         for n in (g or {}).values():
             if not isinstance(n, dict):
                 continue

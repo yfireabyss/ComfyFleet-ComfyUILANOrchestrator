@@ -759,7 +759,7 @@ function comfyProgressBlock(machine, comfy) {
     pct = overallPct;
   }
   // 「第 k/N 次采样」标注（工作流里有多个采样节点时）
-  if (cur && cur.sampler_total) {
+  if (cur && Number(cur.sampler_total) > 1) {
     progressText = `第 ${cur.sampler_index || 1}/${cur.sampler_total} 次采样 · ${progressText}`;
   }
   return `<div class="task-row">
@@ -769,7 +769,7 @@ function comfyProgressBlock(machine, comfy) {
       <span class="min-w-0 flex-1 truncate text-[13px] font-medium">${esc(cur?.task_title || '')}</span>
     </div>
     <div class="task-bar"><div style="width:${pct}%"></div></div>
-    <div class="text-[11px] text-ios-gray">${progressText}</div>
+    <div class="whitespace-nowrap overflow-hidden text-ellipsis text-[11px] text-ios-gray">${progressText}</div>
     ${cur && (cur.phase || cur.class_type) ? `<div class="mt-0.5 text-[11px] text-ios-gray">${esc(cur.phase || '运行中')}${cur.class_type ? ' · ' + esc(cur.class_type) : ''}</div>` : ''}
     <div class="task-eta">
       <span class="task-eta-label whitespace-nowrap">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>

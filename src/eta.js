@@ -38,10 +38,16 @@ export function computeEta(raw, nowMs, opts = {}) {
 
   // 本次采样的段数/步数（通用，不写死段数；来自 current.sampler_total/steps 或任务图统计）
   const _stotGuess = Math.max(1, num(cur && cur.sampler_total, 0) || Math.max(1, num(raw.segment_count, 1)));
-  const _curSteps = (cur && num(cur.steps) > 0) ? num(cur.steps) : (graphSteps > 0 ? graphSteps / _stotGuess : 0);
+  let _curSteps = num(cur && cur.total_steps, 0) > 0 ? num(cur.total_steps) : ((cur && num(cur.steps) > 0) ? num(cur.steps) : (graphSteps > 0 ? graphSteps / _stotGuess : 0));
   const _sidxGuess = Math.max(1, num(cur && cur.sampler_index, 1));
-  const _stepNow = cur ? num(cur.step, 0) : 0;
-  const _fracNow = (cur && num(cur.steps) > 0) ? Math.min(1, Math.max(0, _stepNow / num(cur.steps))) : (cur && Number.isFinite(num(cur.percent, NaN)) ? Math.min(1, Math.max(0, num(cur.percent, 0) / 100)) : 0);
+  let _stepNow = cur ? (num(cur.total_steps, 0) > 0 && cur.cur_step !== null && cur.cur_step !== undefined ? num(cur.cur_step, 0) : num(cur.step, 0)) : 0;
+  // 兜底：worker 旧数据把帧数当步数（如 1066/1066 vs 20 步）时按比例换算
+  if (graphSteps > 0 && _curSteps > graphSteps && Number.isFinite(_stepNow)) {
+    const fr = Math.min(1, Math.max(0, _stepNow / _curSteps));
+    _curSteps = graphSteps;
+    _stepNow = fr * graphSteps;
+  }
+  const _fracNow = (_curSteps > 0) ? Math.min(1, Math.max(0, _stepNow / _curSteps)) : (cur && Number.isFinite(num(cur.percent, NaN)) ? Math.min(1, Math.max(0, num(cur.percent, 0) / 100)) : 0);
   const _doneSteps = Math.max(0, (_sidxGuess - 1) * _curSteps + _stepNow);
   const _elapsedAll = elapsedS > 0 ? elapsedS : 0;
   // 全过程平均步速：已运行总时间 ÷ 已完成总步数（覆盖全程，换段/单步抖动不影响，最稳）
@@ -72,9 +78,14 @@ export function computeEta(raw, nowMs, opts = {}) {
   let totalLeft = 0, liveSamplingUsed = false, rate = null, sawSampling = false;
 
   function samplingCurrent() {
-    const steps = num(cur && cur.steps, 0);
-    const step = num(cur && cur.step, NaN);
+    let steps = num(cur && cur.total_steps, 0) > 0 ? num(cur.total_steps) : num(cur && cur.steps, 0);
+    let step = num(cur && cur.total_steps, 0) > 0 && cur.cur_step !== null && cur.cur_step !== undefined ? num(cur.cur_step, NaN) : num(cur && cur.step, NaN);
     const pct = num(cur && cur.percent, NaN);
+    if (graphSteps > 0 && steps > graphSteps && Number.isFinite(step)) {
+      const fr = Math.min(1, Math.max(0, step / steps));
+      steps = graphSteps;
+      step = fr * graphSteps;
+    }
     let frac = 0;
     if (steps > 0 && Number.isFinite(step)) frac = Math.min(1, Math.max(0, step / steps));
     else if (Number.isFinite(pct)) frac = Math.min(1, Math.max(0, pct / 100));
