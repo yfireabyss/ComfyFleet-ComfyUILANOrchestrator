@@ -431,16 +431,12 @@ TOOLS = [
     },
     {
         "name": "upload_reference",
-        "description": "上传参考素材（参考图/参考视频/参考音频）到目标 worker 的 ComfyUI input 目录，供工作流 LoadImage/LoadVideo/LoadAudio 等节点按文件名引用。上传后自动校验：目标端文件存在且 md5 与上传端一致才返回 ok=true。返回的文件名直接填进工作流输入即可。",
+        "description": "上传参考素材（参考图/参考视频/参考音频）到 serv 素材库。上传后自动登记到引用该文件名的工作流任务记录，worker 领取任务时会自动拉取到本机 ComfyUI input 目录并校验 md5。返回 ok/md5/name，文件名直接填进工作流输入即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径，或 http(s) URL"},
-                "name": {"type": "string", "description": "保存到 ComfyUI input 的文件名（可选，默认取源文件名）"},
-                "worker": {"type": "string", "description": "可选：目标 worker（如 r9000p / 10600），不填走自动路由"},
-                "task_kind": {"type": "string", "description": "可选：按任务类型路由（image/tts/asr/video_short → 4060 优先；video_long → 大卡）；不填则同步到所有在线 worker"},
-                "instance": {"type": "string", "description": "可选：按 ComfyUI 实例名反查所属 worker（如 4060 / 4070 / 5060ti）"},
-                "workers": {"type": "string", "description": "可选：逗号分隔的多个目标 worker"},
+                "name": {"type": "string", "description": "保存到素材库的文件名（可选，默认取源文件名；工作流里就引用这个名字）"},
             },
             "required": ["path"],
         },
@@ -541,9 +537,6 @@ def _call_tool(name, args):
                 raise ValueError("文件为空")
             md5 = hashlib.md5(data).hexdigest()
             q = {"name": fname, "md5": md5}
-            for k in ("worker", "task_kind", "instance", "workers"):
-                if args.get(k):
-                    q[k] = str(args.get(k))
             url = SERV.rstrip("/") + "/api/inputs?" + urllib.parse.urlencode(q)
             req = urllib.request.Request(url, data=data,
                                          headers={"Content-Type": "application/octet-stream"},

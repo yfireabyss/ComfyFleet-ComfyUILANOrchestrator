@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 import comfy_restart
+import inputfiles
 
 _ACTIVE = {}       # instance → {task_id, comfy_prompt_id, port, worker}
 _PROMPT_MAP = {}   # comfy_prompt_id → {task_id, port, instance, worker}
@@ -94,6 +95,22 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
         if not task:
             return
         task_id = task.get("id")
+        # 参考素材附件：serv 在 claim 响应里给出该任务引用的素材清单，
+        # 这里在下发 ComfyUI 之前把缺的拉取到本机 input 目录并校验 md5。
+        atts = task.get("attachments") or []
+        if atts:
+            names = ", ".join(str(a.get("name") or "") for a in atts)
+            print(f"[claim] {inst} 任务 #{task_id} 需要参考素材 {len(atts)} 个：{names}", flush=True)
+        for a in atts:
+            nm = str(a.get("name") or "")
+            ok_dl, msg_dl = inputfiles.download_attachment(
+                serv, nm, a.get("md5") or "", a.get("bytes") or 0, inst)
+            if not ok_dl:
+                print(f"[claim] 参考素材 {nm} 拉取失败：{msg_dl}", flush=True)
+                _http(serv, f"/api/queue-tasks/{task_id}/result",
+                      {"ok": False, "error": f"拉取参考素材失败（{nm}）：{msg_dl}"})
+                return
+            print(f"[claim] 参考素材 {nm}：{msg_dl}", flush=True)
         port = int(cfg.get("port") or 8188)
         try:
             cid = getattr(tracker, "client_id", None) or f"comfyfleet-worker-{inst}"

@@ -331,98 +331,20 @@ def report_comfy_queues():
         print(f"[worker] 上报显卡队列失败: {exc}", flush=True)
 TRACKERS = []
 
-# ── ComfyUI 输入目录（参考图/参考视频/参考音频的上传落点）──────────────
-# worker 启动初始化时就检查 dir/write 权限；上传时再次用实际写探针确认。
-INPUT_DIR_STATUS = {}
-# 允许上传到 ComfyUI input 目录的扩展名（参考图/视频/音频）
-_INPUT_EXTS = {
-    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif",
-    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
-    ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg",
-}
+# ── ComfyUI 输入目录与参考素材（复用 inputfiles 模块，worker 启动时做可写检查）──
+import inputfiles  # noqa: E402
+from inputfiles import (  # noqa: E402
+    INPUT_DIR_STATUS,
+    INPUT_EXTS as _INPUT_EXTS,
+    file_md5 as _file_md5,
+    init_input_dirs,
+    input_dir_for_instance,
+    input_dirs_map,
+    probe_writable as _probe_writable,
+    win_to_local_path as _win_to_local_path,
+)
 
-
-def _win_to_local_path(p):
-    """把 Windows 路径（E:\03-input）转成当前系统可访问的路径。"""
-    p = str(p or "").strip().strip('"').strip("'")
-    if not p:
-        return ""
-    if os.name == "nt":
-        return p
-    m = re.match(r"^([A-Za-z]):[\\/](.*)$", p)
-    if m and os.path.isdir("/mnt"):
-        drive = m.group(1).lower()
-        rest = m.group(2).replace("\\", "/").lstrip("/")
-        return os.path.join("/mnt", drive, rest)
-    return p.replace("\\", "/")
-
-
-def input_dir_for_instance(inst):
-    """取某 ComfyUI 实例的输入目录：启动参数 --input-directory 优先，其次 <实例目录>/input。"""
-    args = ""
-    try:
-        args = comfy_restart.last_args(inst) or ""
-    except Exception:
-        args = ""
-    m = re.search(r'--input[-_]directory(?:=|\s+)(?:"([^"]+)"|(\S+))', args)
-    if m:
-        return _win_to_local_path(m.group(1) or m.group(2))
-    cfg = (comfy_restart._instances() or {}).get(inst) or {}
-    d = _win_to_local_path(cfg.get("dir") or "")
-    return os.path.join(d, "input") if d else ""
-
-
-def _probe_writable(path):
-    """实际写一个探针文件确认目录可写。返回 (ok, error)。"""
-    if not path:
-        return False, "未配置输入目录"
-    try:
-        os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, f".cf-write-test-{os.getpid()}-{secrets.token_hex(3)}")
-        with open(probe, "wb") as fh:
-            fh.write(b"ok")
-        os.remove(probe)
-        return True, ""
-    except Exception as exc:
-        return False, str(exc)
-
-
-def input_dirs_map():
-    """本机所有实例的输入目录：{实例: {dir, instances}}，相同目录去重。"""
-    out = {}
-    for inst in (comfy_restart._instances() or {}):
-        d = input_dir_for_instance(inst)
-        if not d:
-            continue
-        if d not in out:
-            out[d] = {"dir": d, "instances": [inst]}
-        else:
-            out[d]["instances"].append(inst)
-    return out
-
-
-def init_input_dirs():
-    """worker 启动时确认各实例输入目录可写（初始化检查）。"""
-    out = {}
-    for inst in (comfy_restart._instances() or {}):
-        d = input_dir_for_instance(inst)
-        ok, err = _probe_writable(d)
-        out[inst] = {"dir": d, "writable": ok, "error": err}
-        print(f"[input] {inst} 输入目录 {d} -> {'可写' if ok else '不可写：' + err}", flush=True)
-    INPUT_DIR_STATUS.update(out)
-    return out
-
-
-def _file_md5(path):
-    h = hashlib.md5()
-    with open(path, "rb") as fh:
-        while True:
-            b = fh.read(1024 * 1024)
-            if not b:
-                break
-            h.update(b)
-    return h.hexdigest()
-
+# 主机/GPU 指标缓存（采集线程写，HTTP 接口读）
 SPEECH_URL = ""
 HOST_CACHE = {"at": 0.0, "value": None}
 GPU_CACHE = {"at": 0.0, "value": None}

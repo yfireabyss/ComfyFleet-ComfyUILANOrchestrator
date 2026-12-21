@@ -241,95 +241,6 @@ async function enrichMachineWithServEta(data) {
   return data;
 }
 
-/* ---------- 参考素材上传：serv 按 worker/task_kind/instance 路由到目标 worker 的 /input ---------- */
-
-/** 取 worker 的监控地址（来自配置的 workers 段）。 */
-function _machineUrlByName(name) {
-  const m = (monitor.machines || []).find((x) => x.name === name);
-  return m ? String(m.url || '').replace(/\/$/, '') : '';
-}
-
-function _workerIsOnline(name) {
-  return monitor.online.get(name) !== false;
-}
-
-/**
- * 解析上传目标 worker（路由）：
- *   workers=逗号列表 > worker > instance > task_kind（全部能承接该类型的在线 worker）> 全部在线 worker
- */
-async function resolveInputTargets(params) {
-  const explicit = String(params.workers || '').split(',').map((x) => x.trim()).filter(Boolean);
-  if (explicit.length) return { targets: explicit };
-  if (params.worker) return { targets: [String(params.worker).trim()] };
-  const onlineNames = (monitor.machines || []).map((m) => m.name).filter(_workerIsOnline);
-  let conns = [];
-  try { conns = await taskStore.queryWorkers(); } catch { conns = []; }
-  if (params.instance) {
-    const hit = (conns || []).find((c) => c.instances && Object.prototype.hasOwnProperty.call(c.instances, params.instance));
-    if (!hit) return { error: `没有找到实例 ${params.instance} 所属的 worker` };
-    return { targets: [hit.name] };
-  }
-  const kind = String(params.task_kind || '').trim();
-  if (kind) {
-    const capable = (conns || []).filter((c) => onlineNames.includes(c.name)
-      && ((c.capabilities && c.capabilities.kinds) || []).includes(kind)).map((c) => c.name);
-    if (!capable.length) return { error: `没有可承接 ${kind} 的在线 worker` };
-    return { targets: capable };
-  }
-  if (!onlineNames.length) return { error: '没有在线 worker' };
-  return { targets: onlineNames };
-}
-
-/** 把临时文件转发到一台 worker 的 POST /input（带 md5，要求对方校验通过才 ok）。 */
-function pushInputToWorker(workerName, name, tmpPath, md5, size) {
-  return new Promise((resolve) => {
-    const base = _machineUrlByName(workerName);
-    if (!base) return resolve({ worker: workerName, ok: false, error: `找不到 worker 地址：${workerName}` });
-    let u;
-    try { u = new URL(base); } catch {
-      return resolve({ worker: workerName, ok: false, error: 'worker 地址非法' });
-    }
-    const qs = `name=${encodeURIComponent(name)}&md5=${encodeURIComponent(md5)}`;
-    const req = http.request({
-      host: u.hostname,
-      port: u.port || 80,
-      method: 'POST',
-      path: `/input?${qs}`,
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': size,
-        Connection: 'close',
-      },
-      timeout: 30 * 60 * 1000,
-    }, (resp) => {
-      let raw = '';
-      resp.setEncoding('utf8');
-      resp.on('data', (c) => { raw += c; });
-      resp.on('end', () => {
-        let body = null;
-        try { body = JSON.parse(raw || '{}'); } catch { /* 非 JSON */ }
-        const ok = resp.statusCode === 200 && !!body && body.ok === true
-          && body.verified === true && String(body.md5 || '') === md5;
-        resolve({
-          worker: workerName,
-          ok,
-          status: resp.statusCode,
-          md5: body && body.md5 ? body.md5 : '',
-          bytes: body && body.bytes != null ? body.bytes : null,
-          files: body && body.files ? body.files : [],
-          message: body && body.message ? body.message : '',
-          error: ok ? '' : ((body && body.error) || `HTTP ${resp.statusCode}`),
-        });
-      });
-    });
-    req.on('error', (err) => resolve({ worker: workerName, ok: false, error: `请求失败：${err.message}` }));
-    req.on('timeout', () => req.destroy(new Error('上传超时')));
-    const rs = fs.createReadStream(tmpPath);
-    rs.on('error', (err) => req.destroy(err));
-    rs.pipe(req);
-  });
-}
-
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -337,6 +248,23 @@ function sendJson(res, status, body) {
 }
 
 const ARTIFACT_ROOT = path.join(APP_ROOT, 'artifacts');
+// 参考素材（参考图/参考视频/参考音频）集中存放目录：上传只落 serv，worker 领任务时再拉取到本机 input 目录
+const INPUT_STORE_DIR = process.env.CF_INPUT_STORE
+  ? path.resolve(process.env.CF_INPUT_STORE)
+  : path.join(ARTIFACT_ROOT, 'inputs');
+// 允许作为 ComfyUI 参考素材的扩展名
+const INPUT_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif',
+  '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg']);
+
+function _inputStoreFileMd5(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('md5');
+    const rs = fs.createReadStream(file);
+    rs.on('data', (c) => h.update(c));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(h.digest('hex')));
+  });
+}
 
 // ── API Token 鉴权（防任意对话/进程直接 curl serv 取消/操作他人任务）──
 function getApiToken() {
@@ -1472,8 +1400,10 @@ async function handleApi(req, res, url) {
     try {
       const task = await taskStore.claimQueueTask(b?.worker || '', b?.instance || '');
       if (!task) return sendJson(res, 200, { task: null });
+      // 参考素材附件：直接取任务记录里的 attachments（上传时已登记），worker 领到后拉取到本机 input 目录
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
-        instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts } });
+        instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts,
+        attachments: task.attachments || [] } });
     } catch (err) { return sendJson(res, 500, { error: `领取任务失败：${String(err)}` }); }
   }
   // worker 对账显卡排队任务：serv 认识哪些 prompt（不存在 = 绕过队列直提的 → worker 删掉）
@@ -2112,27 +2042,25 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
   }
 
-  /* ---------- 参考素材上传：serv 接收 → 按路由转发给 worker 的 /input（校验 md5） ---------- */
+  /* ---------- 参考素材：serv 接收上传 → 存素材库/注册表 → 自动登记到引用该文件的任务记录 ---------- */
   if (route === '/api/inputs' && req.method === 'POST') {
     const q = new URL(req.url, 'http://x').searchParams;
     const rawName = q.get('name') || 'upload';
     const name = path.basename(String(rawName).replace(/\\/g, '/')).trim();
     if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\')) {
+      req.resume();
       return sendJson(res, 400, { ok: false, error: '非法文件名' });
     }
+    const ext = path.extname(name).toLowerCase();
+    if (!INPUT_EXTS.has(ext)) {
+      req.resume();
+      return sendJson(res, 400, { ok: false, error: `不支持的文件类型：${ext || '无扩展名'}` });
+    }
     const wantMd5 = String(q.get('md5') || '').trim().toLowerCase();
-    const picked = await resolveInputTargets({
-      workers: q.get('workers') || '',
-      worker: q.get('worker') || '',
-      instance: q.get('instance') || '',
-      task_kind: q.get('task_kind') || '',
-    });
-    if (picked.error) return sendJson(res, 400, { ok: false, error: picked.error });
-    const targets = picked.targets;
-
-    // 流式落临时文件并算 serv 端 md5
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-input-'));
-    const tmp = path.join(tmpDir, 'payload');
+    fs.mkdirSync(INPUT_STORE_DIR, { recursive: true });
+    const token = crypto.randomBytes(6).toString('hex');
+    const tmp = path.join(INPUT_STORE_DIR, `.up-${token}.part`);
+    const dest = path.join(INPUT_STORE_DIR, name);
     const hash = crypto.createHash('md5');
     let size = 0;
     const limit = 4 * 1024 ** 3;
@@ -2147,38 +2075,85 @@ async function handleApi(req, res, url) {
       await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
     } catch (err) {
       out.destroy();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmp, { force: true });
       return sendJson(res, 400, { ok: false, error: `接收失败：${err.message}` });
     }
     if (size === 0) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmp, { force: true });
       return sendJson(res, 400, { ok: false, error: '文件为空' });
     }
     const md5 = hash.digest('hex');
     if (wantMd5 && wantMd5 !== md5) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmp, { force: true });
       return sendJson(res, 409, { ok: false, error: 'md5 与上传方声明不一致', md5, expected: wantMd5 });
     }
-
-    let results = [];
     try {
-      results = await Promise.all(targets.map((w) => pushInputToWorker(w, name, tmp, md5, size)));
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.renameSync(tmp, dest);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      return sendJson(res, 500, { ok: false, error: `保存失败：${err.message}` });
     }
-    const ok = results.length > 0 && results.every((r) => r.ok === true);
-    const body = {
-      ok,
-      name,
-      md5,
-      bytes: size,
-      targets: results,
-      message: ok
-        ? `上传成功：${results.map((r) => r.worker).join('、')} 文件已存在且 md5 一致`
-        : '上传失败：至少一个目标未校验通过',
-      error: ok ? '' : results.filter((r) => !r.ok).map((r) => `${r.worker}：${r.error}`).join('；'),
-    };
-    return sendJson(res, ok ? 200 : 502, body);
+    try {
+      const real = fs.existsSync(dest) ? await _inputStoreFileMd5(dest) : '';
+      if (!fs.existsSync(dest) || fs.statSync(dest).size !== size || real !== md5) {
+        return sendJson(res, 500, { ok: false, error: '写入 serv 素材库后校验失败', md5, real });
+      }
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: `校验异常：${err.message}` });
+    }
+    // 1) 素材注册表（名字/md5/大小）—— 之后 submit_task 提交时会自动按文件名匹配
+    try { await taskStore.upsertInput(name, md5, size); } catch { /* 注册表失败不影响文件已存 */ }
+    // 2) 已经提交但还没跑完/还可能重试的任务，若引用了这个文件名 → 自动补登记到任务记录
+    let attached = [];
+    try { attached = await taskStore.attachInputToPendingTasks(name, { name, md5, bytes: size }); } catch { attached = []; }
+    pushLog(`  ↑ serv 素材库已存 ${name}（${(size / 1024 ** 2).toFixed(1)} MB, md5 ${md5.slice(0, 8)}）`
+      + (attached.length ? `，自动关联任务 ${attached.join('/')}` : ''));
+    return sendJson(res, 200, {
+      ok: true, name, md5, bytes: size, stored: true, verified: true,
+      attached_tasks: attached,
+      message: '上传成功：已存入 serv 素材库并自动登记引用该文件的任务记录；worker 领取任务时会自动拉取到本机 ComfyUI input 目录并校验 md5',
+    });
+  }
+
+  if (route === '/api/inputs' && req.method === 'GET') {
+    try {
+      fs.mkdirSync(INPUT_STORE_DIR, { recursive: true });
+      const files = [];
+      for (const f of fs.readdirSync(INPUT_STORE_DIR)) {
+        if (f.startsWith('.') || f.endsWith('.part')) continue;
+        try {
+          const st = fs.statSync(path.join(INPUT_STORE_DIR, f));
+          if (!st.isFile()) continue;
+          files.push({ name: f, bytes: st.size, md5: await _inputStoreFileMd5(path.join(INPUT_STORE_DIR, f)), mtime: st.mtimeMs });
+        } catch { /* 忽略 */ }
+      }
+      return sendJson(res, 200, { ok: true, count: files.length, files });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: String(err.message || err) }); }
+  }
+
+  if (route.startsWith('/api/inputs/') && req.method === 'GET') {
+    let name = '';
+    try { name = decodeURIComponent(route.slice('/api/inputs/'.length)); } catch { name = ''; }
+    name = path.basename(String(name || '').replace(/\\/g, '/')).trim();
+    if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\')) {
+      return sendJson(res, 400, { ok: false, error: '非法文件名' });
+    }
+    const file = path.join(INPUT_STORE_DIR, name);
+    if (!fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: `素材不存在：${name}` });
+    try {
+      const st = fs.statSync(file);
+      const md5 = await _inputStoreFileMd5(file);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': st.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'X-CF-MD5': md5,
+      });
+      const rs = fs.createReadStream(file);
+      rs.on('error', () => { try { res.end(); } catch { /* 已断开 */ } });
+      rs.pipe(res);
+      return undefined;
+    } catch (err) { return sendJson(res, 500, { ok: false, error: String(err.message || err) }); }
   }
 
   if (route === '/api/upload' && req.method === 'POST') {

@@ -256,6 +256,16 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_uid VARCHAR(64) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_no INT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_kind VARCHAR(24) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN attachments LONGTEXT NULL'); } catch { /* 已有 */ }
+  // 参考素材注册表：上传的参考图/视频记录在这里（名字/md5/大小），任务提交或上传时自动按文件名匹配并登记到
+  // queue_tasks.attachments，worker 领取任务时按任务记录里的附件清单一并拉取。
+  await pool.query(`CREATE TABLE IF NOT EXISTS inputs (
+    name VARCHAR(200) NOT NULL PRIMARY KEY,
+    md5 VARCHAR(32) NULL,
+    bytes BIGINT NULL,
+    created_at BIGINT NULL,
+    updated_at BIGINT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   try { await pool.query('ALTER TABLE jobs ADD COLUMN job_no INT NULL'); } catch { /* 已有 */ }
   // 三位循环编号（001..999）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
   try {
@@ -957,6 +967,7 @@ function queueRow(r) {
     task_uid: r.task_uid || '',
     task_no: Number(r.task_no) || 0,
     task_kind: r.task_kind || '',
+    attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
   };
 }
@@ -1011,14 +1022,23 @@ export async function createQueueTask(p) {
   const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
   const taskNo = await _allocSeq('queue_task_no', 999);
   const taskKind = String(p.task_kind || '').slice(0, 24);
+  // 附件：自动匹配 serv 素材注册表里被这个工作流引用的文件名；也支持调用方直接传 attachments
+  let attachments = _mergeAttachments([], Array.isArray(p.attachments) ? p.attachments : []);
+  try {
+    const reg = await listInputsRegistry();
+    const auto = attachmentsForPrompt(promptObj, reg);
+    if (auto.length) attachments = _mergeAttachments(attachments, auto);
+  } catch { /* 忽略 */ }
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?)`,
+       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), String(p.target_worker || ''), String(p.target_instance || ''),
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind]);
-  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind };
+     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
+     JSON.stringify(attachments)]);
+  return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
+    attachments };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1089,7 +1109,7 @@ export async function claimQueueTask(worker, instance) {
          CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
        LIMIT 1 FOR UPDATE SKIP LOCKED`,
-      [String(worker || ''), String(instance || ''), String(instance || ''), String(instance || ''), ...kindArgs]);
+      [String(worker || ''), String(instance || ''), String(instance || ''), ...kindArgs, String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
@@ -1869,4 +1889,120 @@ export async function recentPhaseStats(fingerprint = '', limit = 200) {
   const glob = summarizePhases(all);
   if (!same.length) return glob;
   return { ...glob, ...summarizePhases(same) };
+}
+
+
+
+
+/* ---------- 参考素材附件（登记在任务记录 queue_tasks.attachments 里，自动匹配） ---------- */
+
+/** 合并附件列表：同名覆盖，其他保留。 */
+function _mergeAttachments(base, extra) {
+  const out = Array.isArray(base) ? base.slice() : [];
+  for (const a of (extra || [])) {
+    const name = String((a && a.name) || '').trim();
+    if (!name) continue;
+    const item = { name, md5: String((a && a.md5) || ''), bytes: Number((a && a.bytes) || 0) };
+    const i = out.findIndex((x) => x.name === name);
+    if (i >= 0) out[i] = item; else out.push(item);
+  }
+  return out;
+}
+
+/** 从 prompt 图里收集所有「完整字符串值」（用来匹配素材文件名）。 */
+function promptStringValues(promptJson) {
+  const out = new Set();
+  const walk = (v) => {
+    if (typeof v === 'string') { out.add(v); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+    if (v && typeof v === 'object') { for (const x of Object.values(v)) walk(x); }
+  };
+  walk(promptJson);
+  return out;
+}
+
+/** 按 prompt 引用的文件名，从素材注册表里匹配出附件清单。 */
+export function attachmentsForPrompt(promptJson, registry) {
+  try {
+    const vals = promptStringValues(promptJson);
+    const out = [];
+    for (const r of registry || []) {
+      if (!r || !r.name) continue;
+      if (vals.has(String(r.name))) {
+        out.push({ name: String(r.name), md5: String(r.md5 || ''), bytes: Number(r.bytes) || 0 });
+      }
+    }
+    return out;
+  } catch { return []; }
+}
+
+/** 上传的参考素材登记到 inputs 注册表。 */
+export async function upsertInput(name, md5, bytes) {
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO inputs (name, md5, bytes, created_at, updated_at) VALUES (?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE md5=VALUES(md5), bytes=VALUES(bytes), updated_at=VALUES(updated_at)`,
+    [String(name || '').slice(0, 200), String(md5 || ''), Number(bytes) || 0, now, now]);
+}
+
+/** 素材注册表全部条目。 */
+export async function listInputsRegistry() {
+  try {
+    const [rows] = await pool.query('SELECT name, md5, bytes FROM inputs');
+    return (rows || []).map((r) => ({ name: r.name || '', md5: r.md5 || '', bytes: Number(r.bytes) || 0 }));
+  } catch { return []; }
+}
+
+/** 把一个附件登记到已存在的任务记录（queue_tasks.attachments）。 */
+export async function appendQueueTaskAttachment(taskId, att) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query('SELECT id, status, attachments FROM queue_tasks WHERE id=? FOR UPDATE', [Number(taskId)]);
+    if (!rows.length) { await conn.rollback(); return { ok: false, error: '任务不存在' }; }
+    const r = rows[0];
+    let list = [];
+    try { const a = JSON.parse(r.attachments || '[]'); list = Array.isArray(a) ? a : []; } catch { list = []; }
+    const next = _mergeAttachments(list, [att]);
+    await conn.query('UPDATE queue_tasks SET attachments=?, updated_at=? WHERE id=?',
+      [JSON.stringify(next), Date.now(), Number(taskId)]);
+    await conn.commit();
+    return { ok: true, attachments: next, status: r.status || '' };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally { conn.release(); }
+}
+
+function _likeEscape(text) {
+  return String(text || '').replace(/([\\%_])/g, '\\$1');
+}
+
+/**
+ * 上传后自动关联：找出还没结束/还可能重试的、prompt 里引用了该文件名的任务，
+ * 把附件登记进它们的任务记录（worker 领取时就会带上）。
+ */
+export async function attachInputToPendingTasks(name, att) {
+  const nm = String(name || '');
+  if (!nm) return [];
+  let rows = [];
+  try {
+    const [r] = await pool.query(
+      `SELECT id, prompt_json, attachments FROM queue_tasks
+       WHERE status IN ('pending','locked','error','failed') AND prompt_json LIKE ?`,
+      ['%' + _likeEscape(nm) + '%']);
+    rows = r || [];
+  } catch { return []; }
+  const out = [];
+  for (const r of rows) {
+    try {
+      let pj = r.prompt_json;
+      try { pj = JSON.parse(pj || 'null'); } catch { continue; }
+      if (!pj) continue;
+      if (!promptStringValues(pj).has(nm)) continue;
+      const res = await appendQueueTaskAttachment(r.id, att);
+      if (res.ok) out.push(Number(r.id));
+    } catch { /* 跳过单个任务 */ }
+  }
+  return out;
 }
