@@ -46,5 +46,16 @@ const base = { graph_steps: 120, graph_frames: 1356, segment_count: 6, video_wor
   const eta = computeEta(raw, 1000);
   check('无采样信息也有兜底 ETA', !!eta && eta.eta_s > 0 && eta.confidence === 'low', JSON.stringify(eta && { s: eta.eta_s, c: eta.confidence }));
 }
+// 6) worker 重启后 task_start 被重置得很新（模拟数据目录丢失）：
+//    全过程平均只有 ~21 秒/步，但日志实测 107.57 秒/步 → 必须以实测为准，否则 ETA 乐观 5~15 倍
+{
+  const raw = { ...base, graph_steps: 80, graph_frames: 955, segment_count: 4,
+    current: { phase: '采样', sampler_index: 2, sampler_total: 4, step: 14, steps: 20, percent: 70 },
+    step_times: [], live: { rate_s: 107.57, rate_stable: false }, task_start: 1797843210397 };
+  const eta = computeEta(raw, 1797843210397 + Math.round(12.1 * 60 * 1000));
+  check('task_start 被重置时回退实测步速（ETA 不乐观 5 倍）',
+    Math.abs(eta.rate - 107.57) < 0.5 && eta.eta_s > 4500,
+    JSON.stringify({ rate: eta.rate, s: eta.eta_s }));
+}
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 if (failed) process.exit(1);

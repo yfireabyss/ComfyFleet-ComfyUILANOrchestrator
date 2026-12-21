@@ -18,6 +18,7 @@ ComfyUI 的 class_type 是英文的（KSampler、VAEDecode、LoadImage……）�
 """
 
 import json
+import os
 import re
 import threading
 import time
@@ -199,6 +200,8 @@ class ComfyTracker:
         # 启动后第一次看到队列有任务时，用这个回调判断它是不是 worker 启动前
         # 就在跑了（返回落盘 GPU 日志里「本次开始忙」的时刻，或 None）
         self.recover_start_provider = None
+        # 活跃任务起点落盘文件（跨版本重启恢复用；monitor 启动时设置）
+        self.active_task_state_path = None
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
         # 从 /internal/logs 的 tqdm 行解析出的**当前任务实测采样进度与步速**
         # （外部提交的任务收不到 WS progress，这是唯一的实测入口）
@@ -310,6 +313,7 @@ class ComfyTracker:
             except Exception as exc:
                 _log(f"任务档案处理失败: {exc}", self.name)
             self.task_start = 0
+            self._clear_active_task(finished_prompt)
             self.sampling_start = 0
             self.nodes_done = 0
             # ⚠ 必须把 current 清掉 —— 不清的话任务明明已经结束，
@@ -362,13 +366,22 @@ class ComfyTracker:
                 if (not self.task_start and not prev_tracked and self._boot_pending
                         and self.recover_start_provider):
                     try:
-                        cand = self.recover_start_provider()
+                        try:
+                            cand = self.recover_start_provider(prompt_id)
+                        except TypeError:
+                            cand = self.recover_start_provider()
                     except Exception:
                         cand = None
                     if cand and int(cand) < self._boot_at - 5000:
                         recover_from = int(cand)
+                # 其次用本地上次运行落盘的活跃任务起点（跨版本重启也能恢复）
+                if not recover_from:
+                    _saved = self._load_active_task(prompt_id)
+                    if _saved and _saved < self._boot_at - 5000:
+                        recover_from = _saved
                 self._tracked_prompt_id = prompt_id
                 self.task_start = recover_from or int(time.time() * 1000)
+                self._save_active_task(prompt_id, self.task_start)
                 self.task_graph = dict(self.graph)
                 self.task_fingerprint = self.fingerprint
                 self._last_prompt_id = prompt_id
@@ -859,12 +872,14 @@ class ComfyTracker:
             with self.lock:
                 self.current = None
                 self.task_start = 0
+            self._clear_active_task()
 
         elif kind == "execution_success":
             with self.lock:
                 record = self.build_task_record(self._host_samples)
                 self._finish_history()
                 self.current = None
+            self._clear_active_task()
             # 档案落盘在锁外做，别卡住事件处理
             try:
                 self.on_task_done(record)
@@ -1294,6 +1309,52 @@ class ComfyTracker:
             "duration_s": round((end - start) / 1000.0, 3),
         })
 
+    # -------- 活跃任务起点持久化（跨版本重启恢复 task_start） --------
+
+    def _save_active_task(self, prompt_id, start):
+        path = self.active_task_state_path
+        if not path or not prompt_id or not start:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"prompt_id": str(prompt_id), "start": int(start)}, fh)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _load_active_task(self, prompt_id):
+        path = self.active_task_state_path
+        if not path or not prompt_id:
+            return 0
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if str(d.get("prompt_id") or "") != str(prompt_id):
+                return 0
+            start = int(d.get("start") or 0)
+            now = int(time.time() * 1000)
+            if start <= 0 or start > now or now - start > 12 * 3600 * 1000:
+                return 0
+            return start
+        except Exception:
+            return 0
+
+    def _clear_active_task(self, prompt_id=None):
+        path = self.active_task_state_path
+        if not path:
+            return
+        try:
+            if prompt_id:
+                with open(path, "r", encoding="utf-8") as fh:
+                    d = json.load(fh)
+                if str(d.get("prompt_id") or "") != str(prompt_id):
+                    return
+            os.remove(path)
+        except Exception:
+            pass
+
     def recover_running_task(self, busy_start_at=None):
         """worker 重启后，把正在跑的任务的进度接上。
 
@@ -1309,13 +1370,14 @@ class ComfyTracker:
         if not prompt_id:
             return False
         now = int(time.time() * 1000)
-        start = int(busy_start_at) if busy_start_at else now
-        # 起点不能比现在还晚，也不能离谱地早（超过 6 小时的多半是脏数据）
+        start = int(busy_start_at) if busy_start_at else (self._load_active_task(prompt_id) or now)
+        # 起点不能比现在还晚，也不能离谱地早（超过 12 小时的多半是脏数据）
         start = min(start, now)
-        if now - start > 6 * 3600 * 1000:
+        if now - start > 12 * 3600 * 1000:
             start = now
 
         self.task_start = start
+        self._save_active_task(prompt_id, start)
         self._tracked_prompt_id = prompt_id
         self._last_prompt_id = prompt_id
         self.task_graph = dict(self.graph)

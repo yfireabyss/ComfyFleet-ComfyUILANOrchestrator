@@ -46,6 +46,14 @@ export function computeEta(raw, nowMs) {
 
   const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
   const live = raw.live || {};
+  // 防护：worker 重启/恢复异常时 task_start 可能偏新，「全过程平均」会算出远小于
+  // 实测的步速（实测 21 秒/步 vs 真实 107 秒/步 → ETA 乐观 5~15 倍）。
+  // 若全过程平均低于日志实测步速的一半，以日志实测步速为准。
+  if (stepSrc === '全过程平均' && num(live.rate_s) > 0 && stepRate < num(live.rate_s) * 0.5) {
+    stepRate = num(live.rate_s);
+    stepSrc = '实测步速（日志）';
+    rateConf = live.rate_stable ? 'high' : 'medium';
+  }
   if (!stepRate && num(live.rate_s) > 0) { stepRate = num(live.rate_s); stepSrc = '实测步速（日志）'; rateConf = live.rate_stable ? 'high' : 'medium'; }
   if (!stepRate) { const hr = num((phaseStats['采样'] || {}).avg_step_s, 0); if (hr > 0) { stepRate = hr; stepSrc = '历史平均步速'; rateConf = 'medium'; } }
   let _rateMeasured = false;

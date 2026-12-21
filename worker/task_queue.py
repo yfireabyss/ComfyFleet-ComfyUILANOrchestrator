@@ -21,6 +21,15 @@ _ACTIVE = {}       # instance → {task_id, comfy_prompt_id, port, worker}
 _PROMPT_MAP = {}   # comfy_prompt_id → {task_id, port, instance, worker}
 _CLAIMING = set()
 _LOCK = threading.Lock()
+# 重启恢复：comfy_prompt_id → 队列任务的 claimed_at（毫秒）。
+# worker 重启时 task_start 若从 0 重来，ETA 的「全过程平均步速」会严重偏小；
+# 用 serv 的 claimed_at 当真实起点（与看板「已运行」同一口径）。
+_RECOVER_STARTS = {}
+
+
+def start_for_prompt(comfy_prompt_id):
+    """取 serv 队列任务记录的 claimed_at（毫秒）；没有返回 0。"""
+    return int(_RECOVER_STARTS.get(str(comfy_prompt_id or "")) or 0)
 
 
 def _http(serv, path, payload=None, timeout=15):
@@ -366,6 +375,17 @@ def recover_on_start(serv, worker_name):
         tid = int(t.get("id") or 0)
         inst = str(t.get("instance") or "")
         pid = str(t.get("comfy_prompt_id") or "")
+        if tid:
+            try:
+                ca = int(t.get("claimed_at") or 0)
+            except Exception:
+                ca = 0
+            with _LOCK:
+                if pid and ca:
+                    _RECOVER_STARTS[pid] = ca
+                if tid and ca:
+                    # 还没拿到 comfy_prompt_id 的（刚领取）也用 task_id 兜一下
+                    _RECOVER_STARTS[f"task:{tid}"] = ca
         port = int((insts.get(inst) or {}).get("port") or 0)
         if tid and pid and port and _prompt_active(port, pid):
             info = {"task_id": tid, "comfy_prompt_id": pid, "port": port, "worker": worker_name, "instance": inst}

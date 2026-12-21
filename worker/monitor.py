@@ -63,7 +63,28 @@ except ImportError:  # pragma: no cover
 #
 # 主机状态日志按小时切文件，是为了不让单个文件无限膨胀：
 # 一小时一个文件，采到多少写多少，7 天后整个删掉。
-DATA_DIR = os.environ.get("CF_WORKER_DATA", r"E:\06-Python\worker\data")
+def _resolve_data_dir():
+    """worker 数据目录（任务档案 / 主机日志 / 活跃任务起点）。
+
+    ⚠ 必须跨版本稳定：
+    旧默认 `E:\\06-Python\\worker\\data` 在 WSL 里是相对路径，会被当成
+    `releases/<版本>/E:\\...` 目录 —— 每次自动更新换版本，新版本目录里
+    没有历史主机日志，重启后 find_recent_busy_start 返回 None，
+    task_start 被重置成「现在」，ETA 的「全过程平均步速」严重偏小
+    （实测 21 秒/步 vs 真实 107 秒/步，预计完成时间差了 5~15 倍）。
+    """
+    env = (os.environ.get("CF_WORKER_DATA") or "").strip()
+    if env:
+        return env
+    if os.name == "nt":
+        return r"E:\06-Python\worker\data"
+    here = os.path.dirname(os.path.abspath(__file__))
+    parent = os.path.dirname(here)
+    root = parent if os.path.basename(parent) == "releases" else here
+    return os.path.join(root, "data")
+
+
+DATA_DIR = _resolve_data_dir()
 TASK_DIR = os.path.join(DATA_DIR, "tasks")
 HOST_DIR = os.path.join(DATA_DIR, "host")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
@@ -404,7 +425,8 @@ def _refresh_loop():
                 # 启动后的头几轮：如果队列里已经有任务在跑，
                 # 把追踪接回来（worker 重启不能丢进度）
                 if not tracker.task_start and tracker.queue_running:
-                    busy_start = find_recent_busy_start(hours=2)
+                    pid_r = str((tracker.queue_running[0] or {}).get("prompt_id") or "")
+                    busy_start = task_queue.start_for_prompt(pid_r) or find_recent_busy_start(hours=2)
                     tracker.recover_running_task(busy_start)
                 tracker._refresh_object_info()
                 tracker._refresh_stats()
@@ -459,9 +481,12 @@ def _refresh_loop():
             try:
                 _uinfo = updater.register(STATE["serv_url"], STATE["name"])
                 if updater.maybe_update(STATE["serv_url"], STATE["name"], _uinfo):
-                    return
+                    # `_refresh_loop` 是后台线程：raise SystemExit 只会杀掉本线程
+                    # （v54 实测：指针切到新版但旧进程还活着，新版永远起不来）。
+                    # 必须用 os._exit(42) 让整个进程以 42 退出，launcher 才会切到新版。
+                    os._exit(42)
             except SystemExit:
-                raise
+                os._exit(42)
             except Exception as exc:
                 print(f"[worker] 运行中自动更新检查失败: {exc}", flush=True)
         # 采集本身要花 0.5 秒（CPU 阻塞采样），剩下的时间睡掉
@@ -836,9 +861,13 @@ def main():
         if not url:
             name, url = spec, spec
         tracker = ComfyTracker(name, url, on_task_done=on_task_done)
-        # worker 重启时若队列里已有任务在跑，用落盘 GPU 日志的「本次开始忙」
-        # 时刻接回进度（task_start 不能从 0 重来，否则进度回撤）
-        tracker.recover_start_provider = lambda: find_recent_busy_start(hours=4)
+        # worker 重启时若队列里已有任务在跑，接回真实起点（task_start 不能从 0 重来）：
+        #   1) 首选 serv 队列任务的 claimed_at（精确、与看板「已运行」一致）
+        #   2) 其次本地上次落盘的活跃任务起点（跨版本重启也能恢复）
+        #   3) 最后兜底落盘 GPU 日志的「本次开始忙」时刻
+        tracker.recover_start_provider = (
+            lambda pid=None: task_queue.start_for_prompt(pid) or find_recent_busy_start(hours=4))
+        tracker.active_task_state_path = os.path.join(DATA_DIR, f"active-task-{name}.json")
         tracker.start()
         TRACKERS.append(tracker)
         print(f"[worker] ComfyUI {name} -> {url}", flush=True)
