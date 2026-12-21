@@ -31,6 +31,7 @@ import { MetricsStore } from './metrics.js';
 import { assetNames, safeName, safePathPart } from './runner.js';
 import { Workflow, WorkflowError } from './workflow.js';
 import { ProxyError, forward as proxyForward } from './proxy.js';
+import { computeEta } from './eta.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -171,6 +172,74 @@ function pushLog(line) {
 }
 
 /* -------------------------------------------------------------- helpers */
+
+/** 阶段历史缓存：fingerprint → { at, stats }（60 秒） */
+const _etaPhaseCache = new Map();
+
+/** 取 serv 任务档案汇总的阶段历史（不读 worker 本地文件）。 */
+async function servPhaseStats(fingerprint) {
+  const fp = String(fingerprint || '');
+  const now = Date.now();
+  const hit = _etaPhaseCache.get(fp);
+  if (hit && now - hit.at < 60000) return hit.stats;
+  let stats = {};
+  try {
+    stats = await taskStore.recentPhaseStats(fp, 200);
+  } catch {
+    stats = hit ? hit.stats : {};
+  }
+  _etaPhaseCache.set(fp, { at: now, stats });
+  return stats;
+}
+
+/**
+ * 用 serv 自己的记录富化一台机器快照（写回 data）：
+ *   - 已运行时长 = 队列任务 claimed_at（与看板「已运行」同口径，worker 重启不会重置）
+ *   - ETA 的阶段历史 = serv tasks 表档案汇总（不再用 worker 本地 tasks 文件）
+ *   - ETA 的已运行时长也用 claimed_at（不用 worker 本地的 task_start）
+ */
+async function enrichMachineWithServEta(data) {
+  if (!data) return data;
+  let running = [];
+  try { running = await taskStore.queueRunningTasksByWorker(data.name || ''); } catch { running = []; }
+  const byPrompt = new Map();
+  for (const t of running || []) {
+    if (t.comfy_prompt_id) byPrompt.set(String(t.comfy_prompt_id), t);
+  }
+  const now = Date.now();
+  for (const c of data.comfy || []) {
+    const cur = c && c.current;
+    const pid = cur?.prompt_id ? String(cur.prompt_id) : '';
+    const t = pid ? byPrompt.get(pid) : null;
+    if (cur) {
+      if (t) {
+        cur.task_elapsed_s = Math.max(0, Math.round((now - (Number(t.claimed_at) || 0)) / 1000));
+        cur.task_title = t.title || '';
+        cur.task_no = Number(t.task_no) || 0;
+        cur.task_uid = t.task_uid || '';
+      } else {
+        // 队列里没有匹配的 prompt（直提 ComfyUI、绕过队列）
+        const wn = (c.eta_raw && c.eta_raw.workflow_name) ? String(c.eta_raw.workflow_name) : '';
+        cur.task_title = wn ? `未走队列 · ${wn}` : '未走队列';
+      }
+    }
+    const raw = c && c.eta_raw;
+    if (!raw) continue;
+    try {
+      const stats = await servPhaseStats(raw.fingerprint || '');
+      const opts = { phaseStats: stats };
+      if (t && Number(t.claimed_at) > 0) {
+        opts.elapsedS = Math.max(0, Math.round((now - Number(t.claimed_at)) / 1000));
+      }
+      const eta = computeEta(raw, now, opts);
+      if (eta) {
+        c.eta = eta;
+        if (cur && t) cur.task_elapsed_s = eta.task_elapsed_s;
+      }
+    } catch { /* 保留原有 eta */ }
+  }
+  return data;
+}
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
@@ -1515,28 +1584,7 @@ async function handleApi(req, res, url) {
     if (!sub && req.method === 'GET') {
       const data = monitor.latest.get(name);
       if (!data) return sendJson(res, 503, { error: '还没有采集到数据', machine: name });
-      // 「已运行」总时长：用 serv 队列任务的 claimed_at（worker 重启不会重置）
-      try {
-        const running = await taskStore.queueRunningTasksByWorker(name);
-        const byPrompt = new Map();
-        for (const t of running || []) {
-          if (t.comfy_prompt_id) byPrompt.set(String(t.comfy_prompt_id), t);
-        }
-        for (const c of data.comfy || []) {
-          const pid = c?.current?.prompt_id ? String(c.current.prompt_id) : '';
-          const t = pid ? byPrompt.get(pid) : null;
-          if (t && c.current) {
-            c.current.task_elapsed_s = Math.max(0, Math.round((Date.now() - (Number(t.claimed_at) || 0)) / 1000));
-            c.current.task_title = t.title || '';
-            c.current.task_no = Number(t.task_no) || 0;
-            c.current.task_uid = t.task_uid || '';
-          } else if (c.current) {
-            // 队列里没有匹配的 prompt（直提 ComfyUI、绕过队列）：用工作流 filename_prefix 兜底显示，并标明未走队列
-            const wn = (c.eta_raw && c.eta_raw.workflow_name) ? String(c.eta_raw.workflow_name) : '';
-            c.current.task_title = wn ? `未走队列 · ${wn}` : '未走队列';
-          }
-        }
-      } catch { /* ignore */ }
+      await enrichMachineWithServEta(data);
       return sendJson(res, 200, data);
     }
 
@@ -1555,6 +1603,7 @@ async function handleApi(req, res, url) {
     // GET /api/machines/:name/tasks —— ComfyUI 执行任务与 ETA
     if (sub === 'tasks' && req.method === 'GET') {
       const data = monitor.latest.get(name);
+      await enrichMachineWithServEta(data);
       const comfy = data?.comfy || [];
       return sendJson(res, 200, {
         at: data?.at || Date.now(),

@@ -1809,3 +1809,64 @@ export async function listDeployJobs(limit = 20, worker = '') {
     finished_at: Number(r.finished_at) || 0,
   }));
 }
+
+/* ---------- ETA 用的阶段历史（从 serv 任务档案 tasks 表汇总，不读 worker 本地数据） ---------- */
+
+/** 把若干档案的 phases 汇总成阶段均值（与 worker 旧口径一致）。 */
+function summarizePhases(recs) {
+  const stats = {};
+  for (const rec of recs || []) {
+    for (const [phase, entry] of Object.entries(rec.phases || {})) {
+      if (!entry || typeof entry !== 'object') continue;
+      const agg = stats[phase] || (stats[phase] = { samples: 0, total_s: 0, count: 0, step_total: 0, step_samples: 0 });
+      agg.samples += 1;
+      agg.total_s += Number(entry.avg_s) || 0;
+      agg.count += Number(entry.count) || 0;
+      if (Number(entry.avg_step_s) > 0) {
+        agg.step_total += Number(entry.avg_step_s);
+        agg.step_samples += 1;
+      }
+    }
+  }
+  const out = {};
+  for (const [phase, a] of Object.entries(stats)) {
+    const item = { samples: a.samples };
+    if (a.count) item.avg_s = Math.round((a.total_s / a.samples) * 1000) / 1000;
+    if (a.step_samples) item.avg_step_s = Math.round((a.step_total / a.step_samples) * 1000) / 1000;
+    out[phase] = item;
+  }
+  return out;
+}
+
+/**
+ * 从 serv 自己的任务档案（tasks.record 里的 phases）汇总各阶段历史均值。
+ * 给了 fingerprint 且库里有同工作流样本时优先用同类；否则用最近全部样本。
+ */
+export async function recentPhaseStats(fingerprint = '', limit = 200) {
+  const lim = Math.min(500, Math.max(10, Number(limit) || 200));
+  let rows = [];
+  try {
+    const [r] = await pool.query(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(record, '$.fingerprint')) AS fp,
+              JSON_EXTRACT(record, '$.phases') AS phases
+       FROM tasks WHERE record IS NOT NULL ORDER BY finished_at DESC LIMIT ?`, [lim]);
+    rows = r || [];
+  } catch { return {}; }
+  const parse = (v) => {
+    if (v == null) return null;
+    if (typeof v === 'object') return v;
+    try { return JSON.parse(v); } catch { return null; }
+  };
+  const all = [];
+  const same = [];
+  for (const r of rows) {
+    const phases = parse(r.phases);
+    if (!phases || typeof phases !== 'object') continue;
+    all.push({ phases });
+    if (fingerprint && String(r.fp || '') === String(fingerprint)) same.push({ phases });
+  }
+  // 同工作流指纹的样本优先，缺的阶段回退到全局样本
+  const glob = summarizePhases(all);
+  if (!same.length) return glob;
+  return { ...glob, ...summarizePhases(same) };
+}

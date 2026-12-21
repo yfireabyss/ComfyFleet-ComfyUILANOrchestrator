@@ -9,14 +9,24 @@ const SEG_FACTOR = 0.10;
 function num(v, d = 0) { const n = Number(v); return Number.isFinite(n) ? n : d; }
 function isSamplerType(ct) { ct = String(ct || ''); return !!ct && !ct.startsWith('KSamplerSelect') && /^(KSampler|SamplerCustom|KSamplerAdvanced)/.test(ct); }
 
-export function computeEta(raw, nowMs) {
+/**
+ * 计算 ETA。
+ * 数据来源约定（serv 端权威数据优先）：
+ *   - opts.elapsedS：已运行秒数（serv 队列任务的 claimed_at，与看板「已运行」同口径）
+ *   - opts.phaseStats：各阶段历史均值（serv tasks 表档案汇总，不读 worker 本地文件）
+ *   - 未传 opts 时退回 raw 里的字段（兼容旧快照 / 单测）
+ */
+export function computeEta(raw, nowMs, opts = {}) {
   if (!raw) return null;
   const now = num(nowMs, Date.now());
   const cur = raw.current || null;
   const curPhase = cur ? (cur.phase || null) : null;
-  const phaseStats = raw.phase_stats || {};
+  const phaseStats = opts.phaseStats !== undefined ? (opts.phaseStats || {}) : (raw.phase_stats || {});
   const taskStart = num(raw.task_start, 0) || now;
-  const elapsedS = Math.max(0, Math.round((now - taskStart) / 1000));
+  const _elapsedOpt = Number(opts.elapsedS);
+  const elapsedS = Number.isFinite(_elapsedOpt) && _elapsedOpt >= 0
+    ? Math.round(_elapsedOpt)
+    : Math.max(0, Math.round((now - taskStart) / 1000));
   const phaseStarted = num(raw.phase_started, 0) || taskStart;
   const pendingPhases = raw.pending_phases || {};
   const pendingCount = Object.values(pendingPhases).reduce((a, b) => a + num(b), 0);
@@ -24,8 +34,6 @@ export function computeEta(raw, nowMs) {
   const graphFrames = num(raw.graph_frames, 0);
   const segCount = Math.max(1, num(raw.segment_count, 1));
   const videoWork = !!raw.video_work;
-  const segmentFactor = 1 + SEG_FACTOR * Math.max(0, segCount - 1);
-  const frameRateHist = num(raw.frame_rate, 0);
   let stepRate = null, stepSrc = '', rateConf = 'low';
 
   // 本次采样的段数/步数（通用，不写死段数；来自 current.sampler_total/steps 或任务图统计）
@@ -35,7 +43,7 @@ export function computeEta(raw, nowMs) {
   const _stepNow = cur ? num(cur.step, 0) : 0;
   const _fracNow = (cur && num(cur.steps) > 0) ? Math.min(1, Math.max(0, _stepNow / num(cur.steps))) : (cur && Number.isFinite(num(cur.percent, NaN)) ? Math.min(1, Math.max(0, num(cur.percent, 0) / 100)) : 0);
   const _doneSteps = Math.max(0, (_sidxGuess - 1) * _curSteps + _stepNow);
-  const _elapsedAll = taskStart > 0 ? Math.max(1, (now - taskStart) / 1000) : 0;
+  const _elapsedAll = elapsedS > 0 ? elapsedS : 0;
   // 全过程平均步速：已运行总时间 ÷ 已完成总步数（覆盖全程，换段/单步抖动不影响，最稳）
   const _inSampling = !!(cur && (cur.phase === '采样' || isSamplerType(cur.class_type)) && _stepNow > 0);
   if (_inSampling && _doneSteps >= 1 && _elapsedAll > 0) {
@@ -44,7 +52,6 @@ export function computeEta(raw, nowMs) {
     rateConf = 'high';
   }
 
-  const sts = (raw.step_times || []).filter((x) => x && Number.isFinite(num(x.at, NaN)) && Number.isFinite(num(x.step, NaN)));
   const live = raw.live || {};
   // 防护：worker 重启/恢复异常时 task_start 可能偏新，「全过程平均」会算出远小于
   // 实测的步速（实测 21 秒/步 vs 真实 107 秒/步 → ETA 乐观 5~15 倍）。
@@ -73,22 +80,22 @@ export function computeEta(raw, nowMs) {
     else if (Number.isFinite(pct)) frac = Math.min(1, Math.max(0, pct / 100));
     const sidx = Math.max(1, num(cur && cur.sampler_index, 1));
     const stot = Math.max(1, num(cur && cur.sampler_total, 1));
-    if (videoWork && graphFrames) {
+    if (videoWork && graphFrames && graphSteps > 0) {
       const measured = _rateMeasured;
       if (measured) liveSamplingUsed = true;
-      if (measured && steps > 0 && graphSteps && stot > 0) {
+      if (measured && steps > 0 && stot > 0) {
         // 直接按「剩余采样步数 × 每步秒数」算：比按平均帧数折算更准、也少抖动
         const remSteps = Math.max(0, (1 - frac) * steps + (stot - sidx) * steps);
         const left = remSteps * stepRate;
         totalLeft += left; rate = Math.round(stepRate * 100) / 100;
         breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${remSteps.toFixed(1)} 步 × ${stepRate.toFixed(1)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 });
       } else {
-        // 无实测步速时退回历史帧模型
-        const perFrame = frameRateHist * segmentFactor;
+        // 无实测步速：按「步速 × 整条工作流步数 ÷ 总帧数」折算每帧耗时（不再读 worker 本地历史帧率）
+        const perFrame = stepRate * graphSteps / graphFrames;
         const doneFrames = Math.min(graphFrames, ((sidx - 1) + frac) / stot * graphFrames);
         const left = Math.max(0, (graphFrames - doneFrames) * perFrame);
         totalLeft += left; rate = Math.round(perFrame * 1000) / 1000;
-        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.round(graphFrames - doneFrames)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（历史归纳）`, seconds: Math.round(left * 10) / 10 });
+        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${Math.round(graphFrames - doneFrames)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧（按${stepSrc}折算）`, seconds: Math.round(left * 10) / 10 });
       }
     } else {
       const totalSteps = steps > 0 ? steps : (graphSteps || num(raw.total_steps, 0));
@@ -122,8 +129,8 @@ export function computeEta(raw, nowMs) {
       const cstot = Math.max(0, num(cur && cur.sampler_total, 0));
       const remFrac = (csidx > 0 && cstot > 0) ? Math.max(0, (cstot - csidx) / cstot) : 1;
       if (remFrac <= 0) continue;
-      if (videoWork && graphFrames) {
-        const perFrame = (stepRate && graphSteps) ? (stepRate * graphSteps / graphFrames) : (frameRateHist * segmentFactor);
+      if (videoWork && graphFrames && graphSteps > 0) {
+        const perFrame = stepRate * graphSteps / graphFrames;
         const left = graphFrames * remFrac * perFrame;
         totalLeft += left;
         breakdown.push({ phase, kind: 'pending', detail: `剩 ${Math.round(graphFrames * remFrac)}/${graphFrames} 帧 × ${perFrame.toFixed(2)} 秒/帧`, seconds: Math.round(left * 10) / 10 });
@@ -145,7 +152,7 @@ export function computeEta(raw, nowMs) {
   let confidence = liveSamplingUsed ? 'high' : (sawSampling ? rateConf : phaseConf);
   if (confidence === 'high' && rateConf !== 'high' && sawSampling && !liveSamplingUsed) confidence = rateConf;
   let basis;
-  if (sawSampling && videoWork && graphFrames) basis = liveSamplingUsed ? `按实测步速推算（${graphFrames} 帧）` : `按总帧数推算（${graphFrames} 帧，历史归纳的每帧耗时）`;
+  if (sawSampling && videoWork && graphFrames) basis = liveSamplingUsed ? `按实测步速推算（${graphFrames} 帧）` : `按总帧数推算（${graphFrames} 帧，步速折算每帧耗时）`;
   else if (sawSampling) basis = `按${stepSrc}推算`;
   else if (Object.keys(phaseStats).length) basis = '按各阶段历史耗时逐段估算';
   else basis = '按经验值粗略估算';

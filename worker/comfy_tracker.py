@@ -1793,11 +1793,9 @@ class ComfyTracker:
         except Exception:
             workflow_name = ""
         task_start = self.task_start or (min(self.first_seen.values()) if self.first_seen else 0)
-        try:
-            records = self._history_for()
-            phase_stats = self._phase_stats(records)
-        except Exception:
-            phase_stats = {}
+        # ⚠ 阶段历史 / 每帧耗时不再由 worker 本地 tasks 文件提供 ——
+        # ETA 的权威输入由 serv 计算（已运行时长用队列 claimed_at、阶段历史用 serv tasks 表档案）；
+        # worker 这里只上报原始观测（当前进度、实测步速、图的结构信息、指纹）。
         done_nodes = {n["node"] for n in self.timeline if n.get("end") is not None}
         pending_phases = {}
         for nid, node in (self.task_graph or self.graph).items():
@@ -1813,10 +1811,6 @@ class ComfyTracker:
         except Exception:
             graph_steps = seg_count = graph_frames = 0
             video_work = False
-        try:
-            frame_rate = self.timing.seconds_per_frame(self.task_fingerprint or self.fingerprint, video=video_work)
-        except Exception:
-            frame_rate = 0
         phase_started = (getattr(self, "_poll_phase_start", 0)
                          or (self.timeline[-1]["start"] if self.timeline else task_start))
         return {
@@ -1824,17 +1818,17 @@ class ComfyTracker:
             "now": int(time.time() * 1000),
             "current": cur,
             "task_start": task_start,
+            # 工作流指纹：serv 用它匹配同类历史档案（阶段均值）
+            "fingerprint": self.task_fingerprint or self.fingerprint,
             "graph_steps": graph_steps,
             "graph_frames": graph_frames,
             "segment_count": seg_count,
             "video_work": bool(video_work),
-            "frame_rate": frame_rate,
             "default_step_s": self._default_step_seconds(),
             "step_times": list(self.step_times[-8:]),
             "live": dict(getattr(self, "_live_sampling", {}) or {}),
             "sampling_start": getattr(self, "_poll_sampling_start", 0),
             "phase_started": phase_started,
-            "phase_stats": phase_stats,
             "pending_phases": pending_phases,
             "total_steps": self._total_steps(),
             "queue_running": bool(self.queue_running),

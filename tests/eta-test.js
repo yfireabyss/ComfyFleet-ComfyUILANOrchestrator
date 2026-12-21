@@ -57,5 +57,19 @@ const base = { graph_steps: 120, graph_frames: 1356, segment_count: 6, video_wor
     Math.abs(eta.rate - 107.57) < 0.5 && eta.eta_s > 4500,
     JSON.stringify({ rate: eta.rate, s: eta.eta_s }));
 }
+// 7) serv 侧权威输入：已运行时长用 opts.elapsedS（队列 claimed_at），阶段历史用 opts.phaseStats（serv 档案）
+{
+  const raw = { ...base, graph_steps: 80, graph_frames: 955, segment_count: 4,
+    current: { phase: '采样', sampler_index: 2, sampler_total: 4, step: 14, steps: 20, percent: 70 },
+    live: {}, task_start: 1, phase_stats: { 采样: { avg_step_s: 999 } } };
+  const now = 1797843936633;
+  const eta = computeEta(raw, now, { elapsedS: 3792, phaseStats: { 采样: { avg_step_s: 100 } } });
+  // 已完成 34 步；3792 / 34 ≈ 111.53 秒/步
+  check('opts.elapsedS 生效（用 serv 已运行时长，不用 raw.task_start）', Math.abs(eta.rate - 111.5) < 1.5, String(eta.rate));
+  const eta2 = computeEta({ ...raw, current: { phase: '加载模型' }, pending_phases: { 加载模型: 1 } }, now,
+    { elapsedS: 10, phaseStats: { 加载模型: { avg_s: 12 } } });
+  check('opts.phaseStats 生效（忽略 raw.phase_stats 的本地值）',
+    JSON.stringify(eta2.breakdown || []).includes('12.0'), JSON.stringify(eta2.breakdown));
+}
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 if (failed) process.exit(1);
