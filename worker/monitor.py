@@ -431,8 +431,8 @@ def _refresh_loop():
         # 领任务模式：向 serv 任务队列领任务 → 提交本机 ComfyUI（每实例空闲才领）
         try:
             task_queue.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "", TRACKERS)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[worker] claim_and_submit 异常: {exc}", flush=True)
         # 撤回：轮询 serv 下发的取消指令 → 到 ComfyUI 现场中断/删排队
         try:
             task_queue.poll_cancel_commands(STATE.get("serv_url") or "", STATE.get("name") or "")

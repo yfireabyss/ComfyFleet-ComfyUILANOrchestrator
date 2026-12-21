@@ -9,6 +9,7 @@ monitor 的 on_task_done(record) 调 on_comfy_done(record, serv)：
   · 按 comfy prompt_id 找到队列任务 → ComfyUI /view 下载每个产物 → PUT 上传 serv
     /api/queue-tasks/{id}/artifact → POST /api/queue-tasks/{id}/result {ok, error, comfy_prompt_id}
 """
+import os
 import json
 import threading
 import urllib.parse
@@ -79,6 +80,8 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
     try:
         data = _http(serv, "/api/worker/queue-claim", {"worker": worker_name, "instance": inst}, timeout=15)
         task = data.get("task")
+        if task:
+            print(f"[claim] {inst} 领取任务 #{task.get('id')}（{str(task.get('title') or '')[:40]}）", flush=True)
         if not task:
             return
         task_id = task.get("id")
@@ -104,6 +107,8 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker):
         _http(serv, "/api/worker/queue-progress",
               {"task_id": task_id, "comfy_prompt_id": prompt_id,
                "message": f"已提交 ComfyUI（prompt_id {prompt_id[:8]}）"})
+    except Exception as exc:
+        print(f"[claim] {inst} 领取/提交异常: {exc}", flush=True)
     finally:
         with _LOCK:
             _CLAIMING.discard(inst)
