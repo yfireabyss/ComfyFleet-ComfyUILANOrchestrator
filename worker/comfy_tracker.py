@@ -1717,6 +1717,19 @@ class ComfyTracker:
         cur = dict(self.current) if self.current else None
         if not cur and not self.queue_running:
             return None
+        # 兜底工作流名：直提任务（不走 serv 队列）用 ComfyUI prompt 里的 filename_prefix 当显示名
+        workflow_name = ""
+        try:
+            g = self.task_graph or self.graph or {}
+            for nd in g.values():
+                if not isinstance(nd, dict):
+                    continue
+                fp = (nd.get("inputs") or {}).get("filename_prefix")
+                if isinstance(fp, str) and fp:
+                    workflow_name = fp.replace("\\", "/")
+                    break
+        except Exception:
+            workflow_name = ""
         task_start = self.task_start or (min(self.first_seen.values()) if self.first_seen else 0)
         try:
             records = self._history_for()
@@ -1745,6 +1758,7 @@ class ComfyTracker:
         phase_started = (getattr(self, "_poll_phase_start", 0)
                          or (self.timeline[-1]["start"] if self.timeline else task_start))
         return {
+            "workflow_name": workflow_name,
             "now": int(time.time() * 1000),
             "current": cur,
             "task_start": task_start,

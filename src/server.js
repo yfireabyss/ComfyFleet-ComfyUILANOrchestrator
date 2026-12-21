@@ -1468,6 +1468,10 @@ async function handleApi(req, res, url) {
             c.current.task_title = t.title || '';
             c.current.task_no = Number(t.task_no) || 0;
             c.current.task_uid = t.task_uid || '';
+          } else if (c.current) {
+            // 队列里没有匹配的 prompt（直提 ComfyUI、绕过队列）：用工作流 filename_prefix 兜底显示，并标明未走队列
+            const wn = (c.eta_raw && c.eta_raw.workflow_name) ? String(c.eta_raw.workflow_name) : '';
+            c.current.task_title = wn ? `未走队列 · ${wn}` : '未走队列';
           }
         }
       } catch { /* ignore */ }
