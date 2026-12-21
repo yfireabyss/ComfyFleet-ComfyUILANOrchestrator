@@ -8,7 +8,7 @@
   asr         语音识别          → 优先 4060
   video_short 单段 ≤5s 短视频   → 优先 4060（8G 够用）
   video_long  多段长视频/续接   → 12G+ 大卡（4070/5060ti）；4070 每段 <277 帧（5+17k 最高 260），362 帧/段只发 5060ti
-  H3 步数：默认用最少允许档——turbo LoRA 按文件名 Nstep（R2V/ControlNet/Multiframe 4、T2V/I2V/FL2V 8）；无 turbo 12；提交时 MCP 校验，超限拒绝（除非 allow_high_steps=true）
+  H3 默认必须挂 turbo LoRA：R2V/ControlNet/Multiframe 用 minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）；T2V/I2V/FL2V 用 minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；确需非 turbo 传 allow_no_turbo=true（无 turbo 最多 12 步）；提交时 MCP 校验，超限拒绝（除非 allow_high_steps=true）
 
 分段规则：
   - 总时长 ≤ 每段时长 → 单段 video_short

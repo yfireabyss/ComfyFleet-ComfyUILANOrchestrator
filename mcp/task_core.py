@@ -380,7 +380,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 空闲上报后由 serv 匹配派发，产物上传 serv）。任务类型与执行显卡由 serv 自动识别和分配：图片/TTS/ASR/单段≤5s 短视频→4060（8G）；多段长视频→4070（12G）/5060ti（16G）。派卡硬约束（serv 自动执行，无需手填卡）：4060（8G）只接短任务，不接多段/长视频；4070（12G）每个采样器段必须 <277 帧（合法帧网 5+17k，最高 260 帧）；362 帧/段的活只发 5060ti（16G）。target_instance 通常留空。H3 视频步数限制（MCP 校验，官方口径：基础默认 20、turbo T2V/I2V 8 步、turbo R2V/Multiframe/ControlNet 4 步、4 步为成片下限；本项目无 turbo 默认 12 步）：提交时默认只允许当前任务可用的最少档位（turbo 按 LoRA 文件名 Nstep、无 turbo 12 步），超过会被拒绝；仅工作流/节点明确要求更多步数时才传 allow_high_steps=true 并说明原因。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（worker 空闲上报后由 serv 匹配派发，产物上传 serv）。任务类型与执行显卡由 serv 自动识别和分配：图片/TTS/ASR/单段≤5s 短视频→4060（8G）；多段长视频→4070（12G）/5060ti（16G）。派卡硬约束（serv 自动执行，无需手填卡）：4060（8G）只接短任务，不接多段/长视频；4070（12G）每个采样器段必须 <277 帧（合法帧网 5+17k，最高 260 帧）；362 帧/段的活只发 5060ti（16G）。target_instance 通常留空。H3 视频默认规则（MCP 强制校验）：默认必须挂 turbo LoRA——T2V/I2V/FL2V 用 minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；R2V/Multiframe/ControlNet 用 minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）；未挂 turbo LoRA 会被拒绝，除非工作流/节点明确要求非 turbo 并传 allow_no_turbo=true（此时默认最多 12 步）。官方口径：基础默认 20、turbo T2V/I2V 8 步、turbo R2V/Multiframe/ControlNet 4 步、4 步为成片下限；超过最少允许档位会被拒绝，仅工作流/节点明确要求更多步数时传 allow_high_steps=true 并说明原因。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -394,6 +394,7 @@ TOOLS = [
                 "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它）"},
                 "max_attempts": {"type": "integer", "description": "最大尝试次数，默认 3"},
                 "allow_high_steps": {"type": "boolean", "description": "默认 false：拒绝超过最少允许档位的 H3 采样步数（turbo LoRA 按文件名档位：R2V/ControlNet/Multiframe 4 步、T2V/I2V/FL2V 8 步；无 turbo 默认 12 步；4 步为成片下限）。仅当工作流/节点明确要求更多步数时才设 true，并在 message 说明原因"},
+                "allow_no_turbo": {"type": "boolean", "description": "默认 false：H3 视频默认必须挂 turbo LoRA（fl2v_turbo_8step 8 步 / ref2v_turbo_4step 4 步）。仅当工作流/节点明确要求非 turbo（参考身份/音频/特定特效等）时才设 true，并在 message 说明原因；无 turbo 时默认最多 12 步"},
             },
             "required": ["prompt"],
         },
@@ -538,12 +539,22 @@ def _h3_step_policy(prompt):
     return allowed, steps, turbo_name, h3
 
 
-def _check_h3_steps(prompt, allow_high_steps=False):
-    """提交前校验：默认拒绝超过「最少允许档位」的 H3 采样步数。"""
+def _check_h3_steps(prompt, allow_high_steps=False, allow_no_turbo=False):
+    """提交前校验：
+    1) H3 视频默认应挂 turbo LoRA（fl2v 8 步 / ref2v 4 步），未挂需显式 allow_no_turbo=true；
+    2) 默认拒绝超过「最少允许档位」的 H3 采样步数（超限需 allow_high_steps=true）。"""
     pol = _h3_step_policy(prompt)
     if not pol:
         return None
     allowed, steps, turbo_name, _ = pol
+    if not turbo_name and not allow_no_turbo:
+        raise ValueError(
+            "H3 视频默认应使用 turbo LoRA：T2V/I2V/FL2V → "
+            "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；"
+            "R2V/Multiframe/ControlNet → "
+            "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）。"
+            "只有工作流/节点明确要求非 turbo（如参考身份、音频、特定特效需更多步数）时才可不用 turbo LoRA，"
+            "此时请传 allow_no_turbo=true 并在 message 说明原因（无 turbo 时默认最多 12 步）。")
     if not steps:
         return None
     bad_high = sorted(s for s in steps if s > allowed)
@@ -577,7 +588,7 @@ def _call_tool(name, args):
             if not prompt:
                 raise ValueError("prompt is required")
             # H3 视频步数默认限制为官方允许的最少档（turbo 4/8、无 turbo 12）；超限拒绝
-            _check_h3_steps(prompt, bool(args.get("allow_high_steps")))
+            _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
             conv = str(args.get("conversation_id") or "").strip()
             msg = str(args.get("message") or "")
             r = _serv("POST", "/api/queue-tasks", {
