@@ -817,6 +817,13 @@ class ComfyTracker:
                     if previous is not None and previous != node:
                         self._close_last_node(int(time.time() * 1000))
                         self.nodes_done += 1
+                        # 换节点时清掉上一个节点的进度显示（否则上一阶段 100% 会被带到新采样阶段）
+                        self.current["step"] = None
+                        self.current["steps"] = None
+                        self.current["percent"] = None
+                        self.current["unit"] = None
+                        self.current.pop("total_steps", None)
+                        self.current.pop("cur_step", None)
                     # 新节点开始，记进时间线
                     self.timeline.append({
                         "node": str(node),

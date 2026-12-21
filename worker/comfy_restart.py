@@ -214,6 +214,71 @@ def _port_open(port, timeout=1.0):
         except Exception:
             pass
 
+def _host_port_open(host, port, timeout=0.8):
+    import socket as _sock
+    sk = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    sk.settimeout(timeout)
+    try:
+        sk.connect((str(host), int(port)))
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            sk.close()
+        except Exception:
+            pass
+
+
+def _fallback_hosts():
+    """WSL 里 127.0.0.1 不可达时的备选 Windows 主机地址（NAT 网关 / DNS / 本机全局 IP）。"""
+    out = []
+    # WSL NAT 模式：默认网关就是 Windows 主机
+    try:
+        with open("/proc/net/route", "r", encoding="utf-8") as fh:
+            for line in fh.readlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 3 and cols[1] == "00000000":
+                    gw = int(cols[2], 16)
+                    out.append(".".join(str((gw >> (8 * i)) & 0xFF) for i in range(4)))
+                    break
+    except Exception:
+        pass
+    try:
+        with open("/etc/resolv.conf", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip().startswith("nameserver") and not line.strip().endswith("127.0.0.1"):
+                    out.append(line.split()[1])
+    except Exception:
+        pass
+    try:
+        import subprocess as _sp
+        r = _sp.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True, timeout=5)
+        for line in (r.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[2] == "inet":
+                out.append(parts[3].split("/")[0])
+    except Exception:
+        pass
+    seen = []
+    for h in out:
+        if h and h not in seen and not str(h).startswith("127."):
+            seen.append(h)
+    return seen
+
+
+def comfy_alive(port, timeout=0.8):
+    """判断 ComfyUI 是否活着：127.0.0.1 优先，其次 Windows 主机地址（NAT/防火墙异常时）。
+
+    返回 (alive, via)。只有全部地址都不通才返回 (False, "")。
+    """
+    if _host_port_open("127.0.0.1", port, timeout):
+        return True, "127.0.0.1"
+    for host in _fallback_hosts():
+        if _host_port_open(host, port, timeout):
+            return True, host
+    return False, ""
+
 
 def is_restarting(inst):
     with _RESTART_LOCK:

@@ -118,8 +118,13 @@ def check(serv, worker_name):
                                       "reported_repair": False, "was_down": False})
         if comfy_restart.is_restarting(inst):
             continue
-        opened = comfy_restart._port_open(port)
+        # 多地址探测：WSL 的 127.0.0.1 不通时，可能只是 WSL 网络模式异常（NAT/mirrored），
+        # Windows 侧 ComfyUI 其实还活着 → 先探测 Windows 主机地址，只有全不通才算挂了
+        opened, via = comfy_restart.comfy_alive(port)
         if opened:
+            if via not in ("127.0.0.1", 1, None) and not st.get("via_warned"):
+                print(f"[comfy_watch] {inst} 127.0.0.1:{port} 不通但 {via}:{port} 可达（WSL 网络模式异常？按存活处理，不重启）", flush=True)
+                st["via_warned"] = True
             if st.get("was_down") or st.get("reported_down") or st.get("reported_repair"):
                 _post(serv, {"event": "recovered", "worker": worker_name, "instance": inst})
             st.update({"down": 0, "attempts": 0, "reported_down": False,
