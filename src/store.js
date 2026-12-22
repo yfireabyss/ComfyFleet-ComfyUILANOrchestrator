@@ -2342,12 +2342,13 @@ export async function getTaskRecordByPromptId(promptId) {
 
 
 /* ---------- 提交预校验：用 object_info 检查模型/节点是否在目标实例可用 ---------- */
+// 只校验"静态安装"的模型类节点。资源型节点（LoadImage/LoadAudio/LoadVideo/潜变量）不在此列：
+// 它们是运行时由 worker 领任务时从 serv 素材库动态拉取的，派卡前本地 input 目录还没有，
+// 若按静态 combo 校验会误伤刚上传的新参考图（41-studio S04 首帧 950f10d7 就被迫 validate=false 绕过）。
 const MODEL_INPUT_KEYS = {
   UNETLoader: ['unet_name'], CLIPLoader: ['clip_name'], VAELoader: ['vae_name'],
   LoraLoader: ['lora_name'], LoraLoaderModelOnly: ['lora_name'],
   CheckpointLoaderSimple: ['ckpt_name'], ControlNetLoader: ['control_net_name'],
-  LoadImage: ['image'], LoadAudio: ['audio'], LoadVideo: ['file'],
-  MiniMaxH3MotionContextLoadLatent: ['latent_path'],
 };
 
 /** 从 object_info 的 required/optional 里取某输入的可选项列表（combo 形如 [[...]]）。 */
