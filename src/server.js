@@ -1444,8 +1444,10 @@ async function handleApi(req, res, url) {
           if (!vr.ok) {
             const bad = (vr.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
             const miss = (vr.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
+            const badType = (vr.type_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input} 期望${e.expected} 但来源${e.source_node}(${e.source_class})是${e.received}`).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
-              invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], detail: [bad, miss].filter(Boolean).join(' | '),
+              invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
+              detail: [bad, miss, badType].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }

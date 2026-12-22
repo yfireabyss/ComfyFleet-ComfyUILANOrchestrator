@@ -2400,6 +2400,57 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
       if (!opts.includes(v)) errors.push({ node: nid, class_type: ct, input: key, value: v, available: opts.slice(0, 40) });
     }
   }
-  return { ok: errors.length === 0 && missingNodes.length === 0, errors, missing_nodes: missingNodes,
+  // 连线类型校验：解析 ["节点id", 槽位] 引用，检查源输出类型 vs 目标输入类型
+  const typeErrors = [];
+  const _typeName = (spec) => {
+    if (typeof spec === 'string') return spec;
+    if (Array.isArray(spec)) {
+      const t = typeof spec[0] === 'string' ? spec[0] : (spec[0] && typeof spec[0] === 'object' ? spec[0][0] : null);
+      if (typeof t === 'string' && t !== 'COMFY_AUTOGROW_V3') return t;
+      if (spec[0] === 'COMFY_AUTOGROW_V3' && spec[1] && spec[1].template) {
+        const req = spec[1].template.input?.required || {};
+        const first = Object.values(req)[0];
+        if (Array.isArray(first) && typeof first[0] === 'string') return first[0];
+      }
+    }
+    return null;
+  };
+  const outputsOf = (nid) => {
+    const node = promptObj[nid];
+    if (!node || typeof node !== 'object') return null;
+    const spec = obj[String(node.class_type || '')];
+    if (!spec || !Array.isArray(spec.output)) return null;
+    return spec.output.map((x) => (typeof x === 'string' ? x : null));
+  };
+  const inputTypeOf = (ct, key) => {
+    const nodeSpec = obj[ct];
+    if (!nodeSpec) return null;
+    const inp = nodeSpec.input || {};
+    for (const group of ['required', 'optional']) {
+      const g = inp[group] || {};
+      if (g[key]) return _typeName(g[key]);
+      const dot = key.indexOf('.');
+      if (dot > 0 && g[key.slice(0, dot)]) return _typeName(g[key.slice(0, dot)]);
+    }
+    return null;
+  };
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    if (!ct || !obj[ct]) continue;
+    for (const [key, val] of Object.entries(node.inputs || {})) {
+      if (!Array.isArray(val) || val.length !== 2 || typeof val[0] !== 'string' || typeof val[1] !== 'number') continue;
+      const wantType = inputTypeOf(ct, key);
+      if (!wantType || wantType === '*' || wantType === 'COMBO') continue;
+      const srcTypes = outputsOf(val[0]);
+      if (!srcTypes) continue;
+      const gotType = srcTypes[val[1]];
+      if (!gotType || gotType === '*' || gotType === 'COMBO') continue;
+      if (wantType !== gotType) typeErrors.push({ node: nid, class_type: ct, input: key, expected: wantType,
+        received: gotType, source_node: val[0], source_slot: val[1], source_class: promptObj[val[0]]?.class_type || '' });
+    }
+  }
+  return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0,
+    errors, missing_nodes: missingNodes, type_errors: typeErrors,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }
