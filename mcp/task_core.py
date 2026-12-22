@@ -738,6 +738,40 @@ def _resolve_conversation_title(conv_id):
     return ""
 
 
+def _derive_readable_title(prompt, task_kind, conv_title=""):
+    """给人类看的任务名称兜底：对话标题·类型[：prompt 摘要]（绝不返回 UUID/编号）。"""
+    labels = {"image": "图片", "tts": "语音", "asr": "识别", "video_short": "短视频", "video_long": "视频"}
+    label = labels.get(str(task_kind or ""), "生成")
+    snippet = ""
+    try:
+        for n in (prompt or {}).values():
+            if not isinstance(n, dict):
+                continue
+            ct = str(n.get("class_type") or "")
+            if "MiniMaxMusic3" in ct or "Music" in ct:
+                label = "音乐"
+            ins = n.get("inputs") or {}
+            for k in ("text", "caption", "lyrics", "tags", "prompt"):
+                v = ins.get(k)
+                if not isinstance(v, str) or not v.strip():
+                    continue
+                v = v.strip().replace("\n", " ")
+                if k == "prompt" and v.lower().startswith("subject_definitions"):
+                    continue
+                if _looks_like_machine_title(v):
+                    continue
+                if any("\u4e00" <= ch <= "\u9fff" for ch in v):
+                    snippet = v[:24]
+                    break
+            if snippet:
+                break
+    except Exception:
+        pass
+    conv = str(conv_title or "").strip()
+    base = f"{conv}·{label}" if conv else label
+    return (f"{base}：{snippet}" if snippet else f"{base}任务")[:180]
+
+
 _MACHINE_TITLE_RE = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|T-\d{8}-[0-9a-zA-Z]+|job#?\d+|#?\d+)$", re.I)
 
 
@@ -1070,17 +1104,16 @@ def _call_tool(name, args):
             prompt = args.get("prompt")
             if not prompt:
                 raise ValueError("prompt is required")
-            title = str(args.get("title") or "").strip()
-            if not title:
-                raise ValueError("title 必填：请给任务起一个给人看的可读名称（如「030-聊斋故事 v001 S03 片段」「场景卡A·图片」）；UUID/编号只能放 task_id/task_no")
-            if _looks_like_machine_title(title):
-                raise ValueError("title 不能是 UUID/哈希/纯编号/任务ID；请改成可读的任务名称（名称给人看，ID/编号给机器）")
             # H3 视频步数默认限制为官方允许的最少档（turbo 4/8、无 turbo 12）；超限拒绝
             _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
             conv = str(args.get("conversation_id") or "").strip()
             conv_title = str(args.get("conversation_title") or "").strip()
             if conv and not conv_title:
                 conv_title = _resolve_conversation_title(conv)
+            # 任务名称给人看：agent 应传可读 title；旧客户端/缺失/UUID 时由 MCP 兜底生成可读名（不再把 UUID 当名称）
+            title = str(args.get("title") or "").strip()
+            if not title or _looks_like_machine_title(title):
+                title = _derive_readable_title(prompt, args.get("task_kind"), conv_title)
             msg = str(args.get("message") or "")
             r = _serv("POST", "/api/queue-tasks", {
                 "prompt": prompt,

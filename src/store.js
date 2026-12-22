@@ -1075,7 +1075,11 @@ export async function createQueueTask(p) {
   else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
   // 标题必须是给人看的可读名称：UUID/哈希/纯编号/任务ID 不采用；缺失时用可读兜底
   if (!title || looksLikeMachineTitle(title)) title = deriveTaskTitle(promptObj) || '';
-  if (!title || looksLikeMachineTitle(title)) title = `未命名${kindTitleLabel(taskKind)}任务`;
+  if (!title || looksLikeMachineTitle(title)) {
+    const convTitle = String(p.conversation_title || '').trim();
+    const label = kindTitleLabel(taskKind);
+    title = convTitle ? `${convTitle}·${label}任务` : `${label}任务`;
+  }
   title = title.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
   // 两者会自相矛盾导致任务永远匹配不到；此时以规约为准，忽略 target_worker。
@@ -1709,7 +1713,7 @@ export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt
        source, title, message, created_at, claimed_at, updated_at)
      VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?)`,
     [JSON.stringify(prompt || {}), String(worker || ''), String(instance || ''), String(comfy_prompt_id || ''),
-     String(title || deriveTaskTitle(prompt) || message || '未命名任务').slice(0, 180), String(message || '').slice(0, 300),
+     String(title || deriveTaskTitle(prompt) || message || '生成任务').slice(0, 180), String(message || '').slice(0, 300),
      now, now, now]);
   return getQueueTask(Number(res.insertId));
 }

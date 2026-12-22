@@ -1686,6 +1686,7 @@ function renderQueueTasks() {
     const expanded = state.expandedQueue.has(cardKey);
     const fmtTime = (ms) => ms ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
     const fields = isQ ? [
+      ['任务名称', it.title || '—'],
       ['状态', QUEUE_STATUS[st]?.label || st],
       ['任务ID', it.task_uid || '—'],
       ['目标', it.target_instance || '自动'],
@@ -1703,6 +1704,7 @@ function renderQueueTasks() {
       ['撤回', fmtTime(it.cancelled_at)],
       ['进度', it.message || '—'],
     ] : [
+      ['任务名称', it.title || '—'],
       ['状态', QUEUE_STATUS[st]?.label || st],
       ['类型', it.kind || '—'],
       ['分配对话', it.slot || '—'],
