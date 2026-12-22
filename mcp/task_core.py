@@ -741,9 +741,21 @@ def _resolve_conversation_title(conv_id):
 def _derive_readable_title(prompt, task_kind, conv_title=""):
     """给人类看的任务名称兜底：对话标题·类型[：prompt 摘要]（绝不返回 UUID/编号）。"""
     labels = {"image": "图片", "tts": "语音", "asr": "识别", "video_short": "短视频", "video_long": "视频"}
-    label = labels.get(str(task_kind or ""), "生成")
+    label = labels.get(str(task_kind or ""), "")
     snippet = ""
     try:
+        classes = [str((n or {}).get("class_type") or "") for n in (prompt or {}).values() if isinstance(n, dict)]
+        if not label:
+            if any(("SaveVideo" in c or "CreateVideo" in c or "MiniMaxH3" in c) for c in classes):
+                label = "视频"
+            elif any(("MiniMaxMusic3" in c or "Music" in c) for c in classes):
+                label = "音乐"
+            elif any(("SaveAudio" in c or "LoadAudio" in c) for c in classes):
+                label = "语音"
+            elif any(("SaveImage" in c or "LoadImage" in c or "UNETLoader" in c) for c in classes):
+                label = "图片"
+            else:
+                label = "生成"
         for n in (prompt or {}).values():
             if not isinstance(n, dict):
                 continue
