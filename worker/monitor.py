@@ -400,21 +400,6 @@ def _gpu_snapshot():
     return GPU_CACHE["value"] or []
 
 
-def _speech_snapshot():
-    """探 speech 服务的健康接口。探不到就报「不可用」，不要让整个采集挂掉。"""
-    if not SPEECH_URL:
-        return {"enabled": False}
-    try:
-        req = urllib.request.Request(SPEECH_URL.rstrip("/") + "/health",
-                                     headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        data["enabled"] = True
-        data["url"] = SPEECH_URL
-        return data
-    except Exception as exc:
-        return {"enabled": True, "url": SPEECH_URL, "status": "down",
-                "error": str(exc)[:200]}
 
 
 # ── 采集看门狗 ──

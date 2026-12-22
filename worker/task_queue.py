@@ -129,37 +129,6 @@ def _model_signature(prompt):
     return out
 
 
-def _log_resident_models(port, timeout=6):
-    """读取 ComfyUI 当前驻留/缓存的模型（ComfyUI 无「已加载模型」API，读 /internal/logs/raw）。
-    解析 'Model storage policy ... paths=[...]'、'model_path is ...'；从最后一次有模型被卸载
-    （N models unloaded, N>0）之后开始收集，返回模型文件名（小写 basename）集合。"""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/internal/logs/raw", timeout=timeout) as r:
-            d = json.loads(r.read().decode("utf-8", "replace") or "{}")
-    except Exception:
-        return set()
-    msgs = [re.sub(r"\x1b\[[0-9;]*m", "", str(e.get("m") or "")) for e in (d.get("entries") or [])]
-    start = 0
-    for i, m in enumerate(msgs):
-        mm = re.search(r"(\d+)\s+models?\s+unloaded", m)
-        if mm and int(mm.group(1)) > 0:
-            start = i + 1
-    out = set()
-    for m in msgs[start:]:
-        if "Model storage policy" in m and "paths=[" in m:
-            for p in re.findall(r"paths=\[(.*?)\]", m):
-                for item in p.split(","):
-                    nm = item.strip().strip("'\" ")
-                    if not nm:
-                        continue
-                    nm = nm.replace("\\\\", "/").replace("\\", "/").split("/")[-1].lower()
-                    if any(nm.endswith(e) for e in _MODEL_EXTS):
-                        out.add(nm)
-        for mm in re.finditer(r"model_path is ([^\s]+)", m):
-            nm = mm.group(1).strip().strip("'\"").replace("\\\\", "/").replace("\\", "/").split("/")[-1].lower()
-            if any(nm.endswith(e) for e in _MODEL_EXTS):
-                out.add(nm)
-    return out
 
 
 def _free_vram(port, timeout=8):
@@ -176,18 +145,6 @@ def _free_vram(port, timeout=8):
         return False
 
 
-def free_if_idle(inst, timeout=8):
-    """任务完成后：若该实例 ComfyUI 队列空闲，卸载模型并释放显存缓存（/free）。"""
-    cfg = (comfy_restart._instances() or {}).get(inst) or {}
-    port = int(cfg.get("port") or 8188)
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=5) as r:
-            q = json.loads(r.read().decode("utf-8", "replace") or "{}")
-        if (q.get("queue_running") or []) or (q.get("queue_pending") or []):
-            return False
-    except Exception:
-        return False
-    return _free_vram(port, timeout=timeout)
 
 
 def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):

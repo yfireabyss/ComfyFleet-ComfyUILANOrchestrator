@@ -42,3 +42,12 @@ config/worker-signing-key.json
 # 构建产物（发布包由仓库脚本生成，不入版本库）
 worker-releases/
 mcp-releases/
+
+# 临时/运行态/截图（2026-12-22 清理）：不得入库
+.tmp/
+.tmp-lhm/
+.shots/
+/.verify-gpu.png
+/shot_*.png
+mcp/conversation_map.json
+config/gui_state.json

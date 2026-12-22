@@ -297,7 +297,3 @@ function overrideFromKey(key, value) {
   return { node: selector, title: null, class: null, field, value };
 }
 
-export function describeOverride(override) {
-  const target = override.node ? override.node : override.title ? `title:${override.title}` : `class:${override.class}`;
-  return `${target}.${override.field}`;
-}

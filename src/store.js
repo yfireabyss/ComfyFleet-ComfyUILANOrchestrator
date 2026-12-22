@@ -462,15 +462,6 @@ export async function dismiss(promptId) {
   return Number(res?.affectedRows) || 0;
 }
 
-/** 档案里查一条记录（给重跑/回溯用；返回完整 record JSON）。 */
-export async function getRecord(promptId) {
-  const [rows] = await pool.query(
-    'SELECT record FROM tasks WHERE prompt_id = ?', [String(promptId)],
-  );
-  if (!rows.length) return null;
-  try { return JSON.parse(rows[0].record); } catch { return null; }
-}
-
 /** worker 启动登记（主机标识/主机名/IP/版本）。 */
 export async function workerRegister(p) {
   const now = Date.now();
@@ -554,11 +545,6 @@ export async function queueSnapshot(worker, items) {
     else duplicates += 1;
   }
   return { added, duplicates };
-}
-
-export async function queryQueueSeen(limit = 100) {
-  const [rows] = await pool.query('SELECT * FROM comfy_queue_seen ORDER BY first_seen DESC LIMIT ?', [limit]);
-  return rows;
 }
 
 /** 任务档案列表（/api/tasks）—— 从 tasks 表读完整 record JSON（任务管理在 serv）。 */
@@ -1137,13 +1123,6 @@ export async function getQueueTask(id) {
   return rows.length ? queueRow(rows[0]) : null;
 }
 
-export async function findQueueTaskByComfyPrompt(comfyPromptId) {
-  const [rows] = await pool.query(
-    "SELECT * FROM queue_tasks WHERE comfy_prompt_id=? AND status='running' ORDER BY id DESC LIMIT 1",
-    [String(comfyPromptId)]);
-  return rows.length ? queueRow(rows[0]) : null;
-}
-
 /** worker 领取一个任务（事务 + FOR UPDATE SKIP LOCKED）：匹配 worker/instance 或任意实例。 */
 export async function claimQueueTask(worker, instance, opts = {}) {
   const conn = await pool.getConnection();
@@ -1717,12 +1696,6 @@ export async function queueRunningTasksByWorker(worker) {
     comfy_prompt_id: r.comfy_prompt_id || '', attempts: Number(r.attempts) || 0, max_attempts: Number(r.max_attempts) || 3,
     claimed_at: Number(r.claimed_at) || 0, created_at: Number(r.created_at) || 0,
     title: r.title || '', task_no: Number(r.task_no) || 0, task_uid: r.task_uid || '' }));
-}
-
-/** 改队列任务的标题（历史数据重命名/纠正用）。 */
-export async function setQueueTaskTitle(id, title) {
-  await pool.query('UPDATE queue_tasks SET title=?, updated_at=? WHERE id=?',
-    [String(title || '').slice(0, 180), Date.now(), Number(id)]);
 }
 
 /** 由 tasks 记录 outputs 生成 legacy 产物项（t430 统一存储的旧成品文件）。 */

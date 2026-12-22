@@ -777,10 +777,3 @@ def collect_gpus():
     return _gpus()
 
 
-def collect_all():
-    """主机 + GPU 合成一份。"""
-    return {
-        "at": int(time.time() * 1000),
-        "host": collect_host(),
-        "gpus": collect_gpus(),
-    }

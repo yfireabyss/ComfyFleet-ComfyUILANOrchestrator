@@ -61,23 +61,8 @@ _LOCK = threading.Lock()
 _JOB_LOCK = threading.Lock()  # 固定会话：同一时刻只跑一个 DSH 会话（任务串行）
 
 
-def _load_session_id():
-    try:
-        with open(SESSION_FILE, "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-            return str((d or {}).get("session_id") or "")
-    except Exception:
-        return ""
 
 
-def _save_session_id(sid):
-    try:
-        tmp = SESSION_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"session_id": str(sid), "updated_at": int(time.time() * 1000)}, fh)
-        os.replace(tmp, SESSION_FILE)
-    except Exception:
-        pass
 
 
 SLOTS_FILE = os.environ.get("CF_JOB_MCP_SLOTS_FILE") or os.path.join(_job_root(), "job_sessions.json")
@@ -117,8 +102,6 @@ def _session_dirs(sid):
         return []
 
 
-def _session_exists(sid):
-    return bool(sid) and bool(_session_dirs(sid))
 
 
 def _session_ok(sid):
@@ -259,16 +242,6 @@ def _release_slot(slot):
         _SLOT_COND.notify_all()
 
 
-def _recreate_slot_session(slot):
-    sid = _new_slot_session(slot.get("name") or "serv任务")
-    if sid:
-        with _SLOT_COND:
-            for s in _SLOTS:
-                if s.get("name") == slot.get("name"):
-                    s["session_id"] = sid
-        slot["session_id"] = sid
-        _slots_save()
-    return sid
 
 
 def _tasks_load():
