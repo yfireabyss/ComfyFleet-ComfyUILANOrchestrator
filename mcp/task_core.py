@@ -766,6 +766,11 @@ def _looks_like_placeholder_title(t, conv_title=""):
 
 def _derive_content_title(prompt, task_kind=""):
     """从工作流 prompt 内容提取可读任务名（旧插件/UUID/占位/缺标题时兜底；绝不返回 UUID/对话名/类型占位）。"""
+    if isinstance(prompt, str):
+        try:
+            prompt = json.loads(prompt)
+        except Exception:
+            prompt = {}
     classes = []
     texts = []
     try:
