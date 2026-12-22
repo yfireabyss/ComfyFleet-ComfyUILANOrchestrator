@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-8
-updated_at: 2026-12-22T10:50:00+08:00
+version: 2026.12.22-9
+updated_at: 2026-12-22T12:20:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -12,14 +12,16 @@ updated_at: 2026-12-22T10:50:00+08:00
 - 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
 - `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
 - `conversation_id` 填提交任务的 DSH 会话 id，任务完成会唤醒它。
-- **任务编号统一用队列显示的三位编号 `task_no`（如 `095` / `#095`）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_eta`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
+- **提交任务时必须给人类可读的对话标题 `conversation_title`**（如 `41-studio测试`）；`conversation_id` 只存数据库、界面不显示；MCP 会按 `conversation_id` 从 DSH 会话标题自动补全，agent 也可显式传 `conversation_title`。
+- **任务名称 `title` 必填且必须是人能看懂的名称**（如 `030-聊斋故事 v001 S03 片段`、`场景卡A·图片`）；**禁止用 UUID / 哈希 / 纯编号 / 任务ID 当标题**。名称给人看，`task_id`/`task_uid` 给机器追踪，`task_no` 是队列编号。
+- **队列编号 `task_no` 为单调递增整数（不循环；最小 3 位显示：`095` → `999` → `1000` → `10000` → …）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_eta`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
 - 新任务产物对外路径同样不暴露数据库 id：serv URL 为 `/api/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`，t430 路径 `/var/comfyfleet/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`（旧任务历史链接 `/api/artifacts/<旧id>/<文件名>` 仍兼容）。
 
 ## 2. 派卡规则
-- **图片 / TTS / ASR / 单段 ≤5s 短视频（video_short）→ 4060（8G，r9000p）**
-- **多段 / 续接 / 长视频（video_long）→ 4070（12G）/ 5060ti（16G）**
-- 4060（8G）不接多段/长视频；8G 跑单张图片（FLUX 等）没问题。
-- 短任务（image/TTS/ASR/video_short）serv 固定派 4060，**即使提交方带了 `target_worker` 也会被忽略**（避免旧插件把图片钉到 10600 但 10600 没有 4060 实例而永远卡 pending）；一般提交不要指定 target_worker / target_instance。
+- **图片 / TTS / ASR → 4060（8G，r9000p）**
+- **所有视频生成任务（单段 ≤5s 的 video_short + 多段/续接的 video_long）→ 4070（12G）/ 5060ti（16G）；4060 不接任何视频任务**
+- 4060（8G）只接图片 / TTS / ASR；8G 跑单张图片（FLUX 等）没问题。
+- image/TTS/ASR serv 固定派 4060，**即使提交方带了 `target_worker` 也会被忽略**（避免旧插件把图片钉到 10600 但 10600 没有 4060 实例而永远卡 pending）；视频任务 `target_instance` 留空由 4070/5060ti 自动接；一般提交不要指定 target_worker / target_instance。
 - 长视频单段帧数硬约束：**4070 每个采样器段 <277 帧**（合法帧网格 5+17k，最高 260 帧）；**362 帧/段只发 5060ti**。
 
 ## 3. H3 视频 turbo LoRA 与步数（默认规则）

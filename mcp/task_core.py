@@ -586,7 +586,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为队列三位编号 task_no（number/label，如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 必填且必须是人可读名称（不能是 UUID/编号）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -594,15 +594,16 @@ TOOLS = [
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
                 "target_instance": {"type": "string", "description": "可选，通常留空：serv 按任务类型/工作流自动派卡（规则见 get_rules），填错也会按类型纠正；只有必须指定某张卡的特殊情况才填"},
                 "task_kind": {"type": "string", "description": "可选，通常留空：serv 从工作流自动识别并按现行规约派卡（见 get_rules）；只有自动识别不准时才手动填"},
-                "title": {"type": "string", "description": "任务名称（可选；不填则从 workflow 的 filename_prefix 推导）"},
+                "title": {"type": "string", "description": "任务名称（必填，给人看的可读名称，如「030-聊斋故事 v001 S03 片段」「场景卡A·图片」；禁止 UUID/哈希/纯编号/任务ID——那些属于 task_id/task_no）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
-                "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它）"},
+                "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它；只存数据库，界面不显示）"},
+                "conversation_title": {"type": "string", "description": "对话标题（给人看的，如「41-studio测试」；agent 提交时填写；不填则 MCP 按 conversation_id 从 DSH 会话标题自动补全）"},
                 "max_attempts": {"type": "integer", "description": "最大尝试次数，默认 3"},
                 "allow_high_steps": {"type": "boolean", "description": "默认 false：超过规约允许的最少步数档位会被拒绝；仅当工作流/节点明确要求更多步数时才设 true，并在 message 说明原因（档位规则见 get_rules）"},
                 "allow_no_turbo": {"type": "boolean", "description": "默认 false：H3 视频默认必须挂 turbo LoRA（按底模族配对，见 get_rules）；仅当工作流/节点明确要求非 turbo（强参考身份/音频/特定特效等）时才设 true，并在 message 说明原因"},
             },
-            "required": ["prompt"],
+            "required": ["prompt", "title"],
         },
     },
     {
@@ -693,6 +694,56 @@ def _pad3(n):
         return str(int(n)).zfill(3)
     except Exception:
         return ""
+
+
+def _resolve_conversation_title(conv_id):
+    """按 DSH 会话 id 解析人类可读的对话标题（projcache 的 title.val；失败则读会话日志最后一条 session/title）。"""
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return ""
+    sid = cid if cid.startswith("session-") else f"session-{cid}"
+    home = os.environ.get("CF_DSH_HOME") or "/home/fireabyss/.dsh"
+    pc = os.path.join(home, "storages", "session_projcache", "sessions", f"{sid}.json")
+    try:
+        with open(pc, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        rows = ((d.get("record") or {}).get("rows") or {})
+        t = ((rows.get("title") or {}).get("val") or "") or (((rows.get("titleSnapshot") or {}).get("val") or {}).get("title") or "")
+        t = str(t).strip()
+        if t:
+            return t[:180]
+    except Exception:
+        pass
+    try:
+        import glob as _glob, subprocess as _sp
+        dirs = _glob.glob(os.path.join(home, "sessions", "*", sid))
+        if dirs:
+            f = os.path.join(dirs[0], "session.v4.jsonl.zstd")
+            if os.path.isfile(f):
+                out = _sp.run(["zstdcat", f], capture_output=True, timeout=15).stdout.decode("utf-8", "replace")
+                last = ""
+                for line in out.splitlines():
+                    if '"type":"session/title"' in line:
+                        try:
+                            ev = json.loads(line)
+                            tt = str((ev.get("data") or {}).get("title") or "").strip()
+                            if tt:
+                                last = tt
+                        except Exception:
+                            pass
+                if last:
+                    return last[:180]
+    except Exception:
+        pass
+    return ""
+
+
+_MACHINE_TITLE_RE = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|T-\d{8}-[0-9a-zA-Z]+|job#?\d+|#?\d+)$", re.I)
+
+
+def _looks_like_machine_title(t):
+    """UUID / 哈希 / 纯编号 / T-任务ID 不能当任务名称（名称给人看，ID/编号给机器）。"""
+    return bool(_MACHINE_TITLE_RE.match(str(t or "").strip()))
 
 
 def _parse_task_no(v):
@@ -1019,18 +1070,27 @@ def _call_tool(name, args):
             prompt = args.get("prompt")
             if not prompt:
                 raise ValueError("prompt is required")
+            title = str(args.get("title") or "").strip()
+            if not title:
+                raise ValueError("title 必填：请给任务起一个给人看的可读名称（如「030-聊斋故事 v001 S03 片段」「场景卡A·图片」）；UUID/编号只能放 task_id/task_no")
+            if _looks_like_machine_title(title):
+                raise ValueError("title 不能是 UUID/哈希/纯编号/任务ID；请改成可读的任务名称（名称给人看，ID/编号给机器）")
             # H3 视频步数默认限制为官方允许的最少档（turbo 4/8、无 turbo 12）；超限拒绝
             _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
             conv = str(args.get("conversation_id") or "").strip()
+            conv_title = str(args.get("conversation_title") or "").strip()
+            if conv and not conv_title:
+                conv_title = _resolve_conversation_title(conv)
             msg = str(args.get("message") or "")
             r = _serv("POST", "/api/queue-tasks", {
                 "prompt": prompt,
                 "target_worker": args.get("target_worker") or "",
                 "target_instance": args.get("target_instance") or "",
                 "task_kind": args.get("task_kind") or "",
-                "title": args.get("title") or "",
+                "title": title[:180],
                 "message": msg,
                 "conversation_id": conv,
+                "conversation_title": conv_title[:180],
                 "max_attempts": args.get("max_attempts") or 3,
                 "source": "mcp",
                 "task_id": args.get("task_id") or "",
@@ -1047,8 +1107,16 @@ def _call_tool(name, args):
                         int(r["id"]), extra={"message": msg[:60]})
                     if conv:
                         r["conversation_id"] = conv
+                        auto_title = _resolve_conversation_title(conv)
+                        if auto_title:
+                            r["conversation_title"] = auto_title
+                            try:
+                                _serv("POST", f"/api/queue-tasks/{int(r['id'])}/conversation",
+                                      {"conversation_id": conv, "conversation_title": auto_title}, timeout=15)
+                            except Exception:
+                                pass
                         _no = str(r.get("number") or str(r.get("task_no") or 0).zfill(3)).lstrip("#")
-                        print(f"[job-mcp] task #{_no} 自动关联对话 {conv}", flush=True)
+                        print(f"[job-mcp] task #{_no} 自动关联对话 {conv}（{auto_title or '标题未解析'}）", flush=True)
                 except Exception as exc:
                     print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
             out = dict(r)

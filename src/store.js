@@ -191,6 +191,7 @@ export async function ensureSchema() {
     max_attempts INT NOT NULL DEFAULT 3,
     comfy_prompt_id VARCHAR(64) NULL,
     conversation_id VARCHAR(128) NULL,
+    conversation_title VARCHAR(200) NULL,
     source VARCHAR(16) NULL,
     message VARCHAR(1000) NULL,
     error VARCHAR(1000) NULL,
@@ -269,7 +270,8 @@ export async function ensureSchema() {
     updated_at BIGINT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   try { await pool.query('ALTER TABLE jobs ADD COLUMN job_no INT NULL'); } catch { /* 已有 */ }
-  // 三位循环编号（001..999）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN conversation_title VARCHAR(200) NULL'); } catch { /* 已有 */ }
+  // 单调递增编号（不循环；最小 3 位显示：095→999→1000→10000）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
   try {
     await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
     await _backfillSeq('queue_tasks', 'task_no', 'queue_task_no');
@@ -848,7 +850,7 @@ function jobRow(r) {
 
 export async function createJob(j) {
   const now = Date.now();
-  const jobNo = await _allocSeq('job_no', 999);
+  const jobNo = await _allocSeq('job_no');
   const [res] = await pool.query(
     `INSERT INTO jobs (kind, title, description, payload, status, source, worker, instance, prompt_id, created_at, conversation_id, job_no)
      VALUES (?,?,?,?, 'pending', ?,?,?,?,?,?,?)`,
@@ -945,7 +947,7 @@ function queueRow(r) {
     target_worker: r.target_worker || '', target_instance: r.target_instance || '',
     status: r.status || '', attempts: Number(r.attempts) || 0,
     max_attempts: Number(r.max_attempts) || 3, comfy_prompt_id: r.comfy_prompt_id || '',
-    conversation_id: r.conversation_id || '', source: r.source || '',
+    conversation_id: r.conversation_id || '', conversation_title: r.conversation_title || '', source: r.source || '',
     message: r.message || '', error: r.error || '', artifacts,
     created_at: Number(r.created_at) || 0, claimed_at: Number(r.claimed_at) || 0,
     produced_at: Number(r.produced_at) || 0, verified_at: Number(r.verified_at) || 0,
@@ -964,23 +966,33 @@ function queueRow(r) {
 
 /** 提交一个生成任务到队列。prompt 为 ComfyUI API 格式 workflow（对象或 JSON 字符串）。 */
 /** 从 workflow 里推任务名：取 SaveVideo/SaveImage 节点的 filename_prefix 文件名部分。 */
+/** 机器型名字（UUID / 哈希 / 纯编号 / T-任务ID）不能当任务名称。 */
+const MACHINE_TITLE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|T-\d{8}-[0-9a-zA-Z]+|job#?\d+|#?\d+)$/i;
+export function looksLikeMachineTitle(t) {
+  return MACHINE_TITLE_RE.test(String(t || '').trim());
+}
+function kindTitleLabel(kind) {
+  return ({ image: '图片', tts: '语音', asr: '识别', video_short: '短视频', video_long: '视频' })[String(kind || '')] || '生成';
+}
 export function deriveTaskTitle(promptObj) {
   try {
     for (const node of Object.values(promptObj || {})) {
       const fp = node?.inputs?.filename_prefix;
       if (typeof fp === 'string' && fp.trim()) {
         const base = fp.trim().split(/[\\/]/).pop();
-        if (base) return base.slice(0, 160);
+        // 跳过 UUID/哈希/编号：canvas 的 nodeId 不是任务名称
+        if (base && !looksLikeMachineTitle(base)) return base.slice(0, 160);
       }
     }
   } catch { /* ignore */ }
   return '';
 }
 
-async function _allocSeq(name, max = 999) {
-  await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
+async function _allocSeq(name, max = 0) {
+  // 单调递增、不循环（max 保留旧参数兼容，但不再回绕；999 之后就是 1000、10000…）
+  await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value BIGINT NOT NULL)');
   await pool.query('INSERT IGNORE INTO cf_counters (name, value) VALUES (?, 0)', [name]);
-  await pool.query('UPDATE cf_counters SET value = IF(value >= ?, 1, value + 1) WHERE name=?', [max, name]);
+  await pool.query('UPDATE cf_counters SET value = value + 1 WHERE name=?', [name]);
   const [[r]] = await pool.query('SELECT value FROM cf_counters WHERE name=?', [name]);
   return Number(r?.value) || 1;
 }
@@ -991,7 +1003,7 @@ async function _backfillSeq(table, col, counter) {
   await pool.query('INSERT IGNORE INTO cf_counters (name, value) VALUES (?, ?)', [counter, Number(mx?.m) || 0]);
   const [rows] = await pool.query(`SELECT id FROM ${table} WHERE ${col} IS NULL ORDER BY id ASC`);
   for (const r of rows) {
-    await pool.query('UPDATE cf_counters SET value = IF(value >= 999, 1, value + 1) WHERE name=?', [counter]);
+    await pool.query('UPDATE cf_counters SET value = value + 1 WHERE name=?', [counter]);
     const [[v]] = await pool.query('SELECT value FROM cf_counters WHERE name=?', [counter]);
     await pool.query(`UPDATE ${table} SET ${col}=? WHERE id=?`, [Number(v?.value) || 1, Number(r.id)]);
   }
@@ -1033,9 +1045,9 @@ export function inferTaskKind(prompt) {
   } catch { return ''; }
 }
 
-/** 任务类型对应的显卡角色：短任务固定 4060；长视频交给 4070/5060ti（target_instance 留空，谁空谁接）。 */
+/** 任务类型对应的显卡角色：只有 image/TTS/ASR 固定 4060；视频（video_short/video_long）一律交给 4070/5060ti（target_instance 留空，谁空谁接）。 */
 export function roleTargetInstance(taskKind) {
-  if (['image', 'tts', 'asr', 'video_short'].includes(String(taskKind || ''))) return '4060';
+  if (['image', 'tts', 'asr'].includes(String(taskKind || ''))) return '4060';
   return '';
 }
 
@@ -1045,22 +1057,26 @@ export async function createQueueTask(p) {
     throw new Error('prompt 必须是 ComfyUI API 格式的 workflow 对象');
   }
   const now = Date.now();
-  const title = String(p.title || deriveTaskTitle(promptObj) || p.message || '未命名任务').slice(0, 180);
+  let title = String(p.title || '').trim();
   const message = String(p.message || '').slice(0, 900);
   // 唯一识别码：优先用调用方传入的 task_id / task_uid；没有就自动生成 T-YYYYMMDD-xxxxxx
   const _d = new Date(now + 8 * 3600 * 1000);
   const _ymd = `${_d.getUTCFullYear()}${String(_d.getUTCMonth() + 1).padStart(2, '0')}${String(_d.getUTCDate()).padStart(2, '0')}`;
   const _rand = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
   const taskUid = String(p.task_id || p.task_uid || `T-${_ymd}-${_rand}`).slice(0, 64);
-  const taskNo = await _allocSeq('queue_task_no', 999);
+  const taskNo = await _allocSeq('queue_task_no');
   // 任务类型：调用方没填时由 serv 从工作流结构自动识别（图/语音/单段短视频/长视频）
   let taskKind = String(p.task_kind || '').trim().slice(0, 24);
   if (!taskKind) taskKind = inferTaskKind(promptObj);
-  // 显卡任务分配：按三卡角色自动定 target_instance（短任务 → 4060；长视频 → 4070/5060ti）
+  // 显卡任务分配：image/TTS/ASR → 4060；所有视频（video_short/video_long）→ 4070/5060ti（4060 不接视频）
   let targetInst = String(p.target_instance || '').trim();
   const roleInst = roleTargetInstance(taskKind);
-  if (roleInst) targetInst = roleInst;                        // 短任务一律 4060（即使提交方写错成 4070）
-  else if (taskKind === 'video_long' && targetInst === '4060') targetInst = '';  // 长视频不能派给 8G 小卡
+  if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
+  else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
+  // 标题必须是给人看的可读名称：UUID/哈希/纯编号/任务ID 不采用；缺失时用可读兜底
+  if (!title || looksLikeMachineTitle(title)) title = deriveTaskTitle(promptObj) || '';
+  if (!title || looksLikeMachineTitle(title)) title = `未命名${kindTitleLabel(taskKind)}任务`;
+  title = title.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
   // 两者会自相矛盾导致任务永远匹配不到；此时以规约为准，忽略 target_worker。
   const targetWorker = roleInst ? '' : String(p.target_worker || '').trim();
@@ -1073,14 +1089,14 @@ export async function createQueueTask(p) {
   } catch { /* 忽略 */ }
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?)`,
+       conversation_id, conversation_title, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
+     String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
      JSON.stringify(attachments)]);
   return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
-    target_instance: targetInst, attachments };
+    target_instance: targetInst, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1140,10 +1156,10 @@ export async function claimQueueTask(worker, instance, opts = {}) {
       : '';
     const kindArgs = kinds ? kinds : [];
     // 三卡角色规则：
-    //   · 任务按类型派卡——image/tts/asr/video_short 固定 target=4060；video_long 交给 4070/5060ti（target 留空）
+    //   · 任务按类型派卡——image/tts/asr 固定 target=4060；video_short/video_long 交给 4070/5060ti（target 留空；4060 不接视频）
     //   · 本卡任务优先；空 target 的任务谁空闲谁领
     //   · 软约束：5060ti(16G) 可接 4070(12G) 的任务（反向不行，防 OOM）
-    //   · 溢出：4060 忙/离线时，大卡可接原本派给 4060 的短任务（opts.allowOverflow4060=1），避免大卡空转
+    //   · 溢出：4060 忙/离线时，大卡可接原本派给 4060 的 image/TTS/ASR 任务（opts.allowOverflow4060=1），避免大卡空转
     //   · 能力过滤：只领自己声明能承接的 task_kind
     const allowOverflow = opts && opts.allowOverflow4060 ? 1 : 0;
     const [rows] = await conn.query(
@@ -1154,6 +1170,9 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               OR (?='5060ti' AND target_instance='4070')
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12)
+         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060')
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
               WHEN target_instance IS NULL OR target_instance='' THEN 1
@@ -1162,7 +1181,7 @@ export async function claimQueueTask(worker, instance, opts = {}) {
          created_at ASC, id ASC
        LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
-       ...kindArgs, String(instance || '')]);
+       ...kindArgs, Number(caps?.vram_gb) || 0, Number(caps?.vram_gb) || 0, String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
@@ -1508,8 +1527,10 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
 export async function setJobConversation(id, conversationId) {
   await pool.query('UPDATE jobs SET conversation_id=? WHERE id=?', [String(conversationId || ''), Number(id)]);
 }
-export async function setQueueTaskConversation(id, conversationId) {
-  await pool.query('UPDATE queue_tasks SET conversation_id=? WHERE id=?', [String(conversationId || ''), Number(id)]);
+export async function setQueueTaskConversation(id, conversationId, conversationTitle = '') {
+  await pool.query(
+    "UPDATE queue_tasks SET conversation_id=?, conversation_title=COALESCE(NULLIF(?, ''), conversation_title) WHERE id=?",
+    [String(conversationId || ''), String(conversationTitle || ''), Number(id)]);
 }
 /** 任务 ↔ 对话 id 对照表（全部在 serv：jobs + queue_tasks 里 conversation_id 非空的行）。 */
 export async function listConversationMap(limit = 50) {
@@ -2099,9 +2120,9 @@ export async function workerIdleReport(worker, info) {
  * 服务端为「上报了闲置 GPU 的 worker/实例」匹配并锁定一个任务（推送式，不再由 worker 主动 claim）。
  * 匹配依据：worker 声明的 capabilities.kinds + 本次上报的显存规格（vram_gb）+ 任务派卡规则：
  *   · task_kind 必须在 worker 能力范围内
- *   · video_long 需要显存 >= 12G；image/tts/asr/video_short 需要显存 >= 6G
+ *   · video_short/video_long 需要显存 >= 12G（且 4060 一律不接视频）；image/tts/asr 需要显存 >= 6G
  *   · target_instance 匹配本实例 / 空 / 5060ti 可接 4070 / 4060 忙时大卡可溢出
- *   · 6G/8G 小卡不接 video_long；16G 大卡不抢 4060 空闲时的短任务
+ *   · 6G/8G 小卡不接任何视频；16G 大卡不抢 4060 空闲时的 image/TTS/ASR 任务
  * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
  */
 export async function dispatchTaskToIdle(worker, instance, info = {}) {
@@ -2124,8 +2145,9 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               OR (?='5060ti' AND target_instance='4070')
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
-         AND ((task_kind IS NULL OR task_kind='' OR task_kind<>'video_long') OR ? >= 12)
-         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr','video_short')) OR ? >= 6)
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12)
+         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060')
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
               WHEN target_instance IS NULL OR target_instance='' THEN 1
@@ -2134,7 +2156,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
          created_at ASC, id ASC
        LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
-       ...kindArgs, vram, vram, String(instance || '')]);
+       ...kindArgs, vram, vram, String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;

@@ -1694,7 +1694,7 @@ function renderQueueTasks() {
       ['尝试', `${it.attempts}/${it.max_attempts}`],
       ['prompt', it.comfy_prompt_id || '—'],
       ['来源', it.source || '—'],
-      ['对话', it.conversation_id || '—'],
+      ['对话', it.conversation_title || (it.conversation_id ? '（未登记标题）' : '—')],
       ['创建', fmtTime(it.created_at)],
       ['领取', fmtTime(it.claimed_at)],
       ['产出', fmtTime(it.produced_at)],
@@ -1707,7 +1707,7 @@ function renderQueueTasks() {
       ['类型', it.kind || '—'],
       ['分配对话', it.slot || '—'],
       ['DSH 会话', it.dsh_session || '—'],
-      ['提交对话', it.conversation_id || '—'],
+      ['提交对话', it.conversation_title || (it.conversation_id ? '（未登记标题）' : '—')],
       ['创建', fmtTime(it.created_at)],
       ['开始', fmtTime(it.started_at)],
       ['完成', fmtTime(it.finished_at)],
@@ -1724,8 +1724,7 @@ function renderQueueTasks() {
     return `<div class="overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
       <div class="min-w-0 px-2 py-1.5" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
         <div class="flex items-center gap-1.5 text-[12px] leading-5">
-          <span class="shrink-0 text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}</span>
-          <span class="shrink-0 font-mono text-[11px] font-semibold">${idLabel}</span>
+          <span class="shrink-0 font-mono text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
           <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
         </div>

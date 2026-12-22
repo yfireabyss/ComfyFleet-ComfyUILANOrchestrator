@@ -7,7 +7,7 @@
   image       图片生成（FLUX / Qwen-Image，需 >=6G 显存 + 对应模型）
   tts         语音合成（CPU / 低显存即可）
   asr         语音识别（CPU / 低显存即可）
-  video_short 单段短视频（<=5s，需 >=8G 显存 + H3 模型）
+  video_short 单段短视频（<=5s，需 >=12G 显存 + H3 模型；4060 不接视频）
   video_long  多段长视频（需 >=12G 显存 + H3 模型）
 
 能力可被环境变量 CF_KINDS 覆盖（逗号分隔），用于人工指定某主机的角色。
@@ -23,7 +23,7 @@ KIND_RULES = {
     "tts": {"min_vram": 0, "models": []},
     "asr": {"min_vram": 0, "models": []},
     "image": {"min_vram": 6, "models": ["flux-2-klein", "qwen_image"]},
-    "video_short": {"min_vram": 8, "models": ["minimax_h3"]},
+    "video_short": {"min_vram": 12, "models": ["minimax_h3"]},
     "video_long": {"min_vram": 12, "models": ["minimax_h3"]},
 }
 ALL_KINDS = list(KIND_RULES)

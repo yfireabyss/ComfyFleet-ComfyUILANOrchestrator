@@ -1245,7 +1245,7 @@ async function handleApi(req, res, url) {
   if (qconvM && req.method === 'POST') {
     const id = Number(qconvM[1]);
     const b = await readBody(req);
-    try { await taskStore.setQueueTaskConversation(id, b?.conversation_id || ''); return sendJson(res, 200, { ok: true }); }
+    try { await taskStore.setQueueTaskConversation(id, b?.conversation_id || '', b?.conversation_title || ''); return sendJson(res, 200, { ok: true }); }
     catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
 
@@ -1342,14 +1342,15 @@ async function handleApi(req, res, url) {
       if (!b?.prompt) return sendJson(res, 400, { error: '缺少 prompt（ComfyUI API 格式 workflow 对象）' });
       const t = await taskStore.createQueueTask({
         prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
-        conversation_id: b.conversation_id || '', source: b.source || 'api',
+        conversation_id: b.conversation_id || '', conversation_title: b.conversation_title || '', source: b.source || 'api',
         title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
         task_id: b.task_id || b.task_uid || '',
         task_kind: b.task_kind || '',
         });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no,
         number: t.number || String(t.task_no || 0).padStart(3, '0'),
-        task_kind: t.task_kind || '', target_instance: t.target_instance || '' });
+        task_kind: t.task_kind || '', target_instance: t.target_instance || '',
+        conversation_id: t.conversation_id || '', conversation_title: t.conversation_title || '' });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {

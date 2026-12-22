@@ -6,7 +6,7 @@
   image       图片/定妆照       → 优先 8G 的 4060（r9000p）
   tts         语音合成          → 优先 4060
   asr         语音识别          → 优先 4060
-  video_short 单段 ≤5s 短视频   → 优先 4060（8G 够用）
+  video_short 单段 ≤5s 短视频   → 4070/5060ti 大卡（4060 不接任何视频）
   video_long  多段长视频/续接   → 12G+ 大卡（4070/5060ti）；4070 每段 <277 帧（5+17k 最高 260），362 帧/段只发 5060ti
   H3 默认必须挂 turbo LoRA：R2V/ControlNet/Multiframe 用 minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors（4 步）；T2V/I2V/FL2V 用 minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors（8 步）；确需非 turbo 传 allow_no_turbo=true（无 turbo 最多 12 步）；提交时 MCP 校验，超限拒绝（除非 allow_high_steps=true）
 
@@ -29,7 +29,7 @@ KIND_VRAM_PREF = {
     "image": "small",
     "tts": "small",
     "asr": "small",
-    "video_short": "small",
+    "video_short": "large",
     "video_long": "large",
 }
 
@@ -144,7 +144,7 @@ def plan_video(total_seconds: float,
 
     notes = []
     if not short_w:
-        notes.append("没有可承接 video_short 的主机（需声明 video_short 能力且显存 ≥8G）")
+        notes.append("没有可承接 video_short 的主机（需声明 video_short 能力且显存 ≥12G；4060 不接视频）")
     if multi and not long_w:
         notes.append("多段续接需要 video_long 主机（≥12G），当前没有可承接的主机")
 
@@ -209,7 +209,7 @@ def capabilities_table(workers: List[Dict[str, Any]]) -> Dict[str, Any]:
 def _demo():
     """自检：用模拟能力清单打印一个 18 秒 → 分段的结果。"""
     sample = [
-        {"name": "r9000p", "capabilities": {"platform": "wsl", "vram_gb": 8, "kinds": ["tts", "asr", "image", "video_short"]}},
+        {"name": "r9000p", "capabilities": {"platform": "wsl", "vram_gb": 8, "kinds": ["tts", "asr", "image"]}},
         {"name": "10600", "capabilities": {"platform": "wsl", "vram_gb": 15.9, "kinds": ["tts", "asr", "image", "video_short", "video_long"]}},
     ]
     import json
