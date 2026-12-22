@@ -2331,3 +2331,60 @@ export async function getTaskRecordByPromptId(promptId) {
     error: r.error || '', finished_at: Number(r.finished_at) || 0, duration_s: Number(r.duration_s) || 0,
     created_at: Number(r.created_at) || 0, record };
 }
+
+
+/* ---------- 提交预校验：用 object_info 检查模型/节点是否在目标实例可用 ---------- */
+const MODEL_INPUT_KEYS = {
+  UNETLoader: ['unet_name'], CLIPLoader: ['clip_name'], VAELoader: ['vae_name'],
+  LoraLoader: ['lora_name'], LoraLoaderModelOnly: ['lora_name'],
+  CheckpointLoaderSimple: ['ckpt_name'], ControlNetLoader: ['control_net_name'],
+  LoadImage: ['image'], LoadAudio: ['audio'], LoadVideo: ['file'],
+  MiniMaxH3MotionContextLoadLatent: ['latent_path'],
+};
+
+/** 从 object_info 的 required/optional 里取某输入的可选项列表（combo 形如 [[...]]）。 */
+function _objEnum(obj, classType, inputName) {
+  const n = obj?.[classType];
+  if (!n) return null;
+  const inp = n.input || {};
+  for (const group of ('required', 'optional')) {
+    const spec = inp[group]?.[inputName];
+    if (Array.isArray(spec)) {
+      // combo: [["a","b",...]] 或 ["a","b"]
+      const arr = Array.isArray(spec[0]) ? spec[0] : spec;
+      if (arr.length && arr.every((x) => typeof x === 'string')) return arr;
+    }
+  }
+  return null;
+}
+
+/**
+ * 校验 prompt 引用的模型/节点在目标实例是否可用。
+ * 返回 { ok, errors:[{node,class,input,value,available?}], missing_nodes:[...] }。
+ * 只在有该实例 object_info 时校验；没有记录时放行（不阻塞提交）。
+ */
+export async function validatePromptAgainstObjectInfo(promptObj, targetInstance) {
+  const inst = String(targetInstance || '').trim();
+  if (!inst || !promptObj || typeof promptObj !== 'object') return { ok: true, skipped: true };
+  const rec = await getComfyObjectInfo('', inst).catch(() => null);
+  if (!rec || !rec.object_info || typeof rec.object_info !== 'object') return { ok: true, skipped: true, note: '该实例暂无 object_info，跳过预校验' };
+  const obj = rec.object_info;
+  const errors = [];
+  const missingNodes = [];
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    if (!ct) continue;
+    if (!obj[ct]) { missingNodes.push({ node: nid, class_type: ct }); continue; }
+    const keys = MODEL_INPUT_KEYS[ct] || [];
+    for (const key of keys) {
+      const v = node.inputs?.[key];
+      if (typeof v !== 'string' || !v || /[\\/]/.test(v)) continue;  // 跳过路径型（资源引用，由 worker 上传）
+      const opts = _objEnum(obj, ct, key);
+      if (!opts || !opts.length) continue;  // 非 combo（自定义输入）不校验
+      if (!opts.includes(v)) errors.push({ node: nid, class_type: ct, input: key, value: v, available: opts.slice(0, 40) });
+    }
+  }
+  return { ok: errors.length === 0 && missingNodes.length === 0, errors, missing_nodes: missingNodes,
+    instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
+}

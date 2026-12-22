@@ -1430,6 +1430,23 @@ async function handleApi(req, res, url) {
     const b = await readBody(req, 64 * 1024 * 1024);
     try {
       if (!b?.prompt) return sendJson(res, 400, { error: '缺少 prompt（ComfyUI API 格式 workflow 对象）' });
+      // 预校验：用 worker 上报的 /object_info 检查模型/节点在目标实例是否存在（绕过 MCP 直接提交也拦得住）
+      if (b.validate !== false) {
+        let targetInst = String(b.target_instance || '').trim();
+        // 与 createQueueTask 的 roleTargetInstance 一致：image/tts/asr → 4060；视频留空由大卡接
+        const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
+        if (['image', 'tts', 'asr'].includes(kind)) targetInst = '4060';
+        if (targetInst) {
+          const vr = await taskStore.validatePromptAgainstObjectInfo(b.prompt, targetInst).catch(() => ({ ok: true }));
+          if (!vr.ok) {
+            const bad = (vr.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
+            const miss = (vr.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
+            return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
+              invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], detail: [bad, miss].filter(Boolean).join(' | '),
+              hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
+          }
+        }
+      }
       const t = await taskStore.createQueueTask({
         prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
         conversation_id: b.conversation_id || '', conversation_title: b.conversation_title || '', source: b.source || 'api',
