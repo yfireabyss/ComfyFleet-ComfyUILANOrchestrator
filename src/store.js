@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 /**
  * 任务记录存储 —— t430 的 MySQL（库 comfyfleet）。
  *
@@ -1450,11 +1451,13 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         const nm = a.name || a.filename || '';
         const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(a.filename || nm));
         if (deletedSet.has(`queue:${r.id}/${nm}`)) continue;
+        // 新产物路径 tasks/<task_no>-<task_uid>/<file>（a.rel）；旧产物按数据库 id 目录
+        const rel = String(a.rel || `${r.id}/${nm}`);
         items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id), filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
-          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${r.id}/${nm}.jpg`) : '',
-          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm))) ? readVideoDuration(`${r.id}/${nm}`) : 0 });
+          thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${rel}.jpg`) : '',
+          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm))) ? readVideoDuration(rel) : 0 });
       }
     }
   }
@@ -2149,4 +2152,86 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     await conn.rollback().catch(() => {});
     throw err;
   } finally { conn.release(); }
+}
+
+
+/* ---------- ComfyUI /object_info（worker 探测上报 → serv 记录 + 推送给 job-mcp） ---------- */
+let _objInfoTableReady = null;
+async function _ensureObjectInfoTable() {
+  if (_objInfoTableReady) return _objInfoTableReady;
+  _objInfoTableReady = pool.query(`CREATE TABLE IF NOT EXISTS comfy_object_info (
+    worker VARCHAR(64) NOT NULL,
+    instance VARCHAR(48) NOT NULL,
+    host VARCHAR(128) NULL,
+    port INT NULL,
+    cuda VARCHAR(16) NULL,
+    gpu_model VARCHAR(160) NULL,
+    vram_gb DECIMAL(6,1) NULL,
+    sha256 VARCHAR(64) NULL,
+    fetched_at BIGINT NULL,
+    updated_at BIGINT NULL,
+    object_info LONGTEXT NULL,
+    PRIMARY KEY (worker, instance)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch((err) => { _objInfoTableReady = null; throw err; });
+  return _objInfoTableReady;
+}
+
+/** 保存 worker 上报的 /object_info；返回 {changed, sha256, ...}。同一个 worker/instance 只保留最新。 */
+export async function saveComfyObjectInfo(p) {
+  await _ensureObjectInfoTable();
+  const worker = String(p?.worker || '').trim().slice(0, 64);
+  const instance = String(p?.instance || '').trim().slice(0, 48);
+  const obj = p?.object_info;
+  if (!worker || !instance || !obj || typeof obj !== 'object') throw new Error('需要 worker / instance / object_info');
+  const raw = JSON.stringify(obj);
+  const sha = String(p?.sha256 || crypto.createHash('sha256').update(raw).digest('hex')).slice(0, 64);
+  const now = Date.now();
+  const host = String(p?.host || '').slice(0, 128);
+  const port = Number(p?.port) || 0;
+  const cuda = String(p?.cuda ?? '').slice(0, 16);
+  const gpuModel = String(p?.gpu_model || '').slice(0, 160);
+  const vramGb = Number(p?.vram_gb) || 0;
+  const fetchedAt = Number(p?.fetched_at) || now;
+  const [oldRows] = await pool.query('SELECT sha256 FROM comfy_object_info WHERE worker=? AND instance=?', [worker, instance]);
+  const changed = !oldRows.length || String(oldRows[0].sha256 || '') !== sha;
+  if (changed) {
+    await pool.query(
+      `INSERT INTO comfy_object_info (worker,instance,host,port,cuda,gpu_model,vram_gb,sha256,fetched_at,updated_at,object_info)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE host=VALUES(host), port=VALUES(port), cuda=VALUES(cuda), gpu_model=VALUES(gpu_model),
+         vram_gb=VALUES(vram_gb), sha256=VALUES(sha256), fetched_at=VALUES(fetched_at), updated_at=VALUES(updated_at),
+         object_info=VALUES(object_info)`,
+      [worker, instance, host, port, cuda, gpuModel, vramGb, sha, fetchedAt, now, raw]);
+  } else {
+    await pool.query(
+      `UPDATE comfy_object_info SET host=?, port=?, cuda=?, gpu_model=?, vram_gb=?, fetched_at=?, updated_at=?
+       WHERE worker=? AND instance=?`,
+      [host, port, cuda, gpuModel, vramGb, fetchedAt, now, worker, instance]);
+  }
+  return { changed, worker, instance, sha256: sha, fetched_at: fetchedAt, updated_at: now,
+    host, port, cuda, gpu_model: gpuModel, vram_gb: vramGb };
+}
+
+export async function listComfyObjectInfoIndex() {
+  await _ensureObjectInfoTable();
+  const [rows] = await pool.query(
+    `SELECT worker, instance, host, port, cuda, gpu_model, vram_gb, sha256, fetched_at, updated_at
+     FROM comfy_object_info ORDER BY worker, instance`);
+  return rows.map((r) => ({ worker: r.worker, instance: r.instance, host: r.host || '', port: Number(r.port) || 0,
+    cuda: r.cuda || '', gpu_model: r.gpu_model || '', vram_gb: Number(r.vram_gb) || 0,
+    sha256: r.sha256 || '', fetched_at: Number(r.fetched_at) || 0, updated_at: Number(r.updated_at) || 0 }));
+}
+
+export async function getComfyObjectInfo(worker, instance) {
+  await _ensureObjectInfoTable();
+  const [rows] = await pool.query('SELECT * FROM comfy_object_info WHERE worker=? AND instance=?',
+    [String(worker || ''), String(instance || '')]);
+  if (!rows.length) return null;
+  const r = rows[0];
+  let obj = null;
+  try { obj = JSON.parse(r.object_info || 'null'); } catch { obj = null; }
+  return { worker: r.worker, instance: r.instance, host: r.host || '', port: Number(r.port) || 0,
+    cuda: r.cuda || '', gpu_model: r.gpu_model || '', vram_gb: Number(r.vram_gb) || 0,
+    sha256: r.sha256 || '', fetched_at: Number(r.fetched_at) || 0, updated_at: Number(r.updated_at) || 0,
+    object_info: obj };
 }

@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import socket
 import re
 import secrets
 import sys
@@ -418,6 +419,74 @@ def _watchdog_loop():
         if last and time.time() - last > _WATCHDOG_TIMEOUT:
             print(f"[worker] 采集心跳超时 {int(time.time() - last)} 秒，判定卡死，退出进程", flush=True)
             os._exit(1)
+
+
+# ---------- ComfyUI /object_info 探测上报（启动 / ComfyUI 重启重连 / 30 分钟兜底） ----------
+_OBJ_INFO_STATE = {}     # inst -> {online, last_at, busy}
+
+
+def _kick_object_info_probe(tracker):
+    inst = getattr(tracker, "name", "")
+    if not inst:
+        return
+    st = _OBJ_INFO_STATE.setdefault(inst, {"online": False, "last_at": 0.0, "busy": False})
+    if st.get("busy"):
+        return
+    st["busy"] = True
+
+    def _run():
+        serv = STATE.get("serv_url") or ""
+        try:
+            if not serv:
+                return
+            port = urllib.parse.urlparse(tracker.base_url).port or 8188
+            gi = (_gpu_info_map() or {}).get(inst) or {}
+            t0 = time.time()
+            raw = b""
+            with urllib.request.urlopen(tracker.base_url.rstrip("/") + "/object_info", timeout=60) as r:
+                raw = r.read()
+            obj = json.loads(raw.decode("utf-8", "replace") or "{}")
+            sha = hashlib.sha256(raw).hexdigest()
+            cfg = (comfy_restart._instances() or {}).get(inst) or {}
+            payload = {
+                "worker": STATE.get("name") or "", "instance": inst, "host": socket.gethostname(),
+                "port": port, "cuda": cfg.get("cuda"),
+                "gpu_model": gi.get("gpu_model") or "", "vram_gb": gi.get("vram_gb") or 0,
+                "sha256": sha, "fetched_at": int(time.time() * 1000), "object_info": obj,
+            }
+            req = urllib.request.Request(serv.rstrip("/") + "/api/worker/object-info",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=120) as r:
+                resp = json.loads(r.read().decode("utf-8", "replace") or "{}")
+            print(f"[object_info] {inst} 上报 /object_info：{len(obj)} 个节点 sha={sha[:12]} "
+                  f"changed={resp.get('changed')} ({time.time() - t0:.2f}s)", flush=True)
+            st["last_at"] = time.time()
+        except Exception as exc:
+            print(f"[object_info] {inst} 探测/上报失败: {exc}", flush=True)
+            st["last_at"] = time.time() - 1740  # 约 60 秒后重试
+        finally:
+            st["busy"] = False
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _object_info_probe_loop():
+    while True:
+        try:
+            now = time.time()
+            for t in TRACKERS:
+                inst = getattr(t, "name", "")
+                if not inst:
+                    continue
+                st = _OBJ_INFO_STATE.setdefault(inst, {"online": False, "last_at": 0.0, "busy": False})
+                online = bool(getattr(t, "online", False))
+                # 启动/重连：online False→True；或长时间在线 30 分钟兜底一次
+                if online and (not st.get("online") or (now - (st.get("last_at") or 0)) > 1800):
+                    _kick_object_info_probe(t)
+                st["online"] = online
+        except Exception as exc:
+            print(f"[object_info] 探测循环异常: {exc}", flush=True)
+        time.sleep(3)
 
 
 def _refresh_loop():
@@ -1049,6 +1118,7 @@ def main():
         tracker.recover_start_provider = (
             lambda pid=None: task_queue.start_for_prompt(pid) or find_recent_busy_start(hours=4))
         tracker.active_task_state_path = os.path.join(DATA_DIR, f"active-task-{name}.json")
+        tracker.on_ws_open = (lambda t=tracker: _kick_object_info_probe(t))
         tracker.start()
         TRACKERS.append(tracker)
         print(f"[worker] ComfyUI {name} -> {url}", flush=True)
@@ -1063,6 +1133,7 @@ def main():
     _WATCHDOG["at"] = time.time()
     threading.Thread(target=_refresh_loop, daemon=True).start()
     threading.Thread(target=_watchdog_loop, daemon=True).start()
+    threading.Thread(target=_object_info_probe_loop, daemon=True).start()
 
     print(f"[worker] {args.name} 启动，监听 {args.host}:{args.port}", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

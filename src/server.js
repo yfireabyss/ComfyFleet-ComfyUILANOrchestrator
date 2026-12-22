@@ -353,6 +353,18 @@ function notifyMcpProductReady(task) {
     .catch((err) => console.log(`[product-ready] ${taskNoLabel(task)} 推送 MCP 失败: ${String(err).slice(0, 160)}`));
 }
 
+/** /object_info 变动 → 推送 job-mcp（MCP 落盘到本地，agent 通过 get_object_info 获取最新版）。 */
+function notifyMcpObjectInfo(rec) {
+  if (!rec || !rec.object_info) return;
+  const base = process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799';
+  const url = String(base).replace(/\/fix$/, '').replace(/\/$/, '') + '/object-info';
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(rec), signal: AbortSignal.timeout(90000) })
+    .then((r) => r.json().catch(() => ({})))
+    .then((j) => { if (!j.ok) console.log(`[object-info] ${rec.worker}/${rec.instance} MCP 未接受: ${JSON.stringify(j).slice(0, 160)}`); })
+    .catch((err) => console.log(`[object-info] ${rec.worker}/${rec.instance} 推送 MCP 失败: ${String(err).slice(0, 160)}`));
+}
+
 async function readBody(req, limit = 32 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -1253,6 +1265,8 @@ async function handleApi(req, res, url) {
           const base = path.join(ARTIFACT_ROOT, 'tasks');
           const file = path.resolve(base, rel.replace(/^tasks\//, ''));
           if (file.startsWith(base + path.sep)) { try { fs.unlinkSync(file); } catch { /* 可能已丢 */ } }
+          try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', rel + '.jpg')); } catch { /* 可能未生成 */ }
+          try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', rel + '.duration')); } catch { /* 可能未生成 */ }
         }
         try { fs.unlinkSync(path.join(ARTIFACT_ROOT, String(taskId), name)); } catch { /* 旧路径 */ }
         try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', String(taskId), name + '.jpg')); } catch { /* ignore */ }
@@ -1970,6 +1984,35 @@ async function handleApi(req, res, url) {
   }
 
   // GET /api/workers —— worker 清单 + 连接登记（主机标识/主机名/IP/版本/更新状态）
+  // ComfyUI /object_info 上报（worker 探测）与查询（MCP 同步）
+  if (route === '/api/worker/object-info' && req.method === 'POST') {
+    const b = await readBody(req, 64 * 1024 * 1024);
+    try {
+      const rec = await taskStore.saveComfyObjectInfo(b || {});
+      if (rec.changed) {
+        const full = await taskStore.getComfyObjectInfo(rec.worker, rec.instance);
+        notifyMcpObjectInfo(full || rec);
+      }
+      return sendJson(res, 200, { ok: true, changed: rec.changed, sha256: rec.sha256, fetched_at: rec.fetched_at });
+    } catch (err) { return sendJson(res, 400, { ok: false, error: String(err) }); }
+  }
+  if (route === '/api/object-info/index' && req.method === 'GET') {
+    try { return sendJson(res, 200, { items: await taskStore.listComfyObjectInfoIndex() }); }
+    catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
+  if (route === '/api/object-info' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    const worker = (u.searchParams.get('worker') || '').trim();
+    const instance = (u.searchParams.get('instance') || '').trim();
+    try {
+      if (worker && instance) {
+        const rec = await taskStore.getComfyObjectInfo(worker, instance);
+        if (!rec) return sendJson(res, 404, { error: `暂无 object_info：${worker}/${instance}` });
+        return sendJson(res, 200, rec);
+      }
+      return sendJson(res, 200, { items: await taskStore.listComfyObjectInfoIndex() });
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
+  }
   // MCP 对外规约文档（版本化、可单独更新；改文档无需重发 MCP/重启 serv）
   if (route === '/api/rules' && req.method === 'GET') {
     return sendJson(res, 200, readRulesDoc());

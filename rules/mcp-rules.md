@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-7
-updated_at: 2026-12-22T09:42:00+08:00
+version: 2026.12.22-8
+updated_at: 2026-12-22T10:50:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -45,7 +45,12 @@ updated_at: 2026-12-22T09:42:00+08:00
 - **产物生成后由 MCP 自动缓存，对话不再自己从 t430 取**：serv 在产物校验通过后发信号给 MCP（带产物位置）→ MCP 自动下载到自己的产物缓存目录 `<CF_PRODUCT_CACHE_DIR，默认 /home/fireabyss/job-mcp/product-cache>/YYYY/MM/DD/<任务名称>_<4位随机编码>.<扩展名>` → MCP 通知原对话，给出缓存文件名、缓存路径和 HTTP 取回接口 `http://192.168.188.108:8799/products/<YYYY/MM/DD/文件名>`（GET 下载，支持 Range；无需 token；将来 MCP 改容器后仍用该接口取回）。缓存保留 **7 天**，每小时自动清理过期文件。对话拿到通知后从缓存路径或取回接口把产物取到自己的工作目录。
 - `upload_reference(path, name?)` 上传到 serv 素材库；serv 按工作流里引用的文件名自动把附件挂到 pending/locked 任务；worker 领任务时下载到本机 input 目录并校验 md5。无需传 task_id。
 
-## 7. 更新方式（规约版本控制）
+## 7. ComfyUI 节点 schema（/object_info）隔离访问
+- worker 在**启动时、ComfyUI 重启后 WebSocket 重连时**（以及每 30 分钟兜底）探测本机 ComfyUI `/object_info`，连同主机/显卡/显存/时间/sha 上报 serv；serv 存在 `comfy_object_info` 表（只留最新），信息变化时**广播推送给 job-mcp**。
+- job-mcp 把推送内容落盘到本地 `/home/fireabyss/job-mcp/object-info/`（`index.json` + 每实例 JSON），并在 agent 查询时从 serv 核对最新 sha/时间后按需刷新。
+- **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
+
+## 8. 更新方式（规约版本控制）
 - 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
 - 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
 - MCP 代码版本与规约文档版本分别独立控制。

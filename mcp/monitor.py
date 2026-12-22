@@ -902,6 +902,17 @@ class Handler(BaseHTTPRequestHandler):
                 data = {}
             ok, msg = _notify_text(data.get("conversation_id"), data.get("text") or data.get("message") or "")
             return self._json(200 if ok else 500, {"ok": ok, "message": msg})
+        if path == "/object-info":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception as exc:
+                return self._json(400, {"ok": False, "error": f"bad json: {exc}"})
+            try:
+                meta = tc.save_object_info(data)
+                return self._json(200, {"ok": True, "worker": meta.get("worker"), "instance": meta.get("instance"),
+                                        "sha256": meta.get("sha256"), "fetched_at": meta.get("fetched_at")})
+            except Exception as exc:
+                return self._json(400, {"ok": False, "error": str(exc)})
         if path == "/product-ready":
             try:
                 data = json.loads(self._body() or "{}")
@@ -957,6 +968,14 @@ if __name__ == "__main__":
                 print(f"[product] 清理异常: {exc}", flush=True)
             time.sleep(3600)
     threading.Thread(target=_product_cleanup_loop, daemon=True).start()
+
+    def _object_info_boot_sync():
+        try:
+            n = tc.sync_object_info_from_serv()
+            print(f"[object_info] 启动同步 serv /object_info：刷新 {n} 个实例，本地目录 {tc.OBJECT_INFO_DIR}", flush=True)
+        except Exception as exc:
+            print(f"[object_info] 启动同步失败: {exc}", flush=True)
+    threading.Thread(target=_object_info_boot_sync, daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

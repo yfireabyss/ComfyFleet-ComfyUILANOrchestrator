@@ -716,6 +716,11 @@ class ComfyTracker:
             try:
                 def on_open(_ws):
                     _log("WebSocket 已连接", self.name)
+                    try:
+                        if self.on_ws_open:
+                            self.on_ws_open()
+                    except Exception:
+                        pass
                     globals()['_ws_open'] = True
 
                 def on_error(_ws, err):

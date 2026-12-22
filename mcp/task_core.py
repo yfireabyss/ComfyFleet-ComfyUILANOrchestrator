@@ -606,6 +606,19 @@ TOOLS = [
         },
     },
     {
+        "name": "get_object_info",
+        "description": "获取各 ComfyUI 实例最新的 /object_info（节点定义、必填/可选 inputs、可选模型枚举值等）。worker 在启动/ComfyUI 重启重连时探测并上报 serv，serv 记录并推送到 job-mcp 本地；每次调用会自动向 serv 核对最新版。agent 与 ComfyUI 隔离，构建/修改工作流前应先用本工具确认节点是否存在、必填 inputs 与可选模型。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "worker": {"type": "string", "description": "可选：按 worker 过滤（r9000p / 10600）"},
+                "instance": {"type": "string", "description": "可选：按 ComfyUI 实例过滤（4060 / 4070 / 5060ti）"},
+                "class_type": {"type": "string", "description": "可选：只看某个节点类（如 MiniMaxH3MotionContext / UNETLoader）的 schema，避免返回整份大 JSON"},
+                "class_types": {"type": "array", "items": {"type": "string"}, "description": "可选：只看多个节点类"},
+            },
+        },
+    },
+    {
         "name": "get_rules",
         "description": "获取 ComfyFleet MCP 现行规约文档（含独立版本号；serv 实时提供，更新规约无需升级 MCP）。提交任务/建工作流/派卡/步数/LoRA/显存等规则一律以本文档最新版为准。",
         "inputSchema": {"type": "object", "properties": {}},
@@ -706,6 +719,138 @@ def _sanitize_queue_task(task):
     t["number"] = _pad3(n) if n not in (None, "") else ""
     t["label"] = ("#" + t["number"]) if t["number"] else ""
     return t
+
+
+# ---------- ComfyUI /object_info 本地缓存（serv 推送 + 查询时与 serv 核对最新） ----------
+OBJECT_INFO_DIR = os.environ.get("CF_OBJECT_INFO_DIR") or "/home/fireabyss/job-mcp/object-info"
+_object_info_lock = threading.Lock()
+
+
+def _obj_safe_name(v):
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(v or ""))
+
+
+def _obj_index_path():
+    return os.path.join(OBJECT_INFO_DIR, "index.json")
+
+
+def _load_object_info_index_local():
+    try:
+        with open(_obj_index_path(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_object_info(payload):
+    """保存 serv/worker 推来的 /object_info 到本地目录（每实例一个 JSON + index.json）。"""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be object")
+    worker = str(payload.get("worker") or "").strip()
+    instance = str(payload.get("instance") or "").strip()
+    obj = payload.get("object_info")
+    if not worker or not instance or not isinstance(obj, dict):
+        raise ValueError("需要 worker / instance / object_info")
+    meta = {
+        "worker": worker, "instance": instance, "host": payload.get("host") or "",
+        "port": int(payload.get("port") or 0),
+        "cuda": str(payload.get("cuda") if payload.get("cuda") is not None else ""),
+        "gpu_model": payload.get("gpu_model") or "", "vram_gb": float(payload.get("vram_gb") or 0),
+        "sha256": payload.get("sha256") or "", "fetched_at": int(payload.get("fetched_at") or 0),
+        "updated_at": int(payload.get("updated_at") or 0), "node_count": len(obj),
+        "file": f"{_obj_safe_name(worker)}__{_obj_safe_name(instance)}.json",
+    }
+    with _object_info_lock:
+        os.makedirs(OBJECT_INFO_DIR, exist_ok=True)
+        fp = os.path.join(OBJECT_INFO_DIR, meta["file"])
+        tmp = fp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({**meta, "object_info": obj}, fh, ensure_ascii=False)
+        os.replace(tmp, fp)
+        idx = _load_object_info_index_local()
+        idx[f"{worker}/{instance}"] = meta
+        tmp2 = _obj_index_path() + ".tmp"
+        with open(tmp2, "w", encoding="utf-8") as fh:
+            json.dump(idx, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp2, _obj_index_path())
+    return meta
+
+
+def sync_object_info_from_serv(worker=None, instance=None):
+    """向 serv 核对最新 object_info 索引；sha/fetched_at 变化或本地缺失时下载最新并保存。返回刷新数量。"""
+    updated = 0
+    try:
+        idx = _serv("GET", "/api/object-info/index", timeout=15)
+    except Exception:
+        return 0
+    items = idx.get("items") if isinstance(idx, dict) else None
+    if not isinstance(items, list):
+        return 0
+    local = _load_object_info_index_local()
+    for it in items:
+        wk = str(it.get("worker") or ""); ins = str(it.get("instance") or "")
+        if not wk or not ins:
+            continue
+        if worker and wk != worker:
+            continue
+        if instance and ins != instance:
+            continue
+        key = f"{wk}/{ins}"
+        cur = local.get(key) or {}
+        if cur.get("sha256") == it.get("sha256") and int(cur.get("fetched_at") or 0) == int(it.get("fetched_at") or 0):
+            continue
+        try:
+            full = _serv("GET", f"/api/object-info?worker={urllib.parse.quote(wk)}&instance={urllib.parse.quote(ins)}", timeout=60)
+            if isinstance(full, dict) and isinstance(full.get("object_info"), dict):
+                save_object_info(full)
+                updated += 1
+        except Exception as exc:
+            print(f"[object_info] 拉取 {key} 失败: {exc}", flush=True)
+    return updated
+
+
+def get_object_info_for_agent(worker=None, instance=None, class_type=None, class_types=None):
+    """MCP 工具 get_object_info：先向 serv 同步最新版，再返回指定实例的 /object_info（可按节点类过滤）。"""
+    worker = str(worker or "").strip() or None
+    instance = str(instance or "").strip() or None
+    classes = []
+    if class_type:
+        classes.append(str(class_type))
+    if isinstance(class_types, (list, tuple)):
+        classes.extend(str(x) for x in class_types if x)
+    try:
+        sync_object_info_from_serv(worker, instance)
+    except Exception:
+        pass
+    idx = _load_object_info_index_local()
+    out = []
+    for key, meta in idx.items():
+        wk = str(meta.get("worker") or ""); ins = str(meta.get("instance") or "")
+        if worker and wk != worker:
+            continue
+        if instance and ins != instance:
+            continue
+        fp = os.path.join(OBJECT_INFO_DIR, str(meta.get("file") or ""))
+        try:
+            with open(fp, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except Exception:
+            continue
+        obj = doc.get("object_info") or {}
+        item = {k: meta.get(k) for k in ("worker", "instance", "host", "port", "cuda", "gpu_model",
+                                         "vram_gb", "sha256", "fetched_at", "updated_at", "node_count")}
+        if classes:
+            item["classes"] = {c: obj[c] for c in classes if c in obj}
+            missing = [c for c in classes if c not in obj]
+            if missing:
+                item["missing"] = missing
+        else:
+            item["object_info"] = obj
+        out.append(item)
+    if not out:
+        return {"ok": False, "error": "暂无 object_info（worker 尚未上报，或 worker/instance 过滤无匹配）", "items": []}
+    return {"ok": True, "count": len(out), "items": out}
 
 
 _MODEL_EXTS_H3 = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf")
@@ -911,6 +1056,13 @@ def _call_tool(name, args):
             n = out.get("task_no")
             out["number"] = _pad3(n) if n not in (None, "") else ""
             out["label"] = ("#" + out["number"]) if out["number"] else ""
+            return _tool_result(json.dumps(out, ensure_ascii=False))
+        if name == "get_object_info":
+            try:
+                out = get_object_info_for_agent(args.get("worker"), args.get("instance"),
+                                                args.get("class_type"), args.get("class_types"))
+            except Exception as exc:
+                return _tool_result(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), True)
             return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "get_rules":
             return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
