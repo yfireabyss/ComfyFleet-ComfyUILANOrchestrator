@@ -1283,19 +1283,17 @@ export async function finishQueueTask(id, { ok, error, artifacts, comfy_prompt_i
     const arts = Array.isArray(artifacts) ? artifacts : JSON.parse(r.artifacts || '[]');
     // 竞态保护：verify 可能已先把任务标成 verified（MCP 校验快于 worker result 上报），
     // 此时晚到的 produced 不能再把 status 回退成 produced，否则页面永远显示「待校验」。
-    const alreadyVerified = r.status === 'verified' || Number(r.verified_at) > 0;
-    if (alreadyVerified) {
-      await pool.query(
-        `UPDATE queue_tasks SET produced_at=COALESCE(produced_at, ?), updated_at=?, error='',
-           comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=? WHERE id=?`,
-        [now, now, String(comfy_prompt_id || ''), JSON.stringify(arts), Number(id)]);
-      return { status: 'verified' };
-    }
-    await pool.query(
-      `UPDATE queue_tasks SET status='produced', produced_at=?, updated_at=?, error='',
-         comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=? WHERE id=?`,
+    // SQL 层防护：即使读取 r 时 verify 尚未发生，DB 层也保证 verified 不被 produced 回退。
+    // 用 CASE 按当前行状态决定最终 status，避免竞态窗口（#148/#197 就是这么卡住的）。
+    const [res] = await pool.query(
+      `UPDATE queue_tasks SET
+         status = CASE WHEN status='verified' THEN 'verified' ELSE 'produced' END,
+         produced_at = ?, updated_at=?, error='',
+         comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=?
+       WHERE id=?`,
       [now, now, String(comfy_prompt_id || ''), JSON.stringify(arts), Number(id)]);
-    return { status: 'produced' };
+    const finalStatus = (await pool.query('SELECT status FROM queue_tasks WHERE id=?', [Number(id)]))[0]?.[0]?.status || 'produced';
+    return { status: finalStatus };
   }
   const attempts = Number(r.attempts) || 0;
   const maxAttempts = Number(r.max_attempts) || 3;
