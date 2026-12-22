@@ -981,6 +981,53 @@ export function looksLikePlaceholderTitle(t, convTitle = '') {
   if (c && (s === c || s.startsWith(c + '·'))) return true;
   return false;
 }
+function deriveContentTitle(promptObj, taskKind = '') {
+  // 从工作流 prompt 内容提取可读任务名（旧客户端/UUID/占位/缺标题时兜底；不用 UUID/对话名/类型占位）
+  const classes = []; const texts = [];
+  try {
+    for (const node of Object.values(promptObj || {})) {
+      if (!node || typeof node !== 'object') continue;
+      classes.push(String(node.class_type || ''));
+      const ins = node.inputs || {};
+      for (const k of ['prompt', 'subject_definitions', 'text', 'caption', 'lyrics', 'tags']) {
+        const v = ins[k];
+        if (typeof v === 'string' && v.trim() && !texts.includes(v.trim())) texts.push(v.trim());
+      }
+    }
+  } catch { /* ignore */ }
+  const low = texts.join(' ').toLowerCase(); const ct = classes.join(' ');
+  if (low.includes('dusk urban canyon') || low.includes('wet rain-slick asphalt')) return '黄昏雨后城市峡谷·FPV视频';
+  if (low.includes('golden-hour downtown street canyon') || low.includes('downtown street canyon')) return '黄金时刻城市峡谷·FPV视频';
+  if (low.includes('top edge of a tall downtown tower')) return (ct.includes('SaveVideo') || ct.includes('MiniMaxH3')) ? '黄金时刻高楼顶俯瞰·FPV视频' : '黄金时刻高楼顶俯瞰';
+  if (low.includes('establishing view of a modern downtown city canyon')) return '黄金时刻城市峡谷全景';
+  if (ct.includes('MiniMaxMusic3') || ct.includes('Music')) {
+    if (low.includes('taiko')) return '南拳训练打击乐·太鼓版（纯器乐）';
+    if (low.includes('kung fu') || low.includes('kung-fu') || low.includes('percussion')) return '南拳训练打击乐（纯器乐）';
+    return '器乐配乐';
+  }
+  if (ct.includes('GetVideoComponents') && ct.includes('ImageFromBatch') && ct.includes('LoadVideo')) return '视频抽帧';
+  for (const t of texts) {
+    const tt = String(t).trim().replace(/\n/g, ' ');
+    if (/^subject_definitions/i.test(tt) || looksLikeMachineTitle(tt)) continue;
+    const m = /[\u4e00-\u9fff][^。！？\n]{1,40}/.exec(tt);
+    if (m) {
+      const cand = m[0].replace(/[，。；;\s]+$/g, '');
+      if (cand && !looksLikePlaceholderTitle(cand)) return cand.slice(0, 30);
+    }
+  }
+  for (const t of texts) {
+    const tt = String(t).trim().replace(/\n/g, ' ');
+    if (/^subject_definitions/i.test(tt) || tt.length < 6 || looksLikeMachineTitle(tt)) continue;
+    const cand = tt.split(/\s+/).slice(0, 7).join(' ').slice(0, 48).replace(/[ ,.;:]+$/g, '');
+    if (cand) return cand;
+  }
+  if (/SaveVideo|CreateVideo|MiniMaxH3/.test(ct)) return '视频生成';
+  if (/MiniMaxMusic3|Music/.test(ct)) return '器乐配乐';
+  if (/SaveAudio|SpeechKokoroTTS|LoadAudio/.test(ct)) return '语音生成';
+  if (/SaveImage|LoadImage|UNETLoader|CLIPTextEncode/.test(ct)) return '图片生成';
+  return '生成内容';
+}
+
 export function deriveTaskTitle(promptObj) {
   try {
     for (const node of Object.values(promptObj || {})) {
@@ -1080,9 +1127,10 @@ export async function createQueueTask(p) {
   const roleInst = roleTargetInstance(taskKind);
   if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
   else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
-  // 任务名称必须说明任务内容：UUID/编号、对话标题、类型占位一律拒绝（不能再造「未命名/对话·图片任务」）
-  if (looksLikePlaceholderTitle(title, p.conversation_title)) {
-    throw new Error('任务名称 title 必填且必须说明任务内容（例如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」）；不能用 UUID/编号、对话标题、类型占位（图片任务/视频任务/对话·图片任务）');
+  // 任务名称应说明内容；UUID/编号/对话名/类型占位/缺失时从 prompt 内容提取（旧插件也能自动得到内容名）
+  if (looksLikePlaceholderTitle(title, p.conversation_title)) title = deriveContentTitle(promptObj, taskKind) || '';
+  if (!title || looksLikePlaceholderTitle(title, p.conversation_title)) {
+    title = ({ image: '图片生成', tts: '语音生成', asr: '语音识别', video_short: '短视频生成', video_long: '视频生成' })[String(taskKind || '')] || '生成内容';
   }
   title = title.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），

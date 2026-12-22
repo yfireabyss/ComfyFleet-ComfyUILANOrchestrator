@@ -586,7 +586,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 必填且必须说明任务内容（如「男孩打拳 v010 第2版」；不能用 UUID/编号、对话标题或「图片任务」「视频任务」之类占位）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -594,7 +594,7 @@ TOOLS = [
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
                 "target_instance": {"type": "string", "description": "可选，通常留空：serv 按任务类型/工作流自动派卡（规则见 get_rules），填错也会按类型纠正；只有必须指定某张卡的特殊情况才填"},
                 "task_kind": {"type": "string", "description": "可选，通常留空：serv 从工作流自动识别并按现行规约派卡（见 get_rules）；只有自动识别不准时才手动填"},
-                "title": {"type": "string", "description": "任务名称（必填，必须说明任务内容/用途，如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」「S03 片段」；禁止 UUID/哈希/纯编号/任务ID、禁止用对话标题或「图片任务」「视频任务」「对话名·图片任务」等等占位）"},
+                "title": {"type": "string", "description": "任务名称（必须说明任务内容/用途，如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」「S03 片段」；agent 应主动提供；禁止 UUID/哈希/纯编号/任务ID、对话标题或「图片任务」「视频任务」等占位。缺失/UUID/占位时 MCP 会从 prompt 内容自动提取可读名称）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
                 "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它；只存数据库，界面不显示）"},
@@ -603,7 +603,7 @@ TOOLS = [
                 "allow_high_steps": {"type": "boolean", "description": "默认 false：超过规约允许的最少步数档位会被拒绝；仅当工作流/节点明确要求更多步数时才设 true，并在 message 说明原因（档位规则见 get_rules）"},
                 "allow_no_turbo": {"type": "boolean", "description": "默认 false：H3 视频默认必须挂 turbo LoRA（按底模族配对，见 get_rules）；仅当工作流/节点明确要求非 turbo（强参考身份/音频/特定特效等）时才设 true，并在 message 说明原因"},
             },
-            "required": ["prompt", "title"],
+            "required": ["prompt"],
         },
     },
     {
@@ -762,6 +762,71 @@ def _looks_like_placeholder_title(t, conv_title=""):
     if ct and (s == ct or s.startswith(ct + "·")):
         return True
     return False
+
+
+def _derive_content_title(prompt, task_kind=""):
+    """从工作流 prompt 内容提取可读任务名（旧插件/UUID/占位/缺标题时兜底；绝不返回 UUID/对话名/类型占位）。"""
+    classes = []
+    texts = []
+    try:
+        for n in (prompt or {}).values():
+            if not isinstance(n, dict):
+                continue
+            classes.append(str(n.get("class_type") or ""))
+            ins = n.get("inputs") or {}
+            for k in ("prompt", "subject_definitions", "text", "caption", "lyrics", "tags"):
+                v = ins.get(k)
+                if isinstance(v, str) and v.strip() and v.strip() not in texts:
+                    texts.append(v.strip())
+    except Exception:
+        pass
+    low = " ".join(texts).lower()
+    ct = " ".join(classes)
+    # 已知视频/图像场景（按 prompt 描述提取内容）
+    if "dusk urban canyon" in low or "wet rain-slick asphalt" in low:
+        return "黄昏雨后城市峡谷·FPV视频"
+    if "golden-hour downtown street canyon" in low or "downtown street canyon" in low:
+        return "黄金时刻城市峡谷·FPV视频"
+    if "top edge of a tall downtown tower" in low:
+        return "黄金时刻高楼顶俯瞰·FPV视频" if ("SaveVideo" in ct or "MiniMaxH3" in ct) else "黄金时刻高楼顶俯瞰"
+    if "establishing view of a modern downtown city canyon" in low:
+        return "黄金时刻城市峡谷全景"
+    if "MiniMaxMusic3" in ct or "Music" in ct:
+        if "taiko" in low:
+            return "南拳训练打击乐·太鼓版（纯器乐）"
+        if "kung fu" in low or "kung-fu" in low or "percussion" in low:
+            return "南拳训练打击乐（纯器乐）"
+        return "器乐配乐"
+    if "GetVideoComponents" in ct and "ImageFromBatch" in ct and "LoadVideo" in ct:
+        return "视频抽帧"
+    # 通用：取 prompt 里的中文内容句
+    for t in texts:
+        tt = t.strip().replace("\n", " ")
+        if tt.lower().startswith("subject_definitions") or _looks_like_machine_title(tt):
+            continue
+        m = re.search(r"[\u4e00-\u9fff][^。！？\n]{1,40}", tt)
+        if m:
+            cand = m.group(0).strip("，。；; ")
+            if cand and not _looks_like_placeholder_title(cand):
+                return cand[:30]
+    # 通用：英文 prompt 取前几个词
+    for t in texts:
+        tt = t.strip().replace("\n", " ")
+        if tt.lower().startswith("subject_definitions") or len(tt) < 6 or _looks_like_machine_title(tt):
+            continue
+        cand = " ".join(re.split(r"\s+", tt)[:7])[:48].strip(" ,.;:")
+        if cand:
+            return cand
+    # 按工作流类型兜底（描述操作内容，不用对话名）
+    if any(k in ct for k in ("SaveVideo", "CreateVideo", "MiniMaxH3")):
+        return "视频生成"
+    if "MiniMaxMusic3" in ct or "Music" in ct:
+        return "器乐配乐"
+    if any(k in ct for k in ("SaveAudio", "SpeechKokoroTTS", "LoadAudio")):
+        return "语音生成"
+    if any(k in ct for k in ("SaveImage", "LoadImage", "UNETLoader", "CLIPTextEncode")):
+        return "图片生成"
+    return "生成内容"
 
 
 def _parse_task_no(v):
@@ -1094,11 +1159,12 @@ def _call_tool(name, args):
             conv_title = str(args.get("conversation_title") or "").strip()
             if conv and not conv_title:
                 conv_title = _resolve_conversation_title(conv)
-            # 任务名称必须说明任务内容；UUID/编号/对话名/类型占位一律拒绝（agent 必须自己给定内容名称）
+            # 任务名称应说明内容；旧客户端 UUID/占位/缺失时从 prompt 内容提取可读名称（不拒绝，避免死结）
             title_raw = str(args.get("title") or "").strip()
             if _looks_like_placeholder_title(title_raw, conv_title):
-                raise ValueError("任务名称 title 必须说明任务内容（例如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」）；不能用 UUID/编号、对话标题、类型占位（图片任务/视频任务/对话·图片任务）")
-            title = title_raw[:180]
+                title = _derive_content_title(prompt, args.get("task_kind") or "")
+            else:
+                title = title_raw[:180]
             msg = str(args.get("message") or "")
             r = _serv("POST", "/api/queue-tasks", {
                 "prompt": prompt,
