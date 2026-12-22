@@ -1281,6 +1281,16 @@ export async function finishQueueTask(id, { ok, error, artifacts, comfy_prompt_i
   if (['withdrawn', 'cancelled', 'deleted'].includes(r.status)) return { status: r.status };
   if (ok) {
     const arts = Array.isArray(artifacts) ? artifacts : JSON.parse(r.artifacts || '[]');
+    // 竞态保护：verify 可能已先把任务标成 verified（MCP 校验快于 worker result 上报），
+    // 此时晚到的 produced 不能再把 status 回退成 produced，否则页面永远显示「待校验」。
+    const alreadyVerified = r.status === 'verified' || Number(r.verified_at) > 0;
+    if (alreadyVerified) {
+      await pool.query(
+        `UPDATE queue_tasks SET produced_at=COALESCE(produced_at, ?), updated_at=?, error='',
+           comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=? WHERE id=?`,
+        [now, now, String(comfy_prompt_id || ''), JSON.stringify(arts), Number(id)]);
+      return { status: 'verified' };
+    }
     await pool.query(
       `UPDATE queue_tasks SET status='produced', produced_at=?, updated_at=?, error='',
          comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=? WHERE id=?`,
