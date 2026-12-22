@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-9
-updated_at: 2026-12-22T12:20:00+08:00
+version: 2026.12.22-10
+updated_at: 2026-12-22T12:35:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -13,7 +13,7 @@ updated_at: 2026-12-22T12:20:00+08:00
 - `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
 - `conversation_id` 填提交任务的 DSH 会话 id，任务完成会唤醒它。
 - **提交任务时必须给人类可读的对话标题 `conversation_title`**（如 `41-studio测试`）；`conversation_id` 只存数据库、界面不显示；MCP 会按 `conversation_id` 从 DSH 会话标题自动补全，agent 也可显式传 `conversation_title`。
-- **任务名称 `title` 必填且必须是人能看懂的名称**（如 `030-聊斋故事 v001 S03 片段`、`场景卡A·图片`）；**禁止用 UUID / 哈希 / 纯编号 / 任务ID 当标题**。名称给人看，`task_id`/`task_uid` 给机器追踪，`task_no` 是队列编号。
+- **任务名称 `title` 必填且必须说明任务内容**（如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」「S03 片段」）；**禁止用 UUID / 哈希 / 纯编号 / 任务ID、对话标题、或「图片任务」「视频任务」「对话名·图片任务」等类型占位当标题**。agent 提交时必须自己给定内容名称；MCP/serv 会直接拒绝不合格的标题。名称给人看，`task_id`/`task_uid` 给机器追踪，`task_no` 是队列编号。
 - **队列编号 `task_no` 为单调递增整数（不循环；最小 3 位显示：`095` → `999` → `1000` → `10000` → …）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_eta`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
 - 新任务产物对外路径同样不暴露数据库 id：serv URL 为 `/api/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`，t430 路径 `/var/comfyfleet/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`（旧任务历史链接 `/api/artifacts/<旧id>/<文件名>` 仍兼容）。
 

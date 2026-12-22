@@ -971,8 +971,15 @@ const MACHINE_TITLE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export function looksLikeMachineTitle(t) {
   return MACHINE_TITLE_RE.test(String(t || '').trim());
 }
-function kindTitleLabel(kind) {
-  return ({ image: '图片', tts: '语音', asr: '识别', video_short: '短视频', video_long: '视频' })[String(kind || '')] || '生成';
+/** 占位/对话名/类型名不算任务名称：必须说明任务内容（如「男孩打拳 v010 第2版」）。 */
+const GENERIC_TITLE_RE = /^(?:未命名.*|(?:图片|视频|短视频|语音|识别|音乐|生成)任务|.*·(?:图片|视频|短视频|语音|识别|音乐|生成)任务|.*·(?:图片|视频|短视频|语音|识别|音乐|生成)|.*（名称待补）)$/;
+export function looksLikePlaceholderTitle(t, convTitle = '') {
+  const s = String(t || '').trim();
+  if (!s || looksLikeMachineTitle(s)) return true;
+  if (GENERIC_TITLE_RE.test(s)) return true;
+  const c = String(convTitle || '').trim();
+  if (c && (s === c || s.startsWith(c + '·'))) return true;
+  return false;
 }
 export function deriveTaskTitle(promptObj) {
   try {
@@ -1073,12 +1080,9 @@ export async function createQueueTask(p) {
   const roleInst = roleTargetInstance(taskKind);
   if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
   else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
-  // 标题必须是给人看的可读名称：UUID/哈希/纯编号/任务ID 不采用；缺失时用可读兜底
-  if (!title || looksLikeMachineTitle(title)) title = deriveTaskTitle(promptObj) || '';
-  if (!title || looksLikeMachineTitle(title)) {
-    const convTitle = String(p.conversation_title || '').trim();
-    const label = kindTitleLabel(taskKind);
-    title = convTitle ? `${convTitle}·${label}任务` : `${label}任务`;
+  // 任务名称必须说明任务内容：UUID/编号、对话标题、类型占位一律拒绝（不能再造「未命名/对话·图片任务」）
+  if (looksLikePlaceholderTitle(title, p.conversation_title)) {
+    throw new Error('任务名称 title 必填且必须说明任务内容（例如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」）；不能用 UUID/编号、对话标题、类型占位（图片任务/视频任务/对话·图片任务）');
   }
   title = title.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
