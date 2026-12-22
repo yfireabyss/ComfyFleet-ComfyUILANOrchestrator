@@ -685,7 +685,7 @@ TOOLS = [
     },
     {
         "name": "get_task_eta",
-        "description": "查询任务预计完成时间（ETA）。传 id 查单个队列任务；不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。",
+        "description": "查询任务预计完成时间（ETA）与执行反馈。传 task_no 查单个队列任务（运行中给 ETA/进度；已完成任务自动附带 completed_feedback：耗时/阶段/平均步耗/GPU/模型）；不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1272,11 +1272,13 @@ def _call_tool(name, args):
             return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "get_task_eta":
             q = {}
+            task_no_val = None
             if args.get("task_no") not in (None, ""):
                 no = _parse_task_no(args.get("task_no"))
                 try:
                     tt = _serv("GET", f"/api/queue-tasks/by-no/{no}")
                     q["task_no"] = no
+                    task_no_val = no
                     _ = tt
                 except Exception:
                     return _tool_result(json.dumps({"ok": False, "error": f"任务编号不存在：{no}"}, ensure_ascii=False), True)
@@ -1289,6 +1291,22 @@ def _call_tool(name, args):
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
+            # 已结束任务：get_task_eta 只有「暂无预计完成时间」，直接附上执行反馈
+            # （耗时/阶段/平均步耗/GPU）。旧会话工具列表未刷新、看不到新工具 get_task_feedback
+            # 时，用本工具同样能查到；返回结构保持向后兼容（原字段全保留，只加 completed_feedback）。
+            st = str(((out or {}).get("task") or {}).get("status") or "")
+            if task_no_val and st in ("verified", "failed", "error", "cancelled", "withdrawn", "deleted", "produced"):
+                try:
+                    fb = _serv("GET", f"/api/queue-tasks/by-no/{task_no_val}/feedback")
+                    merged = dict(out or {})
+                    merged["completed_feedback"] = fb
+                    merged["hint"] = ("任务已结束，无预计完成时间；completed_feedback 为执行反馈"
+                                      "（timings 耗时 / feedback.phase_durations 阶段 / avg_step_seconds 平均步耗 / gpu）。"
+                                      "也可用新工具 get_task_feedback(task_no)（需重连 MCP 刷新工具列表后可见）。")
+                    return _tool_result(json.dumps(merged, ensure_ascii=False))
+                except Exception as exc:
+                    out = dict(out or {})
+                    out["feedback_error"] = str(exc)
             return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "upload_reference":
             src = str(args.get("path") or "").strip()
