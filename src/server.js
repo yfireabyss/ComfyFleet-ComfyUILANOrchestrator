@@ -2475,7 +2475,7 @@ export { ComfyClient };
 
 
 /* ---------- MCP 对外规约文档（config/mcp-rules.md） ---------- */
-function _rulesPath() { return path.join(APP_ROOT, 'config', 'mcp-rules.md'); }
+function _rulesPath() { return path.join(APP_ROOT, 'rules', 'mcp-rules.md'); }
 
 function readRulesDoc() {
   const file = _rulesPath();
@@ -2494,7 +2494,7 @@ function readRulesDoc() {
       }
       content = raw.slice(m[0].length).trimStart();
     }
-    return { version: version || 'unversioned', updated_at: updated_at || '', content, file: 'config/mcp-rules.md' };
+    return { version: version || 'unversioned', updated_at: updated_at || '', content, file: 'rules/mcp-rules.md' };
   } catch (err) {
     return { version: '', updated_at: '', content: '', error: String(err) };
   }

@@ -6,7 +6,7 @@ updated_at: 2026-12-22T08:00:00+08:00
 
 > 本文件是 job MCP 对外暴露的现行规约，带独立版本号。它与 MCP 代码版本分开管理：
 > 修改本文件（版本号 + 正文）后，MCP 的 `get_rules` 工具与新建 job 的提示会自动读取最新版，**无需重新发布 MCP**。
-> 位置：serv `config/mcp-rules.md`（也可 PUT `/api/rules` 更新）。
+> 位置：serv `rules/mcp-rules.md`（也可 PUT `/api/rules` 更新）。
 
 ## 1. 任务提交
 - 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
@@ -42,6 +42,6 @@ updated_at: 2026-12-22T08:00:00+08:00
 - `upload_reference(path, name?)` 上传到 serv 素材库；serv 按工作流里引用的文件名自动把附件挂到 pending/locked 任务；worker 领任务时下载到本机 input 目录并校验 md5。无需传 task_id。
 
 ## 7. 更新方式（规约版本控制）
-- 修改 `config/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
+- 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
 - 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
 - MCP 代码版本与规约文档版本分别独立控制。
