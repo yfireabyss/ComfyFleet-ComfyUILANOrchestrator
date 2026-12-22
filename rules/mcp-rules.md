@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-4
-updated_at: 2026-12-22T08:50:00+08:00
+version: 2026.12.22-6
+updated_at: 2026-12-22T09:15:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -41,7 +41,7 @@ updated_at: 2026-12-22T08:50:00+08:00
 - 任务回收/重排前会先中断原 ComfyUI prompt；不要取消/删除不是本对话提交的队列任务。
 
 ## 6. 参考素材与产物取回
-- **产物取回**：t430 路径可直接 `ssh t430 'cat <path>'` / `scp t430:<path> .`；HTTP 产物 URL 需要鉴权（`curl -s -H "X-CF-Token: $(cat /home/fireabyss/.cf-token)" <url> -o <file>`，或 URL 加 `?token=<token>`；不带鉴权直接请求返回 401）。
+- **产物生成后由 MCP 自动缓存，对话不再自己从 t430 取**：serv 在产物校验通过后发信号给 MCP（带产物位置）→ MCP 自动下载到自己的产物缓存目录 `<CF_PRODUCT_CACHE_DIR，默认 /home/fireabyss/job-mcp/product-cache>/YYYY/MM/DD/<任务名称>_<4位随机编码>.<扩展名>` → MCP 通知原对话，给出缓存文件名、缓存路径和 HTTP 取回接口 `http://192.168.188.108:8799/products/<YYYY/MM/DD/文件名>`（GET 下载，支持 Range；无需 token；将来 MCP 改容器后仍用该接口取回）。缓存保留 **7 天**，每小时自动清理过期文件。对话拿到通知后从缓存路径或取回接口把产物取到自己的工作目录。
 - `upload_reference(path, name?)` 上传到 serv 素材库；serv 按工作流里引用的文件名自动把附件挂到 pending/locked 任务；worker 领任务时下载到本机 input 目录并校验 md5。无需传 task_id。
 
 ## 7. 更新方式（规约版本控制）

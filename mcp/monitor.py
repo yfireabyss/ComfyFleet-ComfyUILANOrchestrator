@@ -793,7 +793,61 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n).decode("utf-8", "replace") if n else ""
 
+    def _serve_product(self, raw_path):
+        """GET /products/<YYYY/MM/DD/文件名>：从 MCP 产物缓存流式返回文件（支持 Range）。"""
+        rel = urllib.parse.unquote(raw_path[len("/products/"):])
+        root = os.path.abspath(tc.PRODUCT_CACHE_DIR)
+        file_path = os.path.abspath(os.path.join(root, rel))
+        if not file_path.startswith(root + os.sep) or not os.path.isfile(file_path):
+            return self._json(404, {"error": "产物不存在（可能已超过缓存期被清理）"})
+        ext = os.path.splitext(file_path)[1].lower()
+        ctype = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                 ".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+                 ".mkv": "video/x-matroska", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+                 ".json": "application/json", ".txt": "text/plain; charset=utf-8"}.get(ext, "application/octet-stream")
+        size = os.path.getsize(file_path)
+        rng = self.headers.get("Range") or ""
+        m = __import__("re").match(r"bytes=(\d*)-(\d*)$", rng.strip())
+        start, end = 0, size - 1
+        code = 200
+        if m:
+            s1, s2 = m.group(1), m.group(2)
+            if s1 == "" and s2 != "":
+                start = max(0, size - int(s2)); end = size - 1
+            else:
+                if s1 != "":
+                    start = int(s1)
+                if s2 != "":
+                    end = int(s2)
+            if start > end or start >= size:
+                self.send_response(416); self.send_header("Content-Range", f"bytes */{size}"); self.end_headers(); return
+            end = min(end, size - 1)
+            code = 206
+        try:
+            with open(file_path, "rb") as fh:
+                fh.seek(start)
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
+                if code == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                remain = end - start + 1
+                while remain > 0:
+                    chunk = fh.read(min(1024 * 1024, remain))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remain -= len(chunk)
+        except Exception:
+            pass
+
     def do_GET(self):
+        raw_path = urllib.parse.urlsplit(self.path).path
+        if raw_path.startswith("/products/"):
+            return self._serve_product(raw_path)
         path = self.path.split("?")[0].rstrip("/") or "/"
         if path == "/health":
             with _LOCK:
@@ -875,6 +929,13 @@ class Handler(BaseHTTPRequestHandler):
                 data = {}
             ok, msg = _notify_text(data.get("conversation_id"), data.get("text") or data.get("message") or "")
             return self._json(200 if ok else 500, {"ok": ok, "message": msg})
+        if path == "/product-ready":
+            try:
+                data = json.loads(self._body() or "{}")
+            except Exception:
+                data = {}
+            threading.Thread(target=tc.handle_product_ready, args=(data,), daemon=True).start()
+            return self._json(200, {"ok": True, "accepted": True})
         return self._json(404, {"error": "not found"})
 
     def log_message(self, *args):
@@ -908,9 +969,21 @@ if __name__ == "__main__":
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     try:
         threading.Thread(target=tc._validate_loop, daemon=True).start()
-        print("[job-mcp] task 校验/唤醒循环已启动", flush=True)
+        print("[job-mcp] task 校验循环已启动（产物缓存+唤醒由 serv /product-ready 推送触发）", flush=True)
     except Exception as exc:
         print(f"[job-mcp] 启动 task 校验循环失败: {exc}", flush=True)
+
+    def _product_cleanup_loop():
+        print(f"[product] 缓存目录 {tc.PRODUCT_CACHE_DIR}（保留 {tc.PRODUCT_CACHE_TTL_DAYS:g} 天，自动清理）", flush=True)
+        while True:
+            try:
+                n = tc.cleanup_product_cache()
+                if n:
+                    print(f"[product] 已清理过期产物 {n} 个", flush=True)
+            except Exception as exc:
+                print(f"[product] 清理异常: {exc}", flush=True)
+            time.sleep(3600)
+    threading.Thread(target=_product_cleanup_loop, daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

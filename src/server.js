@@ -336,6 +336,23 @@ function notifyMcpConversation(kind, conversationId, text) {
     .catch(() => {});
 }
 
+/** 产物已生成/校验通过 → 推送 MCP，由 MCP 自动下载到自己的产物缓存目录并通知对话取回。 */
+function notifyMcpProductReady(task) {
+  if (!task) return;
+  const base = process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799';
+  const url = String(base).replace(/\/fix$/, '').replace(/\/$/, '') + '/product-ready';
+  const payload = {
+    task_id: Number(task.id), task_no: Number(task.task_no) || 0, task_uid: task.task_uid || '',
+    title: task.title || '', instance: task.instance || '', worker: task.worker || '',
+    conversation_id: task.conversation_id || '', artifacts: task.artifacts || [],
+  };
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) })
+    .then((r) => r.json().catch(() => ({})))
+    .then((j) => { if (!j.ok) console.log(`[product-ready] ${taskNoLabel(task)} MCP 未接受: ${JSON.stringify(j).slice(0, 160)}`); })
+    .catch((err) => console.log(`[product-ready] ${taskNoLabel(task)} 推送 MCP 失败: ${String(err).slice(0, 160)}`));
+}
+
 async function readBody(req, limit = 32 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -1389,7 +1406,14 @@ async function handleApi(req, res, url) {
       }
       if (act === 'verify' && req.method === 'POST') {
         const b = await readBody(req);
+        const before = await taskStore.getQueueTask(qid);
         const r = await taskStore.verifyQueueTask(qid, { ok: b?.ok === true, reason: b?.reason || '' });
+        if (r && r.status === 'verified' && before && before.status !== 'verified') {
+          try {
+            const full = await taskStore.getQueueTask(qid);
+            notifyMcpProductReady(full || before);
+          } catch (err) { console.log(`[product-ready] 读取任务失败: ${String(err).slice(0, 160)}`); }
+        }
         return sendJson(res, 200, { ok: true, ...r });
       }
       if (act === 'wake' && req.method === 'POST') {

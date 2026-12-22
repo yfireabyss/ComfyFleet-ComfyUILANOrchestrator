@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import secrets
 import socket
 import subprocess
 import threading
@@ -268,20 +269,226 @@ def _artifact_urls(task):
     return out
 
 
-def wake_conversation(task):
-    """任务结束唤醒提交该任务的 DSH 会话（headless 失败回退 DSH web 网关）。"""
+# ---------- MCP 产物缓存（server 通知 → MCP 自动下载到缓存 → 通知对话取回；保留 7 天自动清理） ----------
+PRODUCT_CACHE_DIR = os.environ.get("CF_PRODUCT_CACHE_DIR") or "/home/fireabyss/job-mcp/product-cache"
+PRODUCT_CACHE_TTL_DAYS = float(os.environ.get("CF_PRODUCT_CACHE_TTL_DAYS") or 7)
+MCP_PRODUCT_BASE_URL = (os.environ.get("CF_MCP_PRODUCT_BASE_URL") or "http://192.168.188.108:8799").rstrip("/")
+_PRODUCT_INDEX_NAME = "product-delivery-index.json"
+_product_lock = threading.Lock()
+
+
+def _product_name_base(title):
+    """产物文件名基：任务名称（去掉路径非法字符/空白压成 _，截断 80 字）。"""
+    t = str(title or "task").strip()
+    t = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", t)
+    t = re.sub(r"\s+", "_", t)
+    t = t.strip("._")
+    return t[:80] or "task"
+
+
+def _product_index_path():
+    return os.path.join(PRODUCT_CACHE_DIR, _PRODUCT_INDEX_NAME)
+
+
+def _load_product_index():
+    try:
+        with open(_product_index_path(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_product_index(idx):
+    try:
+        os.makedirs(PRODUCT_CACHE_DIR, exist_ok=True)
+        tmp = _product_index_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(idx, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, _product_index_path())
+    except Exception as exc:
+        print(f"[product] 保存索引失败: {exc}", flush=True)
+
+
+def _product_key(task):
+    return str(task.get("task_uid") or task.get("task_no") or "")
+
+
+def deliver_artifacts_to_cache(task):
+    """把任务产物下载到 MCP 缓存目录：
+    目录 YYYY/MM/DD/，文件名 <任务名称>_<4位随机编码><扩展名>；已交付过的任务复用索引结果。"""
+    arts = task.get("artifacts") or []
+    if not arts:
+        return []
+    key = _product_key(task)
+    with _product_lock:
+        idx = _load_product_index()
+        prev = idx.get(key) or {}
+        prev_items = prev.get("delivered") or []
+        if prev_items and all(os.path.isfile(str(x.get("path") or "")) for x in prev_items):
+            return prev_items
+        os.makedirs(PRODUCT_CACHE_DIR, exist_ok=True)
+        date_rel = time.strftime("%Y/%m/%d")
+        outdir = os.path.join(PRODUCT_CACHE_DIR, date_rel)
+        os.makedirs(outdir, exist_ok=True)
+        base = _product_name_base(task.get("title") or task.get("message") or f"task{task.get('task_no') or ''}")
+        delivered = []
+        for a in arts:
+            fn = str(a.get("filename") or a.get("name") or "")
+            ext = os.path.splitext(fn)[1].lower()
+            ext = re.sub(r"[^.a-z0-9]", "", ext) or ".bin"
+            fname = ""
+            for _ in range(40):
+                code = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(4))
+                cand = f"{base}_{code}{ext}"
+                dst = os.path.join(outdir, cand)
+                if not os.path.exists(dst):
+                    fname = cand
+                    break
+            if not fname:
+                raise RuntimeError("无法生成唯一产物文件名")
+            url = str(a.get("url") or "")
+            if not url:
+                rel0 = str(a.get("rel") or f"{task.get('id')}/{fn}")
+                url = f"/api/artifacts/{rel0}"
+            full = SERV.rstrip("/") + url if url.startswith("/") else url
+            tmp = dst + ".part"
+            try:
+                with urllib.request.urlopen(full, timeout=900) as r, open(tmp, "wb") as fh:
+                    shutil.copyfileobj(r, fh, 1024 * 1024)
+                st = os.path.getsize(tmp)
+                if st <= 0:
+                    raise RuntimeError("下载到的产物是空文件")
+                if a.get("size") and int(a.get("size")) != st:
+                    print(f"[product] 大小差异 {fn}: 声明 {a.get('size')} 实际 {st}", flush=True)
+                os.replace(tmp, dst)
+            except Exception:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                raise
+            rel_out = f"{date_rel}/{fname}"
+            api = f"{MCP_PRODUCT_BASE_URL}/products/{urllib.parse.quote(rel_out)}"
+            delivered.append({"filename": fname, "source_name": fn, "rel": rel_out, "path": dst,
+                              "api": api, "size": st})
+        idx[key] = {"task_no": task.get("task_no"), "task_uid": task.get("task_uid"),
+                    "title": task.get("title") or "", "delivered_at": int(time.time() * 1000),
+                    "delivered": delivered}
+        _save_product_index(idx)
+        return delivered
+
+
+def cleanup_product_cache():
+    """清理缓存目录里超过 TTL（默认 7 天）的产物文件；返回清理数量。"""
+    root = PRODUCT_CACHE_DIR
+    if not os.path.isdir(root):
+        return 0
+    cutoff = time.time() - PRODUCT_CACHE_TTL_DAYS * 86400
+    removed = 0
+    for dirpath, dirs, files in os.walk(root, topdown=False):
+        for f in files:
+            p = os.path.join(dirpath, f)
+            try:
+                if f != _PRODUCT_INDEX_NAME and not f.endswith(".tmp") and os.path.getmtime(p) < cutoff:
+                    os.remove(p)
+                    removed += 1
+            except Exception:
+                pass
+        for d in dirs:
+            p = os.path.join(dirpath, d)
+            try:
+                if os.path.abspath(p) != os.path.abspath(root) and not os.listdir(p):
+                    os.rmdir(p)
+            except Exception:
+                pass
+    try:
+        with _product_lock:
+            idx = _load_product_index()
+            changed = False
+            for k in list(idx.keys()):
+                items = idx[k].get("delivered") or []
+                alive = [x for x in items if os.path.isfile(str(x.get("path") or ""))]
+                if len(alive) != len(items):
+                    changed = True
+                    if alive:
+                        idx[k]["delivered"] = alive
+                    else:
+                        idx.pop(k, None)
+            if changed:
+                _save_product_index(idx)
+    except Exception:
+        pass
+    return removed
+
+
+def _product_message(task, delivered, delivery_error=""):
+    title = str(task.get("title") or task.get("message") or "")
+    uid = str(task.get("task_uid") or "")
+    label = _task_no_label(task)
+    head = (f"系统通知：你提交的 ComfyUI 任务 {label}「{title}」"
+            f"{('（任务ID ' + uid + '）') if uid else ''} 已完成并通过产物校验。"
+            f"执行实例：{task.get('instance') or '未知'}。")
+    if delivered:
+        lines = []
+        for d in delivered:
+            mb = round((d.get("size") or 0) / 1024 / 1024, 1)
+            lines.append(f"- 产物文件名：{d['filename']}（{mb}MB）\n"
+                         f"  MCP 缓存路径：{d['path']}\n"
+                         f"  取回接口：{d['api']}（HTTP GET 下载，支持 Range 断点续传）")
+        return (head + f" 产物已由 MCP 自动缓存（保留 {int(PRODUCT_CACHE_TTL_DAYS)} 天，到期自动清理）：\n"
+                + "\n".join(lines)
+                + "\n请从上述 MCP 缓存路径或取回接口把产物取到你的工作目录/归档位置；不再需要从 t430 自取。请继续处理或向用户汇报。")
+    if delivery_error:
+        fallback = "；".join(_artifact_urls(task)) or "（无产物）"
+        return (head + f" 产物缓存到 MCP 失败：{delivery_error}。"
+                f" 临时仍可从原位置取回（dev 上执行 ssh t430 / scp t430 / curl）：{fallback}。请继续处理或向用户汇报。")
+    return head + "（无产物）请继续处理或向用户汇报。"
+
+
+def handle_product_ready(payload):
+    """serv 发来「产物已生成」信号（带产物位置）→ 自动下载到 MCP 缓存 → 通知原对话。"""
+    data = payload if isinstance(payload, dict) else {}
+    task = data.get("task") if isinstance(data.get("task"), dict) else data
+    task = dict(task or {})
+    if not task.get("id"):
+        task["id"] = data.get("task_id") or data.get("id")
+    if not task.get("conversation_id"):
+        task["conversation_id"] = data.get("conversation_id") or ""
+    if not task.get("artifacts"):
+        task["artifacts"] = data.get("artifacts") or []
+    tid = task.get("id")
+    delivered = []
+    err = ""
+    try:
+        delivered = deliver_artifacts_to_cache(task)
+    except Exception as exc:
+        err = str(exc)
+        print(f"[product] {_task_no_label(task)} 缓存失败: {err}", flush=True)
+    print(f"[product] {_task_no_label(task)} 缓存完成: {[d.get('rel') for d in delivered]} err={bool(err)}", flush=True)
+    wok, wd = False, "no conversation_id"
+    if task.get("conversation_id"):
+        try:
+            msg = _product_message(task, delivered, err)
+            wok, wd = wake_conversation(task, delivered, err, _msg=msg)
+            print(f"[product] {_task_no_label(task)} 唤醒会话 ok={wok} {str(wd)[:100]}", flush=True)
+        except Exception as exc:
+            print(f"[product] {_task_no_label(task)} 唤醒异常: {exc}", flush=True)
+    if tid:
+        try:
+            _serv("POST", f"/api/queue-tasks/{int(tid)}/wake", {"ok": wok, "detail": str(wd)[:500]})
+        except Exception:
+            pass
+    return {"ok": True, "delivered": delivered, "wake_ok": wok, "wake_detail": wd, "error": err}
+
+
+def wake_conversation(task, delivered=None, delivery_error="", _msg=None):
+    """任务结束唤醒提交该任务的 DSH 会话（headless 失败回退 DSH web 网关）。
+    新流程：产物已由 MCP 缓存 → 通知里给出 MCP 缓存路径/文件名/取回接口 + 7 天清理说明。"""
     conv = str(task.get("conversation_id") or "").strip()
     if not conv:
         return False, "任务未带 conversation_id，跳过唤醒"
-    title = str(task.get("title") or task.get("message") or "")
-    uid = str(task.get("task_uid") or "")
-    arts = _artifact_urls(task)
-    msg = (f"系统通知：你提交的 ComfyUI 任务 {_task_no_label(task)}「{title}」"
-           f"{('（任务ID ' + uid + '）') if uid else ''} 已完成并通过产物校验。"
-           f"执行实例：{task.get('instance') or '未知'}。"
-           f"产物取回（在 dev 上执行 ssh t430 / scp t430 / curl 即可，产物在 t430 上）："
-           + ("；".join(arts) if arts else "（无产物）") + "。"
-           "请继续处理或向用户汇报。")
+    msg = _msg or _product_message(task, delivered or [], delivery_error or "")
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
     try:
@@ -364,13 +571,7 @@ def _validate_loop():
                     print(f"[job-mcp] task {_task_no_label(task)} verify 上报失败: {exc}", flush=True)
                 if not ok:
                     continue
-                if task.get("conversation_id"):
-                    wok, wdetail = wake_conversation(task)
-                    print(f"[job-mcp] task {_task_no_label(task)} wake ok={wok} {str(wdetail)[:140]}", flush=True)
-                    try:
-                        _serv("POST", f"/api/queue-tasks/{tid}/wake", {"ok": wok, "detail": wdetail})
-                    except Exception as exc:
-                        print(f"[job-mcp] task {_task_no_label(task)} wake 上报失败: {exc}", flush=True)
+                # 产物缓存+唤醒改由 serv verify 成功后推送 /product-ready 触发（见 handle_product_ready）
         except Exception as exc:
             print(f"[job-mcp] validator err: {exc}", flush=True)
         try:
