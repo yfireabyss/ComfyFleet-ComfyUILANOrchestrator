@@ -257,6 +257,12 @@ function _allowOverflow4060(instNow) {
   return (!online4060 || busy4060) ? 1 : 0;
 }
 
+/** 队列任务的对外编号：统一使用三位编号 task_no（如 #095），不暴露数据库自增 id。 */
+function taskNoLabel(t) {
+  const n = Number(t && t.task_no);
+  return n ? '#' + String(n).padStart(3, '0') : '';
+}
+
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -749,11 +755,16 @@ async function handleApi(req, res, url) {
   if (route === '/api/task-eta' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     const qid = Number(u.searchParams.get('id') || 0);
+    const qnoRaw = String(u.searchParams.get('task_no') || u.searchParams.get('no') || '').replace(/^#/, '').trim();
+    const qno = qnoRaw ? Number(qnoRaw) : 0;
     const qWorker = (u.searchParams.get('worker') || '').trim();
     const qInst = (u.searchParams.get('instance') || '').trim();
     const qPid = (u.searchParams.get('prompt_id') || '').trim();
     let task = null;
-    if (qid) {
+    if (qno) {
+      try { task = await taskStore.getQueueTaskByNo(qno); } catch { task = null; }
+      if (!task) return sendJson(res, 404, { ok: false, error: `任务编号不存在：${qno}` });
+    } else if (qid) {
       try { task = await taskStore.getQueueTask(qid); } catch { task = null; }
       if (!task) return sendJson(res, 404, { ok: false, error: `任务不存在：${qid}` });
     }
@@ -1292,6 +1303,7 @@ async function handleApi(req, res, url) {
         task_kind: b.task_kind || '',
         });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no,
+        number: t.number || String(t.task_no || 0).padStart(3, '0'),
         task_kind: t.task_kind || '', target_instance: t.target_instance || '' });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
@@ -1300,8 +1312,16 @@ async function handleApi(req, res, url) {
     try {
       const t = await taskStore.adoptQueueTask({ worker: b?.worker, instance: b?.instance,
         comfy_prompt_id: b?.comfy_prompt_id, prompt: b?.prompt, message: b?.message, title: b?.title });
-      return sendJson(res, 200, { ok: true, id: t.id, status: t.status });
+      return sendJson(res, 200, { ok: true, id: t.id, task_no: t.task_no, number: t.number || String(t.task_no || 0).padStart(3, '0'), status: t.status });
     } catch (err) { return sendJson(res, 400, { error: String(err) }); }
+  }
+  const qtNoM = route.match(/^\/api\/queue-tasks\/by-no\/(\d+)$/);
+  if (qtNoM && req.method === 'GET') {
+    try {
+      const t = await taskStore.getQueueTaskByNo(Number(qtNoM[1]));
+      if (!t) return sendJson(res, 404, { error: `任务编号不存在：${qtNoM[1]}` });
+      return sendJson(res, 200, t);
+    } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
   if (route === '/api/worker/queue-running' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
@@ -1331,7 +1351,7 @@ async function handleApi(req, res, url) {
         if (!r) return sendJson(res, 404, { error: '任务不存在' });
         if (before?.conversation_id && r.status === 'withdrawn') {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已被撤回。`);
+            `任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已被撤回。`);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }
@@ -1349,7 +1369,7 @@ async function handleApi(req, res, url) {
         });
         if (before?.conversation_id && ['failed', 'error'].includes(r.status)) {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `你提交的 ComfyUI 任务 #${qid}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。`);
+            `你提交的 ComfyUI 任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。`);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }
@@ -1461,8 +1481,10 @@ async function handleApi(req, res, url) {
       });
     } catch (err) { return sendJson(res, 500, { ok: false, error: `派发失败：${String(err)}` }); }
     if (!task) return sendJson(res, 200, { ok: true, task: null });
-    pushLog(`→ 派发任务 #${task.id}「${task.title || ''}」给 ${worker}/${inst}（${gpuModel || 'GPU'} ${vramGb || '?'}G）`);
-    return sendJson(res, 200, { ok: true, task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
+    pushLog(`→ 派发任务 ${taskNoLabel(task)}「${task.title || ''}」给 ${worker}/${inst}（${gpuModel || 'GPU'} ${vramGb || '?'}G）`);
+    return sendJson(res, 200, { ok: true, task: { id: task.id, task_no: task.task_no,
+      number: task.number || String(task.task_no || 0).padStart(3, '0'),
+      prompt: task.prompt, prompt_json: task.prompt_json,
       instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts,
       attachments: task.attachments || [] } });
   }

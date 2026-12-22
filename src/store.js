@@ -968,6 +968,7 @@ function queueRow(r) {
     title: r.title || r.message || '',
     task_uid: r.task_uid || '',
     task_no: Number(r.task_no) || 0,
+    number: Number(r.task_no) ? String(Number(r.task_no)).padStart(3, '0') : '',
     task_kind: r.task_kind || '',
     attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
@@ -1120,6 +1121,15 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
      ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed', 'verified', 'withdrawn', 'cancelled', 'deleted'), id DESC
      LIMIT ? OFFSET ?`, [...args, lim, off]);
   return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
+}
+
+/** 按队列显示的三位编号（task_no）查任务；循环编号可能重复，优先进行中/最新。 */
+export async function getQueueTaskByNo(taskNo) {
+  const [rows] = await pool.query(
+    `SELECT * FROM queue_tasks WHERE task_no=? ORDER BY
+       (status IN ('pending','locked','running','produced')) DESC, id DESC LIMIT 1`,
+    [Number(taskNo)]);
+  return rows.length ? queueRow(rows[0]) : null;
 }
 
 export async function getQueueTask(id) {

@@ -217,17 +217,19 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker, gpu_info=None):
         if task:
             gm = gpu_info.get("gpu_model") or "?"
             vg = gpu_info.get("vram_gb") or "?"
-            print(f"[dispatch] {inst} 上报闲置（{gm} {vg}G）→ 服务端派发任务 #{task.get('id')}"
+            no = str(task.get("number") or str(task.get("task_no") or "0").zfill(3))
+            print(f"[dispatch] {inst} 上报闲置（{gm} {vg}G）→ 服务端派发任务 #{no}"
                   f"（{str(task.get('title') or '')[:40]}）", flush=True)
         if not task:
             return
         task_id = task.get("id")
+        task_no_label = '#' + str(task.get("number") or str(task.get("task_no") or "0").zfill(3)).lstrip('#')
         # 参考素材附件：serv 在 claim 响应里给出该任务引用的素材清单，
         # 这里在下发 ComfyUI 之前把缺的拉取到本机 input 目录并校验 md5。
         atts = task.get("attachments") or []
         if atts:
             names = ", ".join(str(a.get("name") or "") for a in atts)
-            print(f"[dispatch] {inst} 任务 #{task_id} 需要参考素材 {len(atts)} 个：{names}", flush=True)
+            print(f"[dispatch] {inst} 任务 {task_no_label} 需要参考素材 {len(atts)} 个：{names}", flush=True)
         for a in atts:
             nm = str(a.get("name") or "")
             ok_dl, msg_dl = inputfiles.download_attachment(

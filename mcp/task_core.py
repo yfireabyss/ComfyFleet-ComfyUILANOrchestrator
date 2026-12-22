@@ -271,7 +271,7 @@ def wake_conversation(task):
     title = str(task.get("title") or task.get("message") or "")
     uid = str(task.get("task_uid") or "")
     arts = _artifact_urls(task)
-    msg = (f"系统通知：你提交的 ComfyUI 任务 #{task.get('id')}「{title}」"
+    msg = (f"系统通知：你提交的 ComfyUI 任务 {_task_no_label(task)}「{title}」"
            f"{('（任务ID ' + uid + '）') if uid else ''} 已完成并通过产物校验。"
            f"执行实例：{task.get('instance') or '未知'}。"
            f"产物取回（在 dev 上执行 ssh t430 / scp t430 / curl 即可，产物在 t430 上）："
@@ -352,20 +352,20 @@ def _validate_loop():
                         continue
                     _seen.add(tid)
                 ok, reason = validate_task(task)
-                print(f"[job-mcp] task #{tid} validate ok={ok} {reason}", flush=True)
+                print(f"[job-mcp] task {_task_no_label(task)} validate ok={ok} {reason}", flush=True)
                 try:
                     _serv("POST", f"/api/queue-tasks/{tid}/verify", {"ok": ok, "reason": reason})
                 except Exception as exc:
-                    print(f"[job-mcp] task #{tid} verify 上报失败: {exc}", flush=True)
+                    print(f"[job-mcp] task {_task_no_label(task)} verify 上报失败: {exc}", flush=True)
                 if not ok:
                     continue
                 if task.get("conversation_id"):
                     wok, wdetail = wake_conversation(task)
-                    print(f"[job-mcp] task #{tid} wake ok={wok} {str(wdetail)[:140]}", flush=True)
+                    print(f"[job-mcp] task {_task_no_label(task)} wake ok={wok} {str(wdetail)[:140]}", flush=True)
                     try:
                         _serv("POST", f"/api/queue-tasks/{tid}/wake", {"ok": wok, "detail": wdetail})
                     except Exception as exc:
-                        print(f"[job-mcp] task #{tid} wake 上报失败: {exc}", flush=True)
+                        print(f"[job-mcp] task {_task_no_label(task)} wake 上报失败: {exc}", flush=True)
         except Exception as exc:
             print(f"[job-mcp] validator err: {exc}", flush=True)
         try:
@@ -380,7 +380,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为队列三位编号 task_no（number/label，如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -412,8 +412,11 @@ TOOLS = [
     },
     {
         "name": "get_task",
-        "description": "查看某个生成任务的完整信息。",
-        "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
+        "description": "查看某个生成任务的完整信息。编号统一使用队列三位编号 task_no（如 95 / #095）；返回里带 number/label，不暴露数据库 id。",
+        "inputSchema": {"type": "object", "properties": {
+            "task_no": {"type": "string", "description": "队列显示的三位编号（如 95 / \"#095\"），新任务统一用这个"},
+            "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用，建议改用 task_no）"},
+        }},
     },
     {
         "name": "list_workers_capabilities",
@@ -455,7 +458,8 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": {"type": "integer", "description": "队列任务 id（可选）"},
+                "task_no": {"type": "string", "description": "队列显示的三位编号（推荐，如 95 / #095）"},
+                "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用）"},
                 "worker": {"type": "string", "description": "可选：按 worker 过滤（如 10600 / r9000p）"},
                 "instance": {"type": "string", "description": "可选：按 ComfyUI 实例过滤（4060 / 4070 / 5060ti）"},
                 "prompt_id": {"type": "string", "description": "可选：按 ComfyUI prompt_id 过滤"},
@@ -463,6 +467,39 @@ TOOLS = [
         },
     },
 ]
+
+
+def _pad3(n):
+    try:
+        return str(int(n)).zfill(3)
+    except Exception:
+        return ""
+
+
+def _parse_task_no(v):
+    """解析队列三位编号：支持 95 / "95" / "#095" / "095"。"""
+    s = str(v if v is not None else "").strip().lstrip("#").strip()
+    try:
+        return int(s)
+    except Exception:
+        return 0
+
+
+def _task_no_label(task):
+    n = task.get("task_no") if isinstance(task, dict) else None
+    return "#" + _pad3(n) if n not in (None, "", 0) else "#?"
+
+
+def _sanitize_queue_task(task):
+    """对外只暴露队列三位编号 task_no（number/label），隐藏数据库自增 id。"""
+    if not isinstance(task, dict):
+        return task
+    t = dict(task)
+    t.pop("id", None)
+    n = t.get("task_no")
+    t["number"] = _pad3(n) if n not in (None, "") else ""
+    t["label"] = ("#" + t["number"]) if t["number"] else ""
+    return t
 
 
 _MODEL_EXTS_H3 = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf")
@@ -659,19 +696,47 @@ def _call_tool(name, args):
                         int(r["id"]), extra={"message": msg[:60]})
                     if conv:
                         r["conversation_id"] = conv
-                        print(f"[job-mcp] task #{r['id']} 自动关联对话 {conv}", flush=True)
+                        _no = str(r.get("number") or str(r.get("task_no") or 0).zfill(3)).lstrip("#")
+                        print(f"[job-mcp] task #{_no} 自动关联对话 {conv}", flush=True)
                 except Exception as exc:
                     print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
-            return _tool_result(json.dumps(r, ensure_ascii=False))
+            out = dict(r)
+            out.pop("id", None)
+            n = out.get("task_no")
+            out["number"] = _pad3(n) if n not in (None, "") else ""
+            out["label"] = ("#" + out["number"]) if out["number"] else ""
+            return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "get_rules":
             return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
         if name == "list_tasks":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
-            return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks?{q}"), ensure_ascii=False))
+            data = _serv("GET", f"/api/queue-tasks?{q}")
+            data["tasks"] = [_sanitize_queue_task(t) for t in (data.get("tasks") or [])]
+            return _tool_result(json.dumps(data, ensure_ascii=False))
         if name == "get_task":
-            return _tool_result(json.dumps(_serv("GET", f"/api/queue-tasks/{int(args.get('id'))}"), ensure_ascii=False))
+            no = _parse_task_no(args.get("task_no"))
+            if no:
+                path = f"/api/queue-tasks/by-no/{no}"
+            elif args.get("id") not in (None, ""):
+                path = f"/api/queue-tasks/{int(args.get('id'))}"
+            else:
+                raise ValueError("需要 task_no（队列三位编号，如 95 或 #095）")
+            try:
+                t = _serv("GET", path)
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result(body, True)
+            return _tool_result(json.dumps(_sanitize_queue_task(t), ensure_ascii=False))
         if name == "get_task_eta":
             q = {}
+            if args.get("task_no") not in (None, ""):
+                no = _parse_task_no(args.get("task_no"))
+                try:
+                    tt = _serv("GET", f"/api/queue-tasks/by-no/{no}")
+                    q["task_no"] = no
+                    _ = tt
+                except Exception:
+                    return _tool_result(json.dumps({"ok": False, "error": f"任务编号不存在：{no}"}, ensure_ascii=False), True)
             for k in ("id", "worker", "instance", "prompt_id"):
                 if args.get(k) not in (None, ""):
                     q[k] = args.get(k)

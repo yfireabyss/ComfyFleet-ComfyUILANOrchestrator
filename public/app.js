@@ -1655,7 +1655,8 @@ function renderQueueTasks() {
     const it = isQ ? row.t : row.j;
     const st = row.status;
     const c = isQ ? (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' }) : (JOB_STATUS[st] || { label: st, bg: '#8e8e93' });
-    const idLabel = isQ ? `#${String(it.task_no || it.id).padStart(3, '0')}` : `job#${String(it.job_no || it.id).padStart(3, '0')}`;
+    const noLabel = String(isQ ? (it.task_no || it.id) : (it.job_no || it.id)).padStart(3, '0');
+    const idLabel = isQ ? `#${noLabel}` : `job#${noLabel}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);
     const canRetry = isQ && ['failed', 'error', 'withdrawn', 'cancelled'].includes(st);
     const doneSt = isDoneSt(st);
@@ -1678,7 +1679,6 @@ function renderQueueTasks() {
     const fields = isQ ? [
       ['状态', QUEUE_STATUS[st]?.label || st],
       ['任务ID', it.task_uid || '—'],
-      ['库ID', String(it.id)],
       ['目标', it.target_instance || '自动'],
       ['执行实例', it.instance || '—'],
       ['主机', it.worker || '—'],
@@ -1731,8 +1731,8 @@ function renderQueueTasks() {
           </div>
           ${hasBtns ? `<div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
             ${previewBtn}
-            ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}">重试</button>` : ''}
-            ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}">取消</button>` : ''}
+            ${canRetry ? `<button class="btn-tiny" data-action="retry-queue-task" data-queue-id="${it.id}" data-queue-no="${esc(noLabel)}">重试</button>` : ''}
+            ${live ? `<button class="btn-tiny" data-action="cancel-${isQ ? 'queue-task' : 'job'}" data-${isQ ? 'queue' : 'job'}-id="${it.id}" data-queue-no="${esc(noLabel)}">取消</button>` : ''}
           </div>` : ''}
         </div>
         ${expanded ? expandedHtml : ''}
@@ -2248,8 +2248,9 @@ async function boot() {
       const btn = event.target.closest('[data-action="retry-queue-task"]');
       const id = btn?.dataset.queueId;
       if (!id) return;
+      const no = btn?.dataset.queueNo || id;
       api(`api/queue-tasks/${id}/retry`, { method: 'POST', body: {} })
-        .then(() => { toast(`任务 #${id} 已重新排队`, 'good'); loadQueueTasks(); })
+        .then(() => { toast(`任务 #${no} 已重新排队`, 'good'); loadQueueTasks(); })
         .catch((err) => toast(err.message, 'error'));
       return;
     }
@@ -2318,9 +2319,10 @@ async function boot() {
       const btn = event.target.closest('[data-action="cancel-queue-task"]');
       const id = btn?.dataset.queueId;
       if (!id) return;
-      if (!confirm(`确定取消队列任务 #${id}？`)) return;
+      const no = btn?.dataset.queueNo || id;
+      if (!confirm(`确定取消队列任务 #${no}？`)) return;
       api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} })
-        .then(() => { toast(`任务 #${id} 已取消`, 'good'); loadQueueTasks(); })
+        .then(() => { toast(`任务 #${no} 已取消`, 'good'); loadQueueTasks(); })
         .catch((err) => toast(err.message, 'error'));
       return;
     }

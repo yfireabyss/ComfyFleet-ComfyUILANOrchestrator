@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-1
-updated_at: 2026-12-22T08:00:00+08:00
+version: 2026.12.22-2
+updated_at: 2026-12-22T08:40:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -12,6 +12,7 @@ updated_at: 2026-12-22T08:00:00+08:00
 - 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
 - `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
 - `conversation_id` 填提交任务的 DSH 会话 id，任务完成会唤醒它。
+- **任务编号统一用队列显示的三位编号 `task_no`（如 `095` / `#095`）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_eta`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
 
 ## 2. 派卡规则
 - **图片 / TTS / ASR / 单段 ≤5s 短视频（video_short）→ 4060（8G，r9000p）**
