@@ -2347,7 +2347,7 @@ function _objEnum(obj, classType, inputName) {
   const n = obj?.[classType];
   if (!n) return null;
   const inp = n.input || {};
-  for (const group of ('required', 'optional')) {
+  for (const group of ['required', 'optional']) {
     const spec = inp[group]?.[inputName];
     if (Array.isArray(spec)) {
       // combo: [["a","b",...]] 或 ["a","b"]
