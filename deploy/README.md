@@ -14,4 +14,3 @@ docker compose -f deploy/docker-compose.yml up -d --build
 - `worker-releases/`（worker 发布包 + 签名清单）挂载宿主目录
 - `history/`、`jobs/`、`uploads/` 挂载宿主目录
 - host 网络：容器内 `127.0.0.1:3306` 连宿主 MySQL；外部访问 `宿主机:8787`
-- 旧的 `deploy/comfyfleet.service`（systemd 直接跑 node）已不是当前方式

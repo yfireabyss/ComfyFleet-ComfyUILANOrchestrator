@@ -322,7 +322,6 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 | worker | dsh-host WSL `comfyfleet-worker` :9760 | 采集、领任务、提交 ComfyUI、上传产物、取消指令、显卡队列对账、智能重启恢复 |
 | job-mcp（合并后唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 10 个：`submit_job/list_jobs/get_job/cancel_job` + `submit_task/list_tasks/get_task/cancel_task` + `extract_audio/list_deliverables`；含产物校验唤醒循环、`/notify`、`/recover` |
 | task-mcp | dev :8800 | **已停用**（功能合并进 job-mcp） |
-| legacy-sync | dsh-host WSL `legacy-sync.service` | rsync 每 30 秒把 `01-comfyui-output/` 同步到 t430 `artifacts/legacy/` |
 | comfyfleet-thumbs | t430 `comfyfleet-thumbs.service` | 每 8 秒扫描产物，生成缩略图 `thumbs/<rel>.jpg` 与时长 `thumbs/<rel>.duration` |
 | LHM | Windows `C:\comfyfleet\lhm` + 计划任务 `ComfyFleet-LHM` | worker 通过 PowerShell 读 WMI 得真机 CPU 温度/功耗 |
 
@@ -336,7 +335,7 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 
 ### 产物
 - 新产物统一存 t430 `/var/comfyfleet/artifacts/<任务id>/<文件>`（容器挂载 `/app/artifacts`）
-- 旧产物与 ComfyUI 历史输出由 legacy-sync 同步到 `artifacts/legacy/`；`/api/products` 按文件名去重（queue 优先）
+- 旧产物存 `artifacts/legacy/`（legacy-sync 服务已停用，历史遗留数据仍可访问）；`/api/products` 按文件名去重（queue 优先）
 - 缩略图/时长由 `comfyfleet-thumbs` 服务生成；`/api/products` 返回 `thumb`/`duration`
 - 清理失败信息 = 归档到 `history_archive`（不删除）；队列页底部「已清理信息」可查看并一键恢复到队列
 

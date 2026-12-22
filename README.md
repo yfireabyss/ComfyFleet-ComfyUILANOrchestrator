@@ -386,13 +386,11 @@ A job file is what *Save as job file* writes — see [jobs/example.json](jobs/ex
 {
   "name": "campaign-a",
   "workflows": [
-    { "id": "portrait", "path": "../workflows/portrait_v3.json",
       "assets": ["D:\\Renders\\assets\\reference-pose.png"],
       "overrides": [
         { "title": "Positive Prompt", "field": "text", "value": "a cinematic portrait, volumetric fog, 85mm" },
         { "node": "3", "field": "steps", "value": 30 }
       ] },
-    { "id": "product", "path": "../workflows/product_shot.json" }
   ],
   "assignments": { "GPU-01": "portrait", "GPU-02": "portrait", "GPU-03": "product" },
   "count": 40,
