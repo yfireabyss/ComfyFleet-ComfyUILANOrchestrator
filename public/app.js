@@ -1765,6 +1765,8 @@ function renderQueueTasks() {
       ['执行实例', it.instance || '—'],
       ['主机', it.worker || '—'],
       ['尝试', `${it.attempts}/${it.max_attempts}`],
+      ['分辨率', (it.video_width && it.video_height) ? `${it.video_width}×${it.video_height}` : '—'],
+      ['步数', it.video_steps ? `${it.video_steps} 步` : '—'],
       ['prompt', it.comfy_prompt_id || '—'],
       ['来源', it.source || '—'],
       ['对话', it.conversation_title || (it.conversation_id ? '（未登记标题）' : '—')],

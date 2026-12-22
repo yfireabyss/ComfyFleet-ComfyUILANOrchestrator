@@ -943,6 +943,15 @@ function queueRow(r) {
   try { prompt = JSON.parse(r.prompt_json || 'null'); } catch { prompt = r.prompt_json || null; }
   let artifacts = [];
   try { artifacts = JSON.parse(r.artifacts || '[]'); } catch { artifacts = []; }
+  // 视频任务补算分辨率/步数：库里存了就用，没存（存量任务）就按 prompt 现场解析
+  const isVideo = ['video_short', 'video_long'].includes(String(r.task_kind || ''));
+  let vw = Number(r.video_width) || 0, vh = Number(r.video_height) || 0, vs = Number(r.video_steps) || 0;
+  if (isVideo && prompt && (!vw || !vh || !vs)) {
+    const sz = parseVideoSize(prompt);
+    if (!vw) vw = sz.width;
+    if (!vh) vh = sz.height;
+    if (!vs) vs = parseVideoSteps(prompt);
+  }
   return {
     id: Number(r.id), prompt, prompt_json: r.prompt_json || '',
     worker: r.worker || '', instance: r.instance || '',
@@ -962,8 +971,10 @@ function queueRow(r) {
     number: Number(r.task_no) ? String(Number(r.task_no)).padStart(3, '0') : '',
     task_kind: r.task_kind || '',
     // 视频分辨率（提交时从工作流解析）：低分辨率任务（<=832x480）在大卡都占用时可派 4060
-    video_width: Number(r.video_width) || 0,
-    video_height: Number(r.video_height) || 0,
+    // 存量任务（提交时还没存这两列）在这里按 prompt 实时补算，详情照样能看到分辨率与步数
+    video_width: vw,
+    video_height: vh,
+    video_steps: vs,
     attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
   };
@@ -1149,6 +1160,41 @@ export function parseVideoSize(promptObj) {
     if (!width || !height || w * h < width * height) { width = w; height = h; }
   }
   return { width, height };
+}
+
+/** 从工作流里解析采样步数。
+ *
+ * H3 的步数链是「sigmas → BasicScheduler → steps → PrimitiveInt」，
+ * 所以找带 steps 输入的调度器节点（BasicScheduler / KSampler 等），顺着引用取到数值。
+ */
+export function parseVideoSteps(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return 0;
+  const valOf = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
+      const src = promptObj[v[0]];
+      const sv = src && src.inputs
+        ? (src.inputs[v[1]] !== undefined ? src.inputs[v[1]] : src.inputs.value)
+        : undefined;
+      if (typeof sv === 'number' && Number.isFinite(sv)) return Math.round(sv);
+      if (typeof sv === 'string' && /^\d+$/.test(sv)) return parseInt(sv, 10);
+    }
+    return 0;
+  };
+  const steps = new Set();
+  for (const node of Object.values(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ins = node.inputs || {};
+    const ct = String(node.class_type || '');
+    // 调度器类节点的 steps；KSampler 类节点自身也有 steps
+    if (!('steps' in ins)) continue;
+    if (!/scheduler|sampler/i.test(ct)) continue;
+    const v = valOf(ins.steps);
+    if (v > 0) steps.add(v);
+  }
+  if (!steps.size) return 0;
+  // 多段工作流里各段步数一般相同；不一致时取最小（最保守）
+  return Math.min(...steps);
 }
 
 export function roleTargetInstance(taskKind) {
