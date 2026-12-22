@@ -1436,6 +1436,15 @@ async function handleApi(req, res, url) {
         // 与 createQueueTask 的 roleTargetInstance 一致：image/tts/asr → 4060；视频留空由大卡接
         const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
         if (['image', 'tts', 'asr'].includes(kind)) targetInst = '4060';
+        // 视频任务 targetInst 留空（由大卡接），但连线类型/模型校验与具体卡无关，
+        // 选任意一个已上报 object_info 的实例做校验，避免视频任务跳过预校验（#203/#209 就是这么漏过去的）。
+        if (!targetInst && (kind === 'video_long' || kind === 'video_short')) {
+          try {
+            const idx = await taskStore.listComfyObjectInfoIndex();
+            const pick = (idx || []).find((x) => x.instance === '5060ti') || (idx || []).find((x) => x.instance === '4070') || (idx || [])[0];
+            if (pick) targetInst = pick.instance;
+          } catch { /* 没有 object_info 时跳过 */ }
+        }
         if (targetInst) {
           const vr = await taskStore.validatePromptAgainstObjectInfo(b.prompt, targetInst).catch((e) => {
             console.log('[validate] 预校验异常:', String(e));
