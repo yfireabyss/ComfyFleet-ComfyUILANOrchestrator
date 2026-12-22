@@ -257,6 +257,25 @@ function _allowOverflow4060(instNow) {
   return (!online4060 || busy4060) ? 1 : 0;
 }
 
+/** 大卡（4070 / 5060ti）里是否还有空闲的。
+ *
+ * 派卡规矩：低分辨率视频（宽<=832 且 高<=480）在 4070/5060ti 都占用时才可以落到 4060；
+ * 只要还有一张大卡闲着，就让大卡先领，4060 本轮不碰视频任务（图片/TTS/ASR 不受影响）。
+ */
+function _hasIdleBigGpu() {
+  const BIG = ['4070', '5060ti'];
+  for (const m of monitor.machines || []) {
+    const d = monitor.latest?.get?.(m.name);
+    for (const c of (d && d.comfy) || []) {
+      if (!c || !BIG.includes(String(c.name || ''))) continue;
+      if (c.online === false) continue;                     // 离线的大卡不算空闲
+      const busy = (c.queue_running?.length || 0) + (c.queue_pending?.length || 0) > 0;
+      if (!busy) return true;                               // 有一张大卡空闲
+    }
+  }
+  return false;
+}
+
 /** 队列任务的对外编号：统一使用三位编号 task_no（如 #095），不暴露数据库自增 id。 */
 function taskNoLabel(t) {
   const n = Number(t && t.task_no);
@@ -453,7 +472,11 @@ async function readBody(req, limit = 32 * 1024 * 1024) {
 }
 
 const ARTIFACT_CTYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' };
+  '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
+  // 文本类产物（ASR 转写、字幕、日志）：给正确的 MIME，浏览器才会当文本读而不是下载
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+  '.csv': 'text/plain; charset=utf-8', '.tsv': 'text/plain; charset=utf-8', '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8' };
 
 /** 流式返回产物文件，支持 HTTP Range（<video> 预览/拖动进度条必须）—— 不再整文件 readFileSync 进内存。 */
 function serveArtifactFile(req, res, file) {
@@ -1667,7 +1690,10 @@ async function handleApi(req, res, url) {
           || (f4060.c.queue_running || []).length || (f4060.c.queue_pending || []).length));
         allowOverflow4060 = (!online4060 || busy4060) ? 1 : 0;
       }
-      const task = await taskStore.claimQueueTask(b?.worker || '', b?.instance || '', { allowOverflow4060 });
+      const inst = String(b?.instance || '');
+      // 4060 只在大卡都占用时才接视频任务；大卡还闲着的，本轮先不领视频（图片/TTS/ASR 照常）
+      const excludeVideoKinds = (inst === '4060') && _hasIdleBigGpu();
+      const task = await taskStore.claimQueueTask(b?.worker || '', inst, { allowOverflow4060, excludeVideoKinds });
       if (!task) return sendJson(res, 200, { task: null });
       // 参考素材附件：直接取任务记录里的 attachments（上传时已登记），worker 领到后拉取到本机 input 目录
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
@@ -1691,9 +1717,11 @@ async function handleApi(req, res, url) {
     } catch { /* 上报记录失败不挡派发 */ }
     let task = null;
     try {
+      const excludeVideoKinds = (inst === '4060') && _hasIdleBigGpu();
       task = await taskStore.dispatchTaskToIdle(worker, inst, {
         gpu_model: gpuModel, vram_gb: vramGb,
         allowOverflow4060: _allowOverflow4060(inst),
+        excludeVideoKinds,
       });
     } catch (err) { return sendJson(res, 500, { ok: false, error: `派发失败：${String(err)}` }); }
     if (!task) return sendJson(res, 200, { ok: true, task: null });

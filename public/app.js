@@ -219,6 +219,76 @@ function outputUrl(machine, instance, file) {
  * 「下载」放在标题栏里、关闭按钮左边 ——
  * 底部再来一整块按钮区太占地方，看着很空。
  */
+// ─────────────────────────────────────────────── 文本类产物（ASR 转写 / 字幕 / 日志）
+
+// 文本类扩展名：这些产物要在页内直接看内容，而不是点开变下载。
+const TEXT_EXTS = ['txt', 'md', 'json', 'srt', 'vtt', 'csv', 'tsv', 'log'];
+
+/** 文件名是不是文本类。 */
+function isTextName(fn) {
+  const ext = (String(fn || '').split('.').pop() || '').toLowerCase();
+  return TEXT_EXTS.includes(ext);
+}
+
+/** 打开文本预览弹窗：页内 fetch 内容直接读，不跳新标签、不下载。
+ *
+ * 大文件只显示前 1 MB 并提示，避免一次读进几 MB 卡住页面。
+ */
+async function openTextPreview(url, name) {
+  const root = $('#modal-root');
+  if (!root || !url) return;
+  const MAX = 1024 * 1024;
+  root.innerHTML = `
+    <div class="backdrop">
+      <div class="sheet preview-sheet" role="dialog" aria-modal="true">
+        <div class="sheet-head">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h3 class="text-[15px] font-semibold truncate" title="${esc(name)}">${esc(name)}</h3>
+              <p class="mt-0.5 text-[11px] text-ios-gray">文本预览</p>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <a class="btn-tiny" href="${esc(url)}" download="${esc(name)}"
+                title="下载 ${esc(name)}">下载</a>
+              <button class="btn-tiny" data-preview-close>关闭</button>
+            </div>
+          </div>
+        </div>
+        <div class="sheet-body preview-body"><p class="p-8 text-center text-[13px] text-ios-gray">正在读取…</p></div>
+      </div>
+    </div>`;
+  const close = () => {
+    root.innerHTML = '';
+    root.onclick = null;
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  root.onclick = (e) => {
+    if (e.target.classList.contains('backdrop') || e.target.closest('[data-preview-close]')) close();
+  };
+  document.addEventListener('keydown', onKey);
+  try {
+    const headers = {};
+    if (window.__CF_TOKEN__) headers['X-CF-Token'] = window.__CF_TOKEN__;
+    const resp = await fetch(url, { headers });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const size = Number(resp.headers.get('content-length') || 0);
+    let text = await resp.text();
+    let cut = false;
+    if (text.length > MAX) { text = text.slice(0, MAX); cut = true; }
+    const body = root.querySelector('.preview-body');
+    if (!body) return;
+    body.innerHTML = `
+      ${cut || size > MAX
+        ? `<p class="mb-2 text-[11px] text-ios-gray">文件较大${size ? `（${Math.round(size / 1024)} KB）` : ''}，只显示前 ${Math.round(MAX / 1024)} KB。</p>`
+        : ''}
+      <pre class="text-file-view">${esc(text) || '（空文件）'}</pre>`;
+  } catch (err) {
+    const body = root.querySelector('.preview-body');
+    if (body) body.innerHTML = `<p class="p-8 text-center text-[13px] text-ios-gray">读取失败：${esc(String(err.message || err))}</p>`;
+  }
+}
+
 function openOutputPreview(machine, instance, file) {
   const root = $('#modal-root');
   if (!root) return;
@@ -228,6 +298,8 @@ function openOutputPreview(machine, instance, file) {
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext);
   const isVideo = ['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext);
   const isAudio = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'].includes(ext);
+  // 文本类（ASR 转写 / 字幕 / 日志）：页内直接读内容
+  if (isTextName(name)) { openTextPreview(url, name); return; }
 
   let media;
   if (isImage) {
@@ -1812,6 +1884,14 @@ function renderProducts() {
     const isVid = extVid || (!extImg && !extAud && kind === 'videos');
     const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
+    const isTxt = isTextName(fn);
+    // 文本类产物：卡片上标明类型，点开在页内读内容
+    if (url && isTxt) {
+      return `<button type="button" ${pidAttr} data-action="product-text" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="flex h-[120px] w-full flex-col items-start justify-center gap-1.5 overflow-hidden rounded-xl bg-black/5 p-2.5 text-left">
+        <span class="rounded-md bg-black/8 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide">${esc(ext)}</span>
+        <span class="line-clamp-3 text-[11px] leading-snug break-all text-ios-gray">${esc(fn)}</span>
+      </button>`;
+    }
     // 卡片只放预览本体（点击打开原文件），信息能省就省
     if (url && isImg) { const src = withToken(it.thumb || url);
       // 点击图片 → 页内弹窗预览（带「关闭」按钮和「下载」），不再开新标签裸图
@@ -2229,6 +2309,12 @@ async function boot() {
     if (action === 'product-play') {
       const btn = event.target.closest('[data-action="product-play"]');
       if (btn) openPlayModal(btn.dataset.url, btn.dataset.name);
+      return;
+    }
+    if (action === 'product-text') {
+      const btn = event.target.closest('[data-action="product-text"]');
+      if (!btn) return;
+      openTextPreview(btn.dataset.url, btn.dataset.name || '文本');
       return;
     }
     if (action === 'product-image') {

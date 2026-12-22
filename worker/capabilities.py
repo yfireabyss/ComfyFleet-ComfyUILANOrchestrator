@@ -7,7 +7,7 @@
   image       图片生成（FLUX / Qwen-Image，需 >=6G 显存 + 对应模型）
   tts         语音合成（CPU / 低显存即可）
   asr         语音识别（CPU / 低显存即可）
-  video_short 单段短视频（<=5s，需 >=12G 显存 + H3 模型；4060 不接视频）
+  video_short 单段短视频（<=5s，需 >=12G 显存 + H3 模型；4060 在大卡都占用时可接低分辨率任务）
   video_long  多段长视频（需 >=12G 显存 + H3 模型）
 
 能力可被环境变量 CF_KINDS 覆盖（逗号分隔），用于人工指定某主机的角色。
@@ -23,7 +23,10 @@ KIND_RULES = {
     "tts": {"min_vram": 0, "models": []},
     "asr": {"min_vram": 0, "models": []},
     "image": {"min_vram": 6, "models": ["flux-2-klein", "qwen_image"]},
-    "video_short": {"min_vram": 12, "models": ["minimax_h3"]},
+    # min_vram_lowres：低分辨率视频（宽<=832 且 高<=480）的门槛。
+    # 4060 只有 8.6G，正常视频跑不动，但低分辨率可以接 —— serv 按任务尺寸精确放行。
+    # 低分辨率豁免只给单段短视频（video_short）：长视频是多段拼接，8.6G 跑不动也不该让 4060 接。
+    "video_short": {"min_vram": 12, "min_vram_lowres": 8, "models": ["minimax_h3"]},
     "video_long": {"min_vram": 12, "models": ["minimax_h3"]},
 }
 ALL_KINDS = list(KIND_RULES)
@@ -118,7 +121,9 @@ def detect():
     models = _model_files()
     kinds = []
     for kind, rule in KIND_RULES.items():
-        if vram < rule["min_vram"]:
+        # 门槛取「常规门槛」与「低分辨率门槛」里能满足的那个
+        low = rule.get("min_vram_lowres")
+        if vram < rule["min_vram"] and not (low is not None and vram >= low):
             continue
         if rule["models"]:
             # 至少要有一个所需模型（按前缀匹配）

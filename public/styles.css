@@ -434,6 +434,18 @@ select.field {
 .preview-media:is(img) { object-fit: contain; }
 .preview-media:is(video) { width: 100%; background: #000; }
 
+/* 文本类产物预览：等宽字体、保留原始换行、可滚动 */
+.text-file-view {
+  width: 100%; max-height: 62vh; overflow: auto;
+  margin: 0; padding: 12px; border-radius: 10px;
+  background: rgba(0, 0, 0, 0.04);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+  text-align: left; color: inherit;
+}
+.dark .text-file-view { background: rgba(0, 0, 0, 0.3); }
+
 /* 档案页的产物按钮：文件名可能很长，别把卡片撑爆 */
 .output-chip {
   max-width: 15rem; overflow: hidden; text-overflow: ellipsis;

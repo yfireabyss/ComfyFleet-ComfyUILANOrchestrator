@@ -260,6 +260,8 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_no INT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN task_kind VARCHAR(24) NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN attachments LONGTEXT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN video_width INT NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN video_height INT NULL'); } catch { /* 已有 */ }
   // 参考素材注册表：上传的参考图/视频记录在这里（名字/md5/大小），任务提交或上传时自动按文件名匹配并登记到
   // queue_tasks.attachments，worker 领取任务时按任务记录里的附件清单一并拉取。
   await pool.query(`CREATE TABLE IF NOT EXISTS inputs (
@@ -1100,6 +1102,52 @@ export function inferTaskKind(prompt) {
 }
 
 /** 任务类型对应的显卡角色：只有 image/TTS/ASR 固定 4060；视频（video_short/video_long）一律交给 4070/5060ti（target_instance 留空，谁空谁接）。 */
+// 低分辨率视频：宽 <= 832 且 高 <= 480。
+// 这类任务允许在 4070/5060ti 都占用时落到 4060（4060 上已装好 H3 模型，只是慢）。
+export const LOWRES_VIDEO_MAX_W = 832;
+export const LOWRES_VIDEO_MAX_H = 480;
+
+/** 判断是不是低分辨率视频任务（宽高都要在阈值内）。 */
+export function isLowResVideo(width, height) {
+  const w = Number(width) || 0, h = Number(height) || 0;
+  return w > 0 && h > 0 && w <= LOWRES_VIDEO_MAX_W && h <= LOWRES_VIDEO_MAX_H;
+}
+
+/** 从工作流里解析视频尺寸（宽、高）。
+ *
+ * H3 视频节点（MiniMaxH3*ToVideo）的 width/height 可能是数字，
+ * 也可能是 ["节点id", 0] 指向一个 PrimitiveInt（尺寸在别的节点上）。
+ * 多段工作流里各段尺寸可能不同，取面积最小的那段（最保守）。
+ */
+export function parseVideoSize(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return { width: 0, height: 0 };
+  const valOf = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
+      const src = promptObj[v[0]];
+      // PrimitiveInt 的值在 inputs.value（输出槽 0 只是引用），其他节点按槽位取值
+      const sv = src && src.inputs
+        ? (src.inputs[v[1]] !== undefined ? src.inputs[v[1]] : src.inputs.value)
+        : undefined;
+      if (typeof sv === 'number' && Number.isFinite(sv)) return Math.round(sv);
+      if (typeof sv === 'string' && /^\d+$/.test(sv)) return parseInt(sv, 10);
+    }
+    return 0;
+  };
+  let width = 0, height = 0;
+  for (const node of Object.values(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    if (!/video/i.test(ct)) continue;              // 只认视频节点
+    const ins = node.inputs || {};
+    if (!('width' in ins) || !('height' in ins)) continue;
+    const w = valOf(ins.width), h = valOf(ins.height);
+    if (!w || !h) continue;
+    if (!width || !height || w * h < width * height) { width = w; height = h; }
+  }
+  return { width, height };
+}
+
 export function roleTargetInstance(taskKind) {
   if (['image', 'tts', 'asr'].includes(String(taskKind || ''))) return '4060';
   return '';
@@ -1145,14 +1193,17 @@ export async function createQueueTask(p) {
     const auto = attachmentsForPrompt(promptObj, reg);
     if (auto.length) attachments = _mergeAttachments(attachments, auto);
   } catch { /* 忽略 */ }
+  // 视频尺寸：低分辨率任务（宽<=832 且 高<=480）在大卡都占用时允许落到 4060
+  const vsize = (taskKind === 'video_long' || taskKind === 'video_short') ? parseVideoSize(promptObj) : { width: 0, height: 0 };
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, conversation_title, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?)`,
+       conversation_id, conversation_title, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments,
+       video_width, video_height)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
      String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
-     JSON.stringify(attachments)]);
+     JSON.stringify(attachments), vsize.width || null, vsize.height || null]);
   return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
     target_instance: targetInst, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
 }
@@ -1220,6 +1271,10 @@ export async function claimQueueTask(worker, instance, opts = {}) {
     //   · 溢出：4060 忙/离线时，大卡可接原本派给 4060 的 image/TTS/ASR 任务（opts.allowOverflow4060=1），避免大卡空转
     //   · 能力过滤：只领自己声明能承接的 task_kind
     const allowOverflow = opts && opts.allowOverflow4060 ? 1 : 0;
+    // 4060 在大卡还空闲时先不领视频任务（大卡优先；大卡都忙了才轮到 4060 接低分辨率视频）
+    const excludeVideoCond = (opts && opts.excludeVideoKinds)
+      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long'))"
+      : '';
     const [rows] = await conn.query(
       `SELECT * FROM queue_tasks
        WHERE status='pending'
@@ -1229,8 +1284,13 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
-         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12)
-         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060')
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
+              OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
+                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
+              AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
+                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+         ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
               WHEN target_instance IS NULL OR target_instance='' THEN 1
@@ -2203,6 +2263,10 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     const kindArgs = kinds ? kinds : [];
     const vram = Number(info.vram_gb) || Number(caps?.vram_gb) || 0;
     const allowOverflow = info && info.allowOverflow4060 ? 1 : 0;
+    // 同 claim：4060 在大卡还空闲时不领视频任务
+    const excludeVideoCond = (info && info.excludeVideoKinds)
+      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long'))"
+      : '';
     const [rows] = await conn.query(
       `SELECT * FROM queue_tasks
        WHERE status='pending'
@@ -2212,8 +2276,13 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
-         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12)
-         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060')
+         AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
+              OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
+                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
+              AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
+                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+         ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
               WHEN target_instance IS NULL OR target_instance='' THEN 1
