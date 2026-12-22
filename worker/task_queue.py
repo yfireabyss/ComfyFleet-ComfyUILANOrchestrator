@@ -15,6 +15,7 @@ import json
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 
 import comfy_restart
@@ -155,8 +156,16 @@ def _submit_prompt(port, prompt, worker_name, client_id=None, timeout=40):
         f"http://127.0.0.1:{port}/prompt",
         data=json.dumps({"prompt": prompt, "client_id": cid}).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace") or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")[:1200]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
 
 
 def _claim_thread(serv, worker_name, inst, cfg, tracker, gpu_info=None):
