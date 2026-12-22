@@ -262,8 +262,8 @@ def _artifact_urls(task):
         # 队列产物在 t430 的落盘路径：/var/comfyfleet/artifacts/<rel>
         path = f"/var/comfyfleet/artifacts/{rel}" if rel else ""
         piece = fn or '产物'
-        if path: piece += f"（t430 路径 {path}；scp t430:{path} . 或 ssh t430 'cat {path}'；curl -s {u} -o {fn}）"
-        elif u: piece += f"（curl -s {u} -o 文件名）"
+        if path: piece += f"（t430 路径 {path}；scp t430:{path} . 或 ssh t430 'cat {path}'；curl -s -H \"X-CF-Token: $(cat /home/fireabyss/.cf-token)\" {u} -o {fn}）"
+        elif u: piece += f"（curl -s -H \"X-CF-Token: $(cat /home/fireabyss/.cf-token)\" {u} -o 文件名）"
         out.append(piece)
     return out
 
