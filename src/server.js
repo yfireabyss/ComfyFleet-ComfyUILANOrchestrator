@@ -1348,7 +1348,7 @@ async function handleApi(req, res, url) {
         task_kind: b.task_kind || '',
         });
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no,
-        number: t.number || String(t.task_no || 0).padStart(3, '0'),
+        title: t.title || '', number: t.number || String(t.task_no || 0).padStart(3, '0'),
         task_kind: t.task_kind || '', target_instance: t.target_instance || '',
         conversation_id: t.conversation_id || '', conversation_title: t.conversation_title || '' });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
