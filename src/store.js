@@ -1060,6 +1060,9 @@ export async function createQueueTask(p) {
   const roleInst = roleTargetInstance(taskKind);
   if (roleInst) targetInst = roleInst;                        // 短任务一律 4060（即使提交方写错成 4070）
   else if (taskKind === 'video_long' && targetInst === '4060') targetInst = '';  // 长视频不能派给 8G 小卡
+  // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
+  // 两者会自相矛盾导致任务永远匹配不到；此时以规约为准，忽略 target_worker。
+  const targetWorker = roleInst ? '' : String(p.target_worker || '').trim();
   // 附件：自动匹配 serv 素材注册表里被这个工作流引用的文件名；也支持调用方直接传 attachments
   let attachments = _mergeAttachments([], Array.isArray(p.attachments) ? p.attachments : []);
   try {
@@ -1071,7 +1074,7 @@ export async function createQueueTask(p) {
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
        conversation_id, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments)
      VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?)`,
-    [JSON.stringify(promptObj), String(p.target_worker || ''), targetInst,
+    [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
      String(p.conversation_id || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
      JSON.stringify(attachments)]);
