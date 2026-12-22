@@ -1437,7 +1437,10 @@ async function handleApi(req, res, url) {
         const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
         if (['image', 'tts', 'asr'].includes(kind)) targetInst = '4060';
         if (targetInst) {
-          const vr = await taskStore.validatePromptAgainstObjectInfo(b.prompt, targetInst).catch(() => ({ ok: true }));
+          const vr = await taskStore.validatePromptAgainstObjectInfo(b.prompt, targetInst).catch((e) => {
+            console.log('[validate] 预校验异常:', String(e));
+            return { ok: true, validate_error: String(e) };
+          });
           if (!vr.ok) {
             const bad = (vr.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
             const miss = (vr.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');

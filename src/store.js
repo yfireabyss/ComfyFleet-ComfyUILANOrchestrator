@@ -2366,7 +2366,14 @@ function _objEnum(obj, classType, inputName) {
 export async function validatePromptAgainstObjectInfo(promptObj, targetInstance) {
   const inst = String(targetInstance || '').trim();
   if (!inst || !promptObj || typeof promptObj !== 'object') return { ok: true, skipped: true };
-  const rec = await getComfyObjectInfo('', inst).catch(() => null);
+  const [rows] = await pool.query('SELECT * FROM comfy_object_info WHERE instance=? ORDER BY fetched_at DESC LIMIT 1', [inst]).catch(() => [[]]);
+  const raw = rows && rows[0] ? rows[0] : null;
+  let rec = null;
+  if (raw) {
+    let obj = null;
+    try { obj = JSON.parse(raw.object_info || 'null'); } catch { obj = null; }
+    rec = { worker: raw.worker, instance: raw.instance, object_info: obj, sha256: raw.sha256, fetched_at: raw.fetched_at };
+  }
   if (!rec || !rec.object_info || typeof rec.object_info !== 'object') return { ok: true, skipped: true, note: '该实例暂无 object_info，跳过预校验' };
   const obj = rec.object_info;
   const errors = [];
