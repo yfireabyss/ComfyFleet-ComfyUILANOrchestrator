@@ -16,7 +16,7 @@ import tls from 'node:tls';
 import { URL } from 'node:url';
 
 /** 允许代理的域名（后缀匹配）。 */
-export const PROXY_ALLOWLIST = [
+const PROXY_ALLOWLIST = [
   'github.com',
   'githubusercontent.com',
   'githubassets.com',
@@ -44,7 +44,7 @@ export class ProxyError extends Error {
 }
 
 /** 判断 URL 是否允许走代理。 */
-export function checkUrl(rawUrl) {
+function checkUrl(rawUrl) {
   let u;
   try {
     u = new URL(String(rawUrl || ''));

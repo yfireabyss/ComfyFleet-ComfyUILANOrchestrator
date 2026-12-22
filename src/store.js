@@ -525,7 +525,7 @@ export async function queryWorkers() {
 }
 
 /** worker 声明的能力（可承接的任务类型/显存/模型/平台）。 */
-export async function workerCapabilities(worker) {
+async function workerCapabilities(worker) {
   const [rows] = await pool.query('SELECT capabilities FROM worker_connections WHERE worker=?', [String(worker || '')]);
   if (!rows || !rows[0]?.capabilities) return null;
   try { return JSON.parse(rows[0].capabilities); } catch { return null; }
@@ -1028,7 +1028,7 @@ function deriveContentTitle(promptObj, taskKind = '') {
   return '生成内容';
 }
 
-export function deriveTaskTitle(promptObj) {
+function deriveTaskTitle(promptObj) {
   try {
     for (const node of Object.values(promptObj || {})) {
       const fp = node?.inputs?.filename_prefix;
@@ -2077,7 +2077,7 @@ function promptStringValues(promptJson) {
 }
 
 /** 按 prompt 引用的文件名，从素材注册表里匹配出附件清单。 */
-export function attachmentsForPrompt(promptJson, registry) {
+function attachmentsForPrompt(promptJson, registry) {
   try {
     const vals = promptStringValues(promptJson);
     const out = [];
@@ -2101,7 +2101,7 @@ export async function upsertInput(name, md5, bytes) {
 }
 
 /** 素材注册表全部条目。 */
-export async function listInputsRegistry() {
+async function listInputsRegistry() {
   try {
     const [rows] = await pool.query('SELECT name, md5, bytes FROM inputs');
     return (rows || []).map((r) => ({ name: r.name || '', md5: r.md5 || '', bytes: Number(r.bytes) || 0 }));
@@ -2109,7 +2109,7 @@ export async function listInputsRegistry() {
 }
 
 /** 把一个附件登记到已存在的任务记录（queue_tasks.attachments）。 */
-export async function appendQueueTaskAttachment(taskId, att) {
+async function appendQueueTaskAttachment(taskId, att) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();

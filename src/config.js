@@ -21,7 +21,7 @@ const MACHINE_DEFAULTS = {
   restart: '', // 重启命令（可选）。留空表示该机器不支持远程重启。
 };
 
-export const FLEET_DEFAULTS = {
+const FLEET_DEFAULTS = {
   name: 'studio',
   requestTimeout: 20000, // ms for ordinary API calls
   pollInterval: 2000, // ms between completion polls
@@ -39,13 +39,13 @@ export const COLLECT_DEFAULTS = {
 };
 
 /** 被监控的机器（worker）。监控这块和调度是分开的两套东西。 */
-export const WORKER_DEFAULTS = {
+const WORKER_DEFAULTS = {
   label: '',
   timeout: 8000,
 };
 
 /** 监控相关设置 */
-export const MONITOR_DEFAULTS = {
+const MONITOR_DEFAULTS = {
   pollInterval: 3000, // ms，服务端拉一次 worker 的间隔
 };
 
@@ -110,7 +110,7 @@ export function loadFleet(file = FLEET_PATH) {
   return normalizeFleet(raw);
 }
 
-export function normalizeFleet(raw) {
+function normalizeFleet(raw) {
   const machines = (raw.machines || []).map(normalizeMachine);
   const seen = new Set();
   for (const machine of machines) {
@@ -160,7 +160,7 @@ export function enabledMachines(config, only = null) {
 
 /* ------------------------------------------------------------------ jobs */
 
-export const JOB_DEFAULTS = {
+const JOB_DEFAULTS = {
   name: 'job',
   workflows: [], // [{ id, name, path, assets[], overrides[], count? }]
   assignments: {}, // machine name -> workflow id

@@ -29,7 +29,7 @@ export class ComfyError extends Error {}
 export class WorkflowRejected extends ComfyError {}
 
 /** Turn ComfyUI's /prompt error payload into one readable line per bad node. */
-export function formatRejection(data, response = null) {
+function formatRejection(data, response = null) {
   const lines = [];
   for (const [nodeId, info] of Object.entries(data?.node_errors || {})) {
     const classType = info?.class_type || '?';

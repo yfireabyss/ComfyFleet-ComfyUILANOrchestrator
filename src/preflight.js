@@ -31,7 +31,7 @@ const MEDIA_EXTENSIONS = new Set([
 ]);
 
 /** 'model' | 'input' | 'setting' - decides both the advice and whether it is worth blocking. */
-export function classifyValue(value) {
+function classifyValue(value) {
   const ext = path.extname(String(value)).toLowerCase();
   if (MODEL_EXTENSIONS.has(ext)) return 'model';
   if (MEDIA_EXTENSIONS.has(ext)) return 'input';

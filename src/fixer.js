@@ -27,7 +27,7 @@ function cfg() {
 }
 
 /** job-mcp 的 HTTP 基址（配置里的 url 去掉末尾 /fix、/）。 */
-export function jobMcpBase() {
+function jobMcpBase() {
   const c = cfg();
   return String(c.url || '').trim().replace(/\/fix\/?$/, '').replace(/\/$/, '');
 }

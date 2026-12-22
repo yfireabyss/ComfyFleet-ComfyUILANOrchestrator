@@ -634,20 +634,6 @@ def metrics():
     }
 
 
-@app.get("/metrics/host")
-def metrics_host():
-    """只要主机与 GPU，不带 ComfyUI。刷新快、代价小。"""
-    return {
-        "at": int(time.time() * 1000),
-        "name": STATE["name"],
-        "host": _host_snapshot(),
-        "gpus": _gpu_snapshot(),
-    }
-
-
-@app.get("/metrics/comfy")
-def metrics_comfy():
-    return {"at": int(time.time() * 1000), "comfy": [t.snapshot() for t in TRACKERS]}
 
 
 @app.get("/tasks")
@@ -963,38 +949,6 @@ def output_view(
     )
 
 
-@app.get("/tasks/phases")
-def task_phases():
-    """各阶段的耗时统计 —— ETA 的历史依据。"""
-    limit = min(1000, max(1, int(os.environ.get("CF_TASK_LIMIT", "200"))))
-    records = read_task_records(limit=limit)
-    agg = {}
-    for rec in records:
-        for phase, entry in (rec.get("phases") or {}).items():
-            item = agg.setdefault(phase, {"tasks": 0, "total_s": 0.0, "count": 0,
-                                         "step_total": 0.0, "step_tasks": 0})
-            item["tasks"] += 1
-            item["total_s"] += entry.get("avg_s", 0) or 0
-            item["count"] += entry.get("count", 0) or 0
-            if entry.get("avg_step_s"):
-                item["step_total"] += entry["avg_step_s"]
-                item["step_tasks"] += 1
-    out = {}
-    for phase, item in agg.items():
-        row = {"tasks": item["tasks"], "nodes": item["count"]}
-        if item["tasks"]:
-            row["avg_s"] = round(item["total_s"] / item["tasks"], 2)
-        if item["step_tasks"]:
-            row["avg_step_s"] = round(item["step_total"] / item["step_tasks"], 3)
-        out[phase] = row
-    return {"phases": out, "task_count": len(records)}
-
-
-@app.get("/hostlog")
-def hostlog():
-    """主机状态日志（每小时一个文件，保留 7 天）。"""
-    hours = min(168, max(1, int(os.environ.get("CF_HOSTLOG_HOURS", "24"))))
-    return {"hours": hours, "samples": read_host_samples(hours=hours)}
 
 
 @app.get("/history")

@@ -25,7 +25,7 @@ const DEFAULT_POLL_MS = 2000;
  * @param {string} [sockPath] socket 路径
  * @returns {Promise<{code:number, stdout:string, stderr:string}>}
  */
-export function dockerRestart(container, sockPath = '/var/run/docker.sock') {
+function dockerRestart(container, sockPath = '/var/run/docker.sock') {
   return new Promise((resolve) => {
     const req = http.request(
       { socketPath: sockPath, path: `/containers/${encodeURIComponent(container)}/restart`, method: 'POST' },
@@ -51,7 +51,7 @@ export function dockerRestart(container, sockPath = '/var/run/docker.sock') {
  * 执行一条 shell 命令，返回 { code, stdout, stderr }。
  * 不抛异常：调用方根据 code 判断成败，避免重启失败把整个请求打断。
  */
-export function runCommand(command, { timeout = 120000 } = {}) {
+function runCommand(command, { timeout = 120000 } = {}) {
   return new Promise((resolve) => {
     exec(command, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({

@@ -27,7 +27,7 @@ const FILTERS = {
   any: { windows: 'All files (*.*)|*.*', mac: '', patterns: [] },
 };
 
-export class PickerUnavailable extends Error {}
+class PickerUnavailable extends Error {}
 
 /**
  * @param kind 'file' | 'files' | 'folder'
