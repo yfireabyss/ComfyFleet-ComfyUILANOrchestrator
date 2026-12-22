@@ -1880,6 +1880,7 @@ function renderProducts() {
     const pidAttr = `data-product-idx="${idx}"`;
     const fn = it.filename || it.name || '';
     const kind = it.kind || '';
+    const ext = (fn.split('.').pop() || '').toLowerCase();   // 扩展名（无点时为空串）
     const extVid = /\.(mp4|webm|mov|mkv)$/i.test(fn);
     const extImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(fn);
     const extAud = /\.(mp3|wav|m4a|flac)$/i.test(fn);
