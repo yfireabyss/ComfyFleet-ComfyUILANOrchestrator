@@ -961,6 +961,9 @@ function queueRow(r) {
     task_no: Number(r.task_no) || 0,
     number: Number(r.task_no) ? String(Number(r.task_no)).padStart(3, '0') : '',
     task_kind: r.task_kind || '',
+    // 视频分辨率（提交时从工作流解析）：低分辨率任务（<=832x480）在大卡都占用时可派 4060
+    video_width: Number(r.video_width) || 0,
+    video_height: Number(r.video_height) || 0,
     attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
   };

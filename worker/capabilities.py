@@ -25,9 +25,10 @@ KIND_RULES = {
     "image": {"min_vram": 6, "models": ["flux-2-klein", "qwen_image"]},
     # min_vram_lowres：低分辨率视频（宽<=832 且 高<=480）的门槛。
     # 4060 只有 8.6G，正常视频跑不动，但低分辨率可以接 —— serv 按任务尺寸精确放行。
-    # 低分辨率豁免只给单段短视频（video_short）：长视频是多段拼接，8.6G 跑不动也不该让 4060 接。
+    # 低分辨率豁免（min_vram_lowres）：832×480 这类小分辨率视频在 4070/5060ti 都占用时允许落到 4060。
+    # 主人 2026-12-22 定：只要是 832×480 的视频生成任务，两张大卡都忙时可以给 4060。
     "video_short": {"min_vram": 12, "min_vram_lowres": 8, "models": ["minimax_h3"]},
-    "video_long": {"min_vram": 12, "models": ["minimax_h3"]},
+    "video_long": {"min_vram": 12, "min_vram_lowres": 8, "models": ["minimax_h3"]},
 }
 ALL_KINDS = list(KIND_RULES)
 
