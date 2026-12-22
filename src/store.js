@@ -2313,3 +2313,19 @@ export async function getComfyObjectInfo(worker, instance) {
     sha256: r.sha256 || '', fetched_at: Number(r.fetched_at) || 0, updated_at: Number(r.updated_at) || 0,
     object_info: obj };
 }
+
+
+/** 取任务执行记录（tasks.record，含阶段耗时/步耗/GPU/模型等）——供 get_task_feedback 用。 */
+export async function getTaskRecordByPromptId(promptId) {
+  const pid = String(promptId || '').trim();
+  if (!pid) return null;
+  const [rows] = await pool.query(
+    'SELECT prompt_id, worker, instance, status, error, finished_at, duration_s, created_at, record FROM tasks WHERE prompt_id=? LIMIT 1', [pid]);
+  if (!rows.length) return null;
+  const r = rows[0];
+  let record = null;
+  try { record = JSON.parse(r.record || 'null'); } catch { record = null; }
+  return { prompt_id: r.prompt_id || '', worker: r.worker || '', instance: r.instance || '', status: r.status || '',
+    error: r.error || '', finished_at: Number(r.finished_at) || 0, duration_s: Number(r.duration_s) || 0,
+    created_at: Number(r.created_at) || 0, record };
+}

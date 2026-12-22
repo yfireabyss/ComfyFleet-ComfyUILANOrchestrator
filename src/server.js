@@ -365,6 +365,77 @@ function notifyMcpObjectInfo(rec) {
     .catch((err) => console.log(`[object-info] ${rec.worker}/${rec.instance} 推送 MCP 失败: ${String(err).slice(0, 160)}`));
 }
 
+function _fbDiff(a, b) {
+  a = Number(a) || 0; b = Number(b) || 0;
+  if (!a || !b || b < a) return null;
+  return Math.round((b - a) / 10) / 100;
+}
+
+/** 任务执行反馈：队列时间线/耗时 + worker 落盘 record 的阶段/步耗/GPU 摘要（不返回巨型 graph/host_samples）。 */
+async function buildQueueTaskFeedback(task) {
+  const t = task || {};
+  const timings = {
+    queue_wait_s: _fbDiff(t.created_at, t.claimed_at),
+    run_s: _fbDiff(t.claimed_at, t.produced_at),
+    verify_s: _fbDiff(t.produced_at, t.verified_at),
+    total_s: _fbDiff(t.created_at, t.finished_at || t.verified_at || t.produced_at || t.cancelled_at || t.updated_at),
+  };
+  let recRow = null;
+  if (t.comfy_prompt_id) {
+    try { recRow = await taskStore.getTaskRecordByPromptId(t.comfy_prompt_id); } catch { recRow = null; }
+  }
+  const rec = recRow && recRow.record && typeof recRow.record === 'object' ? recRow.record : null;
+  let feedback = null;
+  if (rec) {
+    const meta = rec.workflow_meta && typeof rec.workflow_meta === 'object' ? rec.workflow_meta : {};
+    feedback = {
+      record_found: true,
+      prompt_id: rec.prompt_id || t.comfy_prompt_id || '',
+      instance: rec.instance || '',
+      started_at: Number(rec.started_at) || 0,
+      submitted_at: Number(rec.submitted_at) || 0,
+      completed_at: Number(rec.completed_at) || 0,
+      finished_at: Number(rec.finished_at) || 0,
+      duration_s: Number(rec.duration_s) || 0,
+      total_nodes: Number(rec.total_nodes) || 0,
+      nodes_done: Number(rec.nodes_done) || 0,
+      workflow_meta: { models: meta.models || [], samplers: meta.samplers || [], steps: meta.steps || [], size: meta.size || [] },
+      phase_durations: rec.phase_durations || {},
+      avg_step_seconds: rec.avg_step_seconds ?? null,
+      step_durations: Array.isArray(rec.step_durations) ? rec.step_durations : [],
+      step_times: Array.isArray(rec.step_times) ? rec.step_times : [],
+      phases: rec.phases || {},
+      timeline: Array.isArray(rec.timeline) ? rec.timeline : [],
+      gpu: rec.gpu || null,
+      per_step_detail_available: (Array.isArray(rec.step_durations) && rec.step_durations.length > 0) || (Array.isArray(rec.step_times) && rec.step_times.length > 0),
+      host_samples_count: Array.isArray(rec.host_samples) ? rec.host_samples.length : 0,
+      has_comfy_history: !!rec.comfy_history,
+    };
+  } else if (recRow) {
+    feedback = { record_found: false, note: '有 tasks 记录但 record 为空或无法解析', status: recRow.status || '', duration_s: recRow.duration_s || 0 };
+  } else {
+    feedback = { record_found: false, note: t.comfy_prompt_id ? 'tasks 表暂无该 prompt 的执行记录（可能刚开始/未上报）' : '任务还未提交到 ComfyUI（无 prompt_id）' };
+  }
+  return {
+    ok: true,
+    task: {
+      task_no: Number(t.task_no) || 0, number: t.number || '', task_uid: t.task_uid || '', title: t.title || '',
+      status: t.status || '', task_kind: t.task_kind || '', source: t.source || '',
+      worker: t.worker || '', instance: t.instance || '', target_worker: t.target_worker || '', target_instance: t.target_instance || '',
+      attempts: Number(t.attempts) || 0, max_attempts: Number(t.max_attempts) || 0, comfy_prompt_id: t.comfy_prompt_id || '',
+      message: t.message || '', error: t.error || '',
+      conversation_id: t.conversation_id || '', conversation_title: t.conversation_title || '',
+      created_at: Number(t.created_at) || 0, claimed_at: Number(t.claimed_at) || 0, produced_at: Number(t.produced_at) || 0,
+      verified_at: Number(t.verified_at) || 0, finished_at: Number(t.finished_at) || 0,
+      cancelled_at: Number(t.cancelled_at) || 0, updated_at: Number(t.updated_at) || 0,
+      artifacts: Array.isArray(t.artifacts) ? t.artifacts : [],
+    },
+    timings,
+    feedback,
+    wake: { wake_status: t.wake_status || '', wake_detail: t.wake_detail || '', woken_at: Number(t.woken_at) || 0 },
+  };
+}
+
 async function readBody(req, limit = 32 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -788,6 +859,25 @@ async function handleApi(req, res, url) {
   }
   /* ---------- 环境部署指令：serv 下发 → worker 拉取执行 ---------- */
   /* ---------- 任务预计完成时间（ETA）查询：按任务 id / worker / instance / prompt_id ---------- */
+  // 任务执行反馈（任何状态，含已完成）：队列时间线/耗时 + worker record 阶段/步耗/GPU 摘要
+  {
+    const fbM = route.match(/^\/api\/queue-tasks\/by-no\/(\d+)\/feedback$/);
+    if (fbM && req.method === 'GET') {
+      try {
+        const t = await taskStore.getQueueTaskByNo(Number(fbM[1]));
+        if (!t) return sendJson(res, 404, { ok: false, error: `任务编号不存在：${fbM[1]}` });
+        return sendJson(res, 200, await buildQueueTaskFeedback(t));
+      } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
+    }
+    const fbiM = route.match(/^\/api\/queue-tasks\/(\d+)\/feedback$/);
+    if (fbiM && req.method === 'GET') {
+      try {
+        const t = await taskStore.getQueueTask(Number(fbiM[1]));
+        if (!t) return sendJson(res, 404, { ok: false, error: `任务不存在：${fbiM[1]}` });
+        return sendJson(res, 200, await buildQueueTaskFeedback(t));
+      } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
+    }
+  }
   if (route === '/api/task-eta' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     const qid = Number(u.searchParams.get('id') || 0);
@@ -875,7 +965,7 @@ async function handleApi(req, res, url) {
       if (!items.length) {
         body.message = (task.status === 'running' || task.status === 'locked')
           ? '任务在队列中标记为运行，但未在当前快照中找到对应实例（可能 worker 离线或快照尚未刷新）'
-          : `任务状态为 ${task.status}，暂无预计完成时间`;
+          : `任务状态为 ${task.status}，暂无预计完成时间；已完成任务的执行耗时/每步数据请用 MCP 工具 get_task_feedback(task_no) 查询`;
       }
     } else if (!items.length) {
       body.message = '当前没有运行中的任务（或没有匹配的实例）';

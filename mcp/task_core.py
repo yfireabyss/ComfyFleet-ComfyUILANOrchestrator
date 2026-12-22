@@ -673,6 +673,17 @@ TOOLS = [
         },
     },
     {
+        "name": "get_task_feedback",
+        "description": "查询任务执行反馈（任何状态，含已完成）：队列时间线（排队/执行/校验/总耗时）、worker 落盘 record 的阶段耗时（phase_durations/phases）、每步耗时（step_durations/step_times，若有）或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake 状态；运行中任务会附带实时 ETA/进度。已完成任务的耗时请用本工具，不要用 get_task_eta 查已完成任务，也不要 ssh/翻 serv 日志或数据库。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_no": {"type": "string", "description": "队列编号 task_no（如 138 / '138' / '#138'）"},
+            },
+            "required": ["task_no"],
+        },
+    },
+    {
         "name": "get_task_eta",
         "description": "查询任务预计完成时间（ETA）。传 id 查单个队列任务；不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。",
         "inputSchema": {
@@ -1242,6 +1253,23 @@ def _call_tool(name, args):
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
             return _tool_result(json.dumps(_sanitize_queue_task(t), ensure_ascii=False))
+        if name == "get_task_feedback":
+            raw = args.get("task_no")
+            if raw in (None, ""):
+                raise ValueError("task_no is required")
+            no = _parse_task_no(raw)
+            try:
+                out = _serv("GET", f"/api/queue-tasks/by-no/{no}/feedback")
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result(body, True)
+            st = str((out.get("task") or {}).get("status") or "")
+            if st in ("pending", "locked", "running", "produced"):
+                try:
+                    out["eta"] = _serv("GET", f"/api/task-eta?task_no={no}")
+                except Exception as exc:
+                    out["eta_error"] = str(exc)
+            return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "get_task_eta":
             q = {}
             if args.get("task_no") not in (None, ""):

@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-11
-updated_at: 2026-12-22T12:45:00+08:00
+version: 2026.12.22-12
+updated_at: 2026-12-22T12:55:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -52,7 +52,11 @@ updated_at: 2026-12-22T12:45:00+08:00
 - job-mcp 把推送内容落盘到本地 `/home/fireabyss/job-mcp/object-info/`（`index.json` + 每实例 JSON），并在 agent 查询时从 serv 核对最新 sha/时间后按需刷新。
 - **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
 
-## 8. 更新方式（规约版本控制）
+## 8. 任务执行反馈（含已完成任务）
+- 需要任务耗时/每步数据/阶段/GPU 等执行反馈时，调用 MCP 工具 `get_task_feedback(task_no)`（任何状态都可查）：返回队列时间线（排队/执行/校验/总耗时）、`phase_durations`/`phases`、`step_durations`/`step_times`（有则给明细，无则给 `avg_step_seconds`）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake；运行中任务附带实时 ETA/进度。
+- **不要**用 `get_task_eta` 查已完成任务（它只管运行中任务的预计完成时间），也**不要**为此 ssh 翻 serv 日志/数据库。
+
+## 9. 更新方式（规约版本控制）
 - 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
 - 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
 - MCP 代码版本与规约文档版本分别独立控制。
