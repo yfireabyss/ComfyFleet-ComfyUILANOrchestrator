@@ -251,11 +251,16 @@ def _artifact_urls(task):
     tid = task.get("id")
     for a in (task.get("artifacts") or []):
         fn = str(a.get("filename") or a.get("name") or "")
+        rel = str(a.get("rel") or "")
+        if not rel and fn:
+            rel = f"{tid}/{fn}"  # 旧产物仍按 id 目录
         u = str(a.get("url") or "")
-        if not u and fn:
-            u = f"{SERV.rstrip('/')}/api/artifacts/{tid}/{urllib.parse.quote(fn)}"
-        # 队列产物在 t430 的落盘路径：/var/comfyfleet/artifacts/<任务id>/<文件名>
-        path = f"/var/comfyfleet/artifacts/{tid}/{fn}" if fn else ""
+        if not u and rel:
+            u = f"/api/artifacts/{rel}"
+        if u.startswith("/"):
+            u = SERV.rstrip("/") + u
+        # 队列产物在 t430 的落盘路径：/var/comfyfleet/artifacts/<rel>
+        path = f"/var/comfyfleet/artifacts/{rel}" if rel else ""
         piece = fn or '产物'
         if path: piece += f"（t430 路径 {path}；scp t430:{path} . 或 ssh t430 'cat {path}'；curl -s {u} -o {fn}）"
         elif u: piece += f"（curl -s {u} -o 文件名）"

@@ -263,6 +263,13 @@ function taskNoLabel(t) {
   return n ? '#' + String(n).padStart(3, '0') : '';
 }
 
+/** 新产物目录：tasks/<三位队列编号>-<task_uid>（不暴露数据库 id；task_no 循环也不冲突）。 */
+function artifactDirName(t) {
+  const no = String(Number(t && t.task_no) || 0).padStart(3, '0');
+  const uid = String((t && t.task_uid) || '').replace(/[^\w.\-]/g, '');
+  return no + (uid ? '-' + uid : '');
+}
+
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1222,8 +1229,15 @@ async function handleApi(req, res, url) {
         const taskId = Number(b?.task_id || 0);
         const name = path.basename(String(b?.name || ''));
         if (!taskId || !name) return sendJson(res, 400, { error: '参数不全' });
-        const file = path.join(ARTIFACT_ROOT, String(taskId), name);
-        try { fs.unlinkSync(file); } catch { /* 文件可能已丢 */ }
+        const task = await taskStore.getQueueTask(taskId);
+        const art = (task?.artifacts || []).find((a) => (a.name === name || a.filename === name));
+        const rel = art && art.rel ? String(art.rel) : '';
+        if (rel) {
+          const base = path.join(ARTIFACT_ROOT, 'tasks');
+          const file = path.resolve(base, rel.replace(/^tasks\//, ''));
+          if (file.startsWith(base + path.sep)) { try { fs.unlinkSync(file); } catch { /* 可能已丢 */ } }
+        }
+        try { fs.unlinkSync(path.join(ARTIFACT_ROOT, String(taskId), name)); } catch { /* 旧路径 */ }
         try { fs.unlinkSync(path.join(ARTIFACT_ROOT, 'thumbs', String(taskId), name + '.jpg')); } catch { /* ignore */ }
         await taskStore.removeQueueArtifact(taskId, name);
         return sendJson(res, 200, { ok: true });
@@ -1388,7 +1402,10 @@ async function handleApi(req, res, url) {
         const name = String(u.searchParams.get('name') || '').replace(/[^\w.\-]/g, '_');
         if (!name) return sendJson(res, 400, { error: '缺少 name' });
         const raw = await readRawBody(req, 512 * 1024 * 1024);
-        const dir = path.join(ARTIFACT_ROOT, String(qid));
+        const task = await taskStore.getQueueTask(qid);
+        const dirName = artifactDirName(task || {});
+        const rel = path.posix.join('tasks', dirName, name);
+        const dir = path.join(ARTIFACT_ROOT, 'tasks', dirName);
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, name), raw);
         const list = await taskStore.addQueueArtifact(qid, {
@@ -1396,7 +1413,8 @@ async function handleApi(req, res, url) {
           kind: String(u.searchParams.get('kind') || ''), size: raw.length,
           subfolder: String(u.searchParams.get('subfolder') || ''),
           type: String(u.searchParams.get('type') || 'output'),
-          url: `/api/artifacts/${qid}/${encodeURIComponent(name)}`,
+          rel,
+          url: `/api/artifacts/tasks/${encodeURIComponent(dirName)}/${encodeURIComponent(name)}`,
         });
         return sendJson(res, 200, { ok: true, artifacts: list });
       }
@@ -1420,6 +1438,24 @@ async function handleApi(req, res, url) {
     const file = path.resolve(base, rel);
     if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法路径' });
     if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在（可能还在迁移中）' });
+    return;
+  }
+  // 新式产物路径：/api/artifacts/tasks/<三位编号>-<task_uid>/<文件名>
+  if (route.startsWith('/api/artifacts/tasks/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    const rest = route.slice('/api/artifacts/tasks/'.length);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return sendJson(res, 400, { error: '非法产物路径' });
+    let dirName = '', name = '';
+    try {
+      dirName = decodeURIComponent(rest.slice(0, slash));
+      name = decodeURIComponent(rest.slice(slash + 1));
+    } catch { return sendJson(res, 400, { error: '非法产物路径' }); }
+    if (!/^[\w.\-]+$/.test(dirName)) return sendJson(res, 400, { error: '非法产物路径' });
+    name = path.basename(name);
+    const base = path.join(ARTIFACT_ROOT, 'tasks', dirName);
+    const file = path.join(base, name);
+    if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法产物路径' });
+    if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在' });
     return;
   }
   if (route.startsWith('/api/artifacts/') && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -2377,7 +2413,7 @@ function serveStatic(req, res, url, apiToken = '') {
       // 页面自动下发 token：注入 window.__CF_TOKEN__ + Set-Cookie（同源 fetch/EventSource/media 自动带 Cookie）
       out = Buffer.from(String(data).replace('<head>', `<head><script>window.__CF_TOKEN__=${JSON.stringify(apiToken)};</script>`), 'utf8');
       headers['Content-Length'] = out.length;
-      headers['Set-Cookie'] = `cf_token=${apiToken}; Path=/; SameSite=Lax`;
+      headers['Set-Cookie'] = `cf_token=${apiToken}; Path=/; SameSite=Lax; Max-Age=31536000`;
     }
     res.writeHead(200, headers);
     res.end(out);

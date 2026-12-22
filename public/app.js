@@ -304,6 +304,15 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+/** 给本地 /api/ 媒体/下载链接带上 token（<img>/<video>/<a download> 不会走 fetch 的 header；
+ *  cookie 不可用或被拦截时也能正常加载产物）。 */
+function withToken(url) {
+  const u = String(url || '');
+  if (!u || !window.__CF_TOKEN__) return u;
+  if (!u.startsWith('/api/') && !u.startsWith(location.origin + '/api/')) return u;
+  return u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(window.__CF_TOKEN__);
+}
+
 // ─────────────────────────────────────────────── 主题
 
 function applyTheme(theme) {
@@ -1710,7 +1719,7 @@ function renderQueueTasks() {
     const previewBtn = ((it.artifacts || []).length && (isQ ? ['verified', 'produced', 'running'].includes(st) : ['done', 'verified'].includes(st)))
       ? `<button class="btn-tiny" data-action="preview-task-artifacts" data-task-kind="${row.kind}" data-task-id="${it.id}">预览产物</button>` : '';
     const arts = isQ ? (it.artifacts || []).map((a) =>
-      `<a class="underline" href="${esc(a.url || '')}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
+      `<a class="underline" href="${esc(withToken(a.url || ''))}" target="_blank" rel="noopener">${esc(a.filename || a.name)}</a>`).join(' ') : '';
     const hasBtns = !!(previewBtn || canRetry || live);
     return `<div class="overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
       <div class="min-w-0 px-2 py-1.5" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
@@ -1756,7 +1765,7 @@ function initDateDefaults() {
 }
 
 function productUrl(it) {
-  if (it.url) return it.url;   // queue：/api/artifacts/<id>/<name>；legacy：/api/artifacts/legacy/<path>（t430 统一存储）
+  if (it.url) return withToken(it.url);   // queue：/api/artifacts/...；legacy：/api/artifacts/legacy/<path>（t430 统一存储）
   if (it.source === 'queue') return '';
   return outputUrl(it.worker, it.instance, { filename: it.filename, subfolder: it.subfolder || '', type: it.type || 'output', kind: it.kind });
 }
@@ -1803,11 +1812,11 @@ function renderProducts() {
     const isImg = extImg || (!extVid && !extAud && (kind === 'images' || kind === 'gifs'));
     const isAud = extAud || (!extVid && !extImg && kind === 'audio');
     // 卡片只放预览本体（点击打开原文件），信息能省就省
-    if (url && isImg) { const src = it.thumb || url;
+    if (url && isImg) { const src = withToken(it.thumb || url);
       // 点击图片 → 页内弹窗预览（带「关闭」按钮和「下载」），不再开新标签裸图
       return `<button type="button" ${pidAttr} data-action="product-image" title="${esc(fn)}" class="block w-full overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" /></button>`; }
     if (url && isVid) {
-      const thumb = it.thumb || '';
+      const thumb = withToken(it.thumb || '');
       const poster = thumb
         ? `<img src="${esc(thumb)}" loading="lazy" alt="" class="w-full object-cover" style="max-height:240px" onerror="this.style.display='none'" />`
         : `<video src="${esc(url)}" preload="metadata" muted playsinline class="pointer-events-none w-full object-contain" style="max-height:240px"></video>`;
@@ -1922,7 +1931,7 @@ function openArtifactModal(task) {
   if (!arts.length) { body.innerHTML = '<p class="text-[12px] text-ios-gray">没有产物。</p>'; }
   else {
     body.innerHTML = arts.map((a) => {
-      const url = a.url || '';
+      const url = withToken(a.url || '');
       const fn = a.filename || a.name || '';
       const isVid = /\.(mp4|webm|mov|mkv)$/i.test(fn) || a.kind === 'videos';
       const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(fn) || a.kind === 'images' || a.kind === 'gifs';
@@ -1948,6 +1957,7 @@ function closeArtifactModal() {
 function openPlayModal(url, name) {
   const modal = $('#play-modal');
   const video = $('#play-modal-video');
+  url = withToken(url);
   if (!modal || !video || !url) return;
   const open = $('#play-modal-open'); if (open) open.href = url;
   const dl = $('#play-modal-download'); if (dl) { dl.href = url; dl.setAttribute('download', name || 'video.mp4'); }
