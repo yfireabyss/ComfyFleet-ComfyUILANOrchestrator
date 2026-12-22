@@ -1199,8 +1199,40 @@ def _call_tool(name, args):
             prompt = args.get("prompt")
             if not prompt:
                 raise ValueError("prompt is required")
-            # H3 视频步数默认限制为官方允许的最少档（turbo 4/8、无 turbo 12）；超限拒绝
-            _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
+            # 提交链路统一预检：H3 步数/LoRA 规则 + serv 的 object_info（模型/节点/连线类型）
+            # 两类错误合并后一次返回，避免 agent 修完一个又撞下一个（挤牙膏）。
+            all_problems = []
+            try:
+                _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
+            except ValueError as _he:
+                all_problems.append(str(_he))
+            if args.get("validate") is not False:
+                try:
+                    _vq = {}
+                    if args.get("instance"): _vq["instance"] = args["instance"]
+                    if args.get("task_kind"): _vq["task_kind"] = args["task_kind"]
+                    _vr = _serv("POST", "/api/validate-prompt" + (("?" + urllib.parse.urlencode(_vq)) if _vq else ""),
+                                {"prompt": prompt, "instance": args.get("instance") or "", "task_kind": args.get("task_kind") or ""})
+                    if isinstance(_vr, dict) and not _vr.get("ok"):
+                        _detail = _vr.get("detail") or ""
+                        if not _detail:
+                            _parts = []
+                            for _e in (_vr.get("errors") or []): _parts.append(f"{_e.get('node')}:{_e.get('class_type')}.{_e.get('input')}={_e.get('value')}")
+                            for _e in (_vr.get("missing_nodes") or []): _parts.append(f"缺节点 {_e.get('node')}:{_e.get('class_type')}")
+                            for _e in (_vr.get("type_errors") or []): _parts.append(f"{_e.get('node')}.{_e.get('input')} 期望{_e.get('expected')} 收到{_e.get('received')}")
+                            _detail = "; ".join(_parts)
+                        all_problems.append("工作流预检失败：" + _detail)
+                except urllib.error.HTTPError as _ve:
+                    try:
+                        _vb = json.loads(_ve.read().decode("utf-8", "replace") or "{}")
+                        all_problems.append("工作流预检失败：" + str(_vb.get("detail") or _vb.get("error") or _ve))
+                    except Exception:
+                        all_problems.append("工作流预检失败（HTTP " + str(_ve.code) + "）")
+                except Exception as _ve:
+                    all_problems.append("工作流预检异常：" + str(_ve))
+            if all_problems:
+                return _tool_result(json.dumps({"ok": False, "error": "提交前预检未通过（已按当前规约与 object_info 检测，未入队）：\n- " + "\n- ".join(all_problems),
+                                                "hint": "请按以上问题一次性修正工作流后重新 submit_task；确需跳过预检传 validate=false（H3 规则仍生效，除非 allow_no_turbo/allow_high_steps）"}, ensure_ascii=False), True)
             conv = str(args.get("conversation_id") or "").strip()
             conv_title = str(args.get("conversation_title") or "").strip()
             if conv and not conv_title:
