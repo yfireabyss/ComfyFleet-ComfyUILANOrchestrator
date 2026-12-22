@@ -1426,6 +1426,26 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { tasks: r.tasks, total: r.total });
     } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }
   }
+  // 独立预检：只检测不入库（MCP validate_workflow 用）。agent 构建/改完工作流后先调用，修好再提交。
+  if (route === '/api/validate-prompt' && req.method === 'POST') {
+    const b = await readBody(req, 64 * 1024 * 1024);
+    try {
+      if (!b?.prompt) return sendJson(res, 400, { ok: false, error: '缺少 prompt' });
+      const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
+      let inst = String(b.instance || b.target_instance || '').trim();
+      if (!inst) {
+        if (['image', 'tts', 'asr'].includes(kind)) inst = '4060';
+        else {
+          const idx = await taskStore.listComfyObjectInfoIndex();
+          inst = ((idx || []).find((x) => x.instance === '5060ti') || (idx || []).find((x) => x.instance === '4070') || (idx || [])[0] || {}).instance || '';
+        }
+      }
+      const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, inst);
+      return sendJson(res, 200, { ...r, task_kind: kind, instance: inst,
+        checked_at: Date.now(),
+        hint: r.ok ? '预检通过，可以提交' : '预检未通过：请按 errors/missing_nodes/type_errors 修正后重新预检或提交' });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
+  }
   if (route === '/api/queue-tasks' && req.method === 'POST') {
     const b = await readBody(req, 64 * 1024 * 1024);
     try {

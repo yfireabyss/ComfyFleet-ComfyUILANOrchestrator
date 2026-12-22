@@ -585,6 +585,19 @@ def _validate_loop():
 
 TOOLS = [
     {
+        "name": "validate_workflow",
+        "description": "提交前预检工作流（只检测不入库）：用 worker 上报的 /object_info 检查模型是否存在、节点是否安装、连线类型是否匹配（如 VIDEO 接到 IMAGE 口）。构建/修改工作流后、正式 submit_task 前先调用，返回 ok=false 时按 errors/missing_nodes/type_errors 修正后再提交，避免任务入队后到 ComfyUI 才 400。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "object", "description": "ComfyUI API 格式的完整工作流对象"},
+                "instance": {"type": "string", "description": "可选：按实例校验（4060/4070/5060ti）；不填则按 task_kind 自动推断"},
+                "task_kind": {"type": "string", "description": "可选：image/tts/asr/video_short/video_long，用于自动推断校验实例"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
         "name": "submit_task",
         "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
         "inputSchema": {
@@ -1166,6 +1179,22 @@ def _tool_result(text, is_error=False):
 
 def _call_tool(name, args):
     try:
+        if name == "validate_workflow":
+            prompt = args.get("prompt")
+            if not prompt:
+                raise ValueError("prompt is required")
+            q = {}
+            if args.get("instance"):
+                q["instance"] = args["instance"]
+            if args.get("task_kind"):
+                q["task_kind"] = args["task_kind"]
+            try:
+                out = _serv("POST", "/api/validate-prompt" + (("?" + urllib.parse.urlencode(q)) if q else ""),
+                            {"prompt": prompt, "instance": args.get("instance") or "", "task_kind": args.get("task_kind") or ""})
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result(body, True)
+            return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "submit_task":
             prompt = args.get("prompt")
             if not prompt:
