@@ -21,6 +21,7 @@
 四、启动时登记/心跳 serv；自动更新走 serv 签名清单（launcher.py/updater.py）
 """
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,8 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
+import queue as _queue
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +61,63 @@ def _job_root():
 SESSION_FILE = os.environ.get("CF_JOB_MCP_SESSION_FILE") or os.path.join(_job_root(), "dsh_session.json")
 _RUNNING = {}  # job id → {"proc": Popen}
 _LOCK = threading.Lock()
+
+# MCP Streamable HTTP 会话：initialize 发 Mcp-Session-Id，客户端后续请求带上。
+# 工具清单内容变化时（发布/升级，进程重启后天然为新清单）通过 GET /mcp SSE 推
+# notifications/tools/list_changed，让 DSH 的 mcp-client 无需重启即可刷新工具列表。
+_MCP_SESSIONS = {}          # sid -> {"created": ts, "sse": queue.Queue | None, "tools_sig": str}
+_MCP_SESSIONS_LOCK = threading.Lock()
+_MCP_SESSION_TTL = 86400     # 秒：超过一天无活动的会话清理
+
+
+def _tools_signature():
+    try:
+        names = sorted(str(t.get("name") or "") for t in (TOOLS + tc.TOOLS + st.TOOLS))
+        return hashlib.sha256(",".join(names).encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
+def _mcp_session_get(sid, touch=True):
+    if not sid:
+        return None
+    with _MCP_SESSIONS_LOCK:
+        rec = _MCP_SESSIONS.get(sid)
+        if rec and touch:
+            rec["at"] = time.time()
+        return rec
+
+
+def _mcp_session_new():
+    sid = uuid.uuid4().hex
+    with _MCP_SESSIONS_LOCK:
+        # 清理过期
+        now = time.time()
+        for k in [k for k, v in _MCP_SESSIONS.items() if now - (v.get("at") or 0) > _MCP_SESSION_TTL]:
+            _MCP_SESSIONS.pop(k, None)
+        _MCP_SESSIONS[sid] = {"created": now, "at": now, "sse": None, "tools_sig": _tools_signature()}
+    return sid
+
+
+def _mcp_notify_tools_changed():
+    """向所有已建 SSE 流的会话推送 tools/list_changed（发布新版后调用）。"""
+    sig = _tools_signature()
+    n = 0
+    msg = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}}
+    with _MCP_SESSIONS_LOCK:
+        for sid, rec in _MCP_SESSIONS.items():
+            if rec.get("tools_sig") == sig:
+                continue
+            rec["tools_sig"] = sig
+            q = rec.get("sse")
+            if q is not None:
+                try:
+                    q.put_nowait(msg)
+                    n += 1
+                except Exception:
+                    pass
+    return n
+
 _JOB_LOCK = threading.Lock()  # 固定会话：同一时刻只跑一个 DSH 会话（任务串行）
 
 
@@ -711,7 +771,7 @@ def _rpc(msg):
             pv = params.get("protocolVersion") or "2025-03-26"
             result = {
                 "protocolVersion": pv,
-                "capabilities": {"tools": {"listChanged": False}, "resources": {}},
+                "capabilities": {"tools": {"listChanged": True}, "resources": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": _version()},
             }
         elif method in ("ping",):
@@ -751,20 +811,58 @@ def _start_job(job, callback):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _json(self, code, obj):
+    def _json(self, code, obj, extra=None):
         b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send(code, b, "application/json; charset=utf-8")
+        self._send(code, b, "application/json; charset=utf-8", extra)
 
-    def _send(self, code, b, ctype):
+    def _send(self, code, b, ctype, extra=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, str(v))
         self.end_headers()
         self.wfile.write(b)
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n).decode("utf-8", "replace") if n else ""
+
+    def _session_id(self):
+        return (self.headers.get("Mcp-Session-Id") or "").strip()
+
+    def _mcp_sse_stream(self, sid):
+        """GET /mcp：SSE 流，推送 list_changed 通知 + 心跳。"""
+        q = _queue.Queue()
+        rec = _mcp_session_get(sid)
+        if rec is None:
+            return self._send(404, b"", "text/plain; charset=utf-8")
+        rec["sse"] = q
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            last_sig = rec.get("tools_sig") or ""
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    item = q.get(timeout=15)
+                    if item is None:
+                        break
+                    if isinstance(item, dict) and item.get("method") == "notifications/tools/list_changed":
+                        self.wfile.write(("data: " + json.dumps(item, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    else:
+                        self.wfile.write(b": heartbeat\n\n")
+                except _queue.Empty:
+                    self.wfile.write(b": heartbeat\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            rec["sse"] = None
 
     def _serve_product(self, raw_path):
         """GET /products/<YYYY/MM/DD/文件名>：从 MCP 产物缓存流式返回文件（支持 Range）。"""
@@ -833,11 +931,23 @@ class Handler(BaseHTTPRequestHandler):
                 running = list(_RUNNING.keys())
             return self._json(200, {"running": running})
         if path == "/mcp":
-            return self._send(405, b"", "text/plain; charset=utf-8")
+            sid = self._session_id()
+            if not sid or _mcp_session_get(sid) is None:
+                # 无会话的旧客户端：405 表示不支持 GET SSE（继续按 stateless 工作）
+                return self._send(405, b"", "text/plain; charset=utf-8")
+            return self._mcp_sse_stream(sid)
         return self._json(404, {"error": "not found"})
 
     def do_DELETE(self):
         if self.path.split("?")[0].rstrip("/") == "/mcp":
+            sid = self._session_id()
+            if sid:
+                with _MCP_SESSIONS_LOCK:
+                    rec = _MCP_SESSIONS.get(sid)
+                    if rec and rec.get("sse") is not None:
+                        try: rec["sse"].put_nowait(None)
+                        except Exception: pass
+                    _MCP_SESSIONS.pop(sid, None)
             return self._send(200, b"", "text/plain; charset=utf-8")
         return self._json(404, {"error": "not found"})
 
@@ -850,15 +960,28 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32700, "message": "parse error"}})
+            sid = self._session_id()
+            rec = _mcp_session_get(sid) if sid else None
+            # initialize 新建会话并在响应头回传 Mcp-Session-Id；后续请求带会话则校验
+            is_init = (data.get("method") == "initialize") if isinstance(data, dict) else any(
+                isinstance(m, dict) and m.get("method") == "initialize" for m in data)
+            if is_init:
+                sid = _mcp_session_new()
+                rec = _mcp_session_get(sid)
+            elif sid and rec is None:
+                # 未知会话（典型：job-mcp 重启后 DSH 仍持旧 sid）→ 404 触发 SDK 重连并重新 tools/list
+                return self._json(404, {"jsonrpc": "2.0", "id": None,
+                                        "error": {"code": -32001, "message": "Session not found（服务端已重启，请重连）"}})
+            extra = {"Mcp-Session-Id": sid} if sid else {}
             if isinstance(data, list):
                 out = [r for r in (_rpc(m) for m in data) if r is not None]
                 if not out:
-                    return self._send(202, b"", "text/plain; charset=utf-8")
+                    return self._send(202, b"", "text/plain; charset=utf-8", extra)
                 return self._json(200, out)
             resp = _rpc(data)
             if resp is None:
-                return self._send(202, b"", "text/plain; charset=utf-8")
-            return self._json(200, resp)
+                return self._send(202, b"", "text/plain; charset=utf-8", extra)
+            return self._json(200, resp, extra)
         if path == "/job":
             try:
                 body = json.loads(self._body() or "{}")
