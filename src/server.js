@@ -1433,7 +1433,7 @@ async function handleApi(req, res, url) {
       const t = await taskStore.createQueueTask({
         prompt: b.prompt, target_worker: b.target_worker || '', target_instance: b.target_instance || '',
         conversation_id: b.conversation_id || '', conversation_title: b.conversation_title || '', source: b.source || 'api',
-        title: b.title || '', message: b.message || '', max_attempts: b.max_attempts,
+        title: b.title || '', title_auto: !!b.title_auto, message: b.message || '', max_attempts: b.max_attempts,
         task_id: b.task_id || b.task_uid || '',
         task_kind: b.task_kind || '',
         });

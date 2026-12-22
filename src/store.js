@@ -1133,6 +1133,8 @@ export async function createQueueTask(p) {
     title = ({ image: '图片生成', tts: '语音生成', asr: '语音识别', video_short: '短视频生成', video_long: '视频生成' })[String(taskKind || '')] || '生成内容';
   }
   title = title.slice(0, 180);
+  // 自动从 prompt 提取的标题常重名（如多个「黄昏雨后城市峡谷·FPV视频」）——加队列号后缀区分
+  if (p.title_auto && taskNo) title = `${title} #${taskNo}`.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
   // 两者会自相矛盾导致任务永远匹配不到；此时以规约为准，忽略 target_worker。
   const targetWorker = roleInst ? '' : String(p.target_worker || '').trim();

@@ -594,7 +594,7 @@ TOOLS = [
                 "target_worker": {"type": "string", "description": "可选：指定 worker 名"},
                 "target_instance": {"type": "string", "description": "可选，通常留空：serv 按任务类型/工作流自动派卡（规则见 get_rules），填错也会按类型纠正；只有必须指定某张卡的特殊情况才填"},
                 "task_kind": {"type": "string", "description": "可选，通常留空：serv 从工作流自动识别并按现行规约派卡（见 get_rules）；只有自动识别不准时才手动填"},
-                "title": {"type": "string", "description": "任务名称（必须说明任务内容/用途，如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」「S03 片段」；agent 应主动提供；禁止 UUID/哈希/纯编号/任务ID、对话标题或「图片任务」「视频任务」等占位。缺失/UUID/占位时 MCP 会从 prompt 内容自动提取可读名称）"},
+                "title": {"type": "string", "description": "任务名称（必须说明任务内容/用途，如「男孩打拳 v010 第2版」「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」「S03 片段」，有段号务必带上如「S03 片段」；agent 应主动提供；禁止 UUID/哈希/纯编号/任务ID、对话标题或「图片任务」「视频任务」等占位。缺失/UUID/占位时 MCP 会从 prompt 内容自动提取可读名称，并加队列号后缀区分同名任务）"},
                 "task_id": {"type": "string", "description": "任务唯一识别码（可选；不填 serv 自动生成 T-YYYYMMDD-xxxxxx）"},
                 "message": {"type": "string", "description": "备注（可选）"},
                 "conversation_id": {"type": "string", "description": "提交任务的 DSH 会话 id（完成后唤醒它；只存数据库，界面不显示）"},
@@ -1177,7 +1177,8 @@ def _call_tool(name, args):
                 conv_title = _resolve_conversation_title(conv)
             # 任务名称应说明内容；旧客户端 UUID/占位/缺失时从 prompt 内容提取可读名称（不拒绝，避免死结）
             title_raw = str(args.get("title") or "").strip()
-            if _looks_like_placeholder_title(title_raw, conv_title):
+            title_auto = _looks_like_placeholder_title(title_raw, conv_title)
+            if title_auto:
                 title = _derive_content_title(prompt, args.get("task_kind") or "")
             else:
                 title = title_raw[:180]
@@ -1188,6 +1189,7 @@ def _call_tool(name, args):
                 "target_instance": args.get("target_instance") or "",
                 "task_kind": args.get("task_kind") or "",
                 "title": title[:180],
+                "title_auto": bool(title_auto),
                 "message": msg,
                 "conversation_id": conv,
                 "conversation_title": conv_title[:180],
