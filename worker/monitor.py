@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
 import re
 import secrets
 import sys
@@ -694,6 +695,31 @@ def health():
         "comfy": len(TRACKERS),
         "input": INPUT_DIR_STATUS,
     }
+
+
+@app.get("/interop-check")
+def interop_check():
+    """检查 WSL interop（调用 Windows exe）是否正常。
+
+    interop 失效时 worker 无法重启 ComfyUI、也无法做确定性修复（pip 装模块）。
+    实测 2026-12-23 r9000p 出现过「所有 Windows exe 调用报 Invalid argument」，
+    根因是 /etc/wsl.conf 缺 [interop] enabled=true + 旧 interop socket 残留。
+    """
+    ok = False
+    detail = ""
+    try:
+        exe = "/mnt/c/Windows/System32/cmd.exe"
+        if os.path.exists(exe):
+            p = subprocess.run([exe, "/c", "echo", "interop_ok"], capture_output=True, timeout=15)
+            ok = b"interop_ok" in (p.stdout or b"")
+            detail = (p.stdout or p.stderr or b"").decode("utf-8", "replace")[:200]
+        else:
+            detail = "找不到 cmd.exe（非 WSL 或未挂载 /mnt/c）"
+    except Exception as exc:
+        detail = str(exc)[:200]
+    return {"ok": ok, "detail": detail,
+            "hint": ("interop 失效：补 /etc/wsl.conf 的 [interop] enabled=true 并 wsl --shutdown 重启 WSL。"
+                     "ComfyUI 不受影响（由 Windows 计划任务管，watchdog 会自动拉起）") if not ok else ""}
 
 
 @app.post("/deterministic-fix")

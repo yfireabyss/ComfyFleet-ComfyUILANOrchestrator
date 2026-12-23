@@ -118,6 +118,21 @@ def install_missing_modules(packages, python_exe):
     return False, (out + "\n[验证] " + vout)[-1200:]
 
 
+def _to_wsl_path(p):
+    r"""Windows 路径 → WSL 路径（E:\x\y → /mnt/e/x/y）。已是 WSL 路径就原样返回。"""
+    p = str(p or "").replace("\\", "/")
+    if len(p) > 2 and p[1] == ":" and p[0].isalpha():
+        return "/mnt/" + p[0].lower() + p[2:]
+    return p
+
+
+def _exists(p):
+    """路径是否存在（Windows 路径要先转成 WSL 路径再判）。"""
+    if not p:
+        return False
+    return os.path.exists(p) or os.path.exists(_to_wsl_path(p))
+
+
 def guess_python_exe(instance_dir):
     """实例配置里没写 python 时，从 ComfyUI 目录推断。
 
@@ -126,7 +141,7 @@ def guess_python_exe(instance_dir):
     d = str(instance_dir or "").replace("\\", "/")
     for cand in (f"{d}/venv/Scripts/python.exe", f"{d}/.venv/Scripts/python.exe",
                  f"{d}/python_embeded/python.exe"):
-        if os.path.exists(cand):
+        if _exists(cand):
             return cand
     return ""
 
@@ -163,7 +178,7 @@ def try_fix(error_text, python_exe, instance_dir=""):
         # 回退到 worker 的默认 Windows python（ComfyUI 常用它；
         # 同一台主机的多个 ComfyUI 实例共用这套依赖，装包对它们都生效）
         exe = str(os.environ.get("CF_WIN_PYTHON") or "/mnt/e/06-Python/venv/Scripts/python.exe")
-    if not exe or not os.path.exists(exe):
+    if not exe or not _exists(exe):
         return {"handled": True, "ok": False, "action": "pip install " + " ".join(pkgs),
                 "detail": f"找不到可用的 python（尝试过 {python_exe} / {guess_python_exe(instance_dir)} / 默认路径）"}
     ok, out = install_missing_modules(pkgs, exe)
