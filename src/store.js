@@ -2553,6 +2553,21 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
     }
     return null;
   };
+  // 连线槽位索引必须是整数：ComfyUI 的 validate_inputs 里 `r[val[1]]` 直接用它做元组索引，
+  // 写成字符串（["1","0"]）会抛 "tuple indices must be integers or slices, not str"。
+  // 实测 2026-12-23：#289~#292 全是这个格式问题，工作流根本进不了队列。
+  const slotErrors = [];
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    for (const [key, val] of Object.entries(node.inputs || {})) {
+      if (!Array.isArray(val) || val.length !== 2) continue;
+      if (typeof val[0] !== 'string') continue;
+      if (typeof val[1] === 'number' && Number.isInteger(val[1]) && val[1] >= 0) continue;
+      slotErrors.push({ node: nid, class_type: ct, input: key, value: JSON.stringify(val),
+        reason: `连线槽位索引必须是整数，实际是 ${typeof val[1]}（${JSON.stringify(val[1])}）` });
+    }
+  }
   for (const [nid, node] of Object.entries(promptObj)) {
     if (!node || typeof node !== 'object') continue;
     const ct = String(node.class_type || '');
@@ -2569,7 +2584,7 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
         received: gotType, source_node: val[0], source_slot: val[1], source_class: promptObj[val[0]]?.class_type || '' });
     }
   }
-  return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0,
-    errors, missing_nodes: missingNodes, type_errors: typeErrors,
+  return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0 && slotErrors.length === 0,
+    errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }

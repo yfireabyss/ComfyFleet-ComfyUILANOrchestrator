@@ -1464,9 +1464,14 @@ async function handleApi(req, res, url) {
         }
       }
       const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, inst);
+      const bad = (r.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
+      const miss = (r.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
+      const badType = (r.type_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input} 期望${e.expected} 但来源${e.source_node}(${e.source_class})是${e.received}`).join('; ');
+      const badSlot = (r.slot_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value} ${e.reason}`).join('; ');
       return sendJson(res, 200, { ...r, task_kind: kind, instance: inst,
+        detail: [bad, miss, badType, badSlot].filter(Boolean).join(' | '),
         checked_at: Date.now(),
-        hint: r.ok ? '预检通过，可以提交' : '预检未通过：请按 errors/missing_nodes/type_errors 修正后重新预检或提交' });
+        hint: r.ok ? '预检通过，可以提交' : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
     } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
   }
   if (route === '/api/queue-tasks' && req.method === 'POST') {
@@ -1497,9 +1502,11 @@ async function handleApi(req, res, url) {
             const bad = (vr.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
             const miss = (vr.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
             const badType = (vr.type_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input} 期望${e.expected} 但来源${e.source_node}(${e.source_class})是${e.received}`).join('; ');
+            const badSlot = (vr.slot_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value} ${e.reason}`).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
               invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
-              detail: [bad, miss, badType].filter(Boolean).join(' | '),
+              slot_errors: vr.slot_errors || [],
+              detail: [bad, miss, badType, badSlot].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }
