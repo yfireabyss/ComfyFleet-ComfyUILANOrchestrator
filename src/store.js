@@ -1429,8 +1429,9 @@ export async function claimQueueTask(worker, instance, opts = {}) {
     //   · 能力过滤：只领自己声明能承接的 task_kind
     const allowOverflow = opts && opts.allowOverflow4060 ? 1 : 0;
     // 4060 在大卡还空闲时先不领视频任务（大卡优先；大卡都忙了才轮到 4060 接低分辨率视频）
+    // 同上：显式指定 4060 的任务不受「大卡空闲时 4060 不领视频」限制
     const excludeVideoCond = (opts && opts.excludeVideoKinds)
-      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long'))"
+      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long') OR target_instance = '4060')"
       : '';
     const [rows] = await conn.query(
       `SELECT * FROM queue_tasks
@@ -1449,6 +1450,9 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                       AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
               AND NOT (target_instance = '4060'))
+         -- 显式指定 4060 的任务（如能力边界测试）只允许 4060 领：大卡空闲时也不许溢出接走，
+         -- 否则「显式指定」就失去意义（实测 #342 被空闲的 5060ti 抢走）
+         AND NOT (target_instance = '4060' AND ? <> '4060')
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
@@ -1458,7 +1462,8 @@ export async function claimQueueTask(worker, instance, opts = {}) {
          created_at ASC, id ASC
        LIMIT 20 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
-       ...kindArgs, Number(caps?.vram_gb) || 0, Number(caps?.vram_gb) || 0, String(instance || ''), String(instance || '')]);
+       ...kindArgs, Number(caps?.vram_gb) || 0, Number(caps?.vram_gb) || 0, String(instance || ''), String(instance || ''),
+       String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
@@ -2678,8 +2683,9 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     const vram = Number(info.vram_gb) || Number(caps?.vram_gb) || 0;
     const allowOverflow = info && info.allowOverflow4060 ? 1 : 0;
     // 同 claim：4060 在大卡还空闲时不领视频任务
+    // 4060 在大卡空闲时不抢视频任务；但**显式指定 4060** 的任务（能力边界测试）不在此限
     const excludeVideoCond = (info && info.excludeVideoKinds)
-      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long'))"
+      ? "AND (task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long') OR target_instance = '4060')"
       : '';
     const [rows] = await conn.query(
       `SELECT * FROM queue_tasks
@@ -2698,6 +2704,9 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                       AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
               AND NOT (target_instance = '4060'))
+         -- 显式指定 4060 的任务（如能力边界测试）只允许 4060 领：大卡空闲时也不许溢出接走，
+         -- 否则「显式指定」就失去意义（实测 #342 被空闲的 5060ti 抢走）
+         AND NOT (target_instance = '4060' AND ? <> '4060')
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
@@ -2707,7 +2716,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
          created_at ASC, id ASC
        LIMIT 50 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
-       ...kindArgs, vram, vram, String(instance || ''), String(instance || '')]);
+       ...kindArgs, vram, vram, String(instance || ''), String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;

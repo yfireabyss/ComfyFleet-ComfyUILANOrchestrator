@@ -29,6 +29,17 @@ if /mnt/c/Windows/System32/cmd.exe /c echo ok >/dev/null 2>&1; then
   exit 0
 fi
 
+# 先试最小自愈（2026-12-23 实测）：interop 失效时 /proc/sys/fs/binfmt_misc/WSLInterop
+# 常常是被内核丢了，把注册项补回来即可恢复，**不必重启 WSL**（重启会杀掉 worker）。
+if [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
+  echo ":WSLInterop:M::MZ::/init:PF" > /proc/sys/fs/binfmt_misc/register 2>/dev/null || true
+  if /mnt/c/Windows/System32/cmd.exe /c echo ok >/dev/null 2>&1; then
+    rm -f "$FLAG" 2>/dev/null || true
+    echo "SELF_HEALED_BINFMT（已补回 WSLInterop 注册，无需重启 WSL）"
+    exit 0
+  fi
+fi
+
 # 失效：写标记（内容含原因与时间，便于排查）
 {
   echo "time=$(date '+%F %T')"
