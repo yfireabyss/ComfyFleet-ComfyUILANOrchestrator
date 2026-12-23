@@ -88,6 +88,52 @@ def _serv(method, path, payload=None, timeout=20):
         return json.loads(body.decode("utf-8", "replace") or "{}") if body else {}
 
 
+# ── 提交台账：记录「本 MCP 实例提交过的任务 + 提交对话」。
+# 取消任务时用它核对「这个任务是不是这个对话提交的」——只靠 serv 里的 conversation_id
+# 不够：agent 若拿到别人的 conversation_id 就能冒充。台账是 MCP 自己的一手记录。
+# 台账放在 MCP 的根目录（不在 releases/ 里，更新版本不会丢）：
+# HERE = <根>/releases/<版本> 或 <根>/mcp → 取上两级就是根目录。
+LEDGER_PATH = os.environ.get("CF_TASK_LEDGER") or os.path.join(
+    os.path.dirname(os.path.dirname(HERE)), "submitted_tasks.jsonl")
+
+
+def _ledger_append(task_id, task_no, conversation_id, title=""):
+    """把一次成功提交记进台账（失败不影响提交本身）。"""
+    if not task_id:
+        return
+    rec = {"task_id": int(task_id), "task_no": int(task_no or 0),
+           "conversation_id": str(conversation_id or ""), "title": str(title or "")[:120],
+           "at": int(time.time() * 1000)}
+    try:
+        os.makedirs(os.path.dirname(LEDGER_PATH), exist_ok=True)
+        with open(LEDGER_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _ledger_find(task_id):
+    """在台账里找这个任务最近的一条记录（找不到返回 None）。"""
+    try:
+        if not os.path.exists(LEDGER_PATH):
+            return None
+        hit = None
+        with open(LEDGER_PATH, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if int(rec.get("task_id") or 0) == int(task_id):
+                    hit = rec          # 越靠后越新
+        return hit
+    except Exception:
+        return None
+
+
 def _post_json(url, payload, timeout=10):
     try:
         req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -651,6 +697,16 @@ TOOLS = [
             "task_no": {"type": "string", "description": "队列显示的三位编号（如 95 / \"#095\"），新任务统一用这个"},
             "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用，建议改用 task_no）"},
         }},
+    },
+    {
+        "name": "cancel_task",
+        "description": "取消**本对话提交**的队列任务（归属校验，跨对话会被拒绝）。必须同时给 task_no 与 conversation_id：MCP 会核对 serv 里该任务的归属对话、以及本地提交台账，只有「这个对话自己提交的任务」才允许取消。任务已被 worker 领取时会顺带下发取消指令到 ComfyUI 现场中断。",
+        "inputSchema": {"type": "object", "properties": {
+            "task_no": {"type": "string", "description": "队列显示的三位编号（如 95 / \"#095\"）"},
+            "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用，建议改用 task_no）"},
+            "conversation_id": {"type": "string", "description": "提交该任务时用的对话 id（与 submit_task 同一个值）；不匹配会被拒绝"},
+            "reason": {"type": "string", "description": "取消原因（可选，写进 serv 的审计日志）"},
+        }, "required": ["conversation_id"]},
     },
     {
         "name": "list_workers_capabilities",
@@ -1284,6 +1340,8 @@ def _call_tool(name, args):
                         print(f"[job-mcp] task #{_no} 自动关联对话 {conv}（{auto_title or '标题未解析'}）", flush=True)
                 except Exception as exc:
                     print(f"[job-mcp] 自动发现提交对话失败: {exc}", flush=True)
+            # 记进提交台账：cancel_task 时用它核对「这个任务是不是这个对话提交的」
+            _ledger_append(r.get("id"), r.get("task_no"), conv, title)
             out = dict(r)
             out.pop("id", None)
             n = out.get("task_no")
@@ -1439,7 +1497,52 @@ def _call_tool(name, args):
                 )
             return _tool_result(json.dumps(out, ensure_ascii=False), is_error=not out.get("ok", False))
         if name == "cancel_task":
-            return _tool_result("error: MCP 不提供取消队列任务（防止误取消他人任务）；请让用户在 队列 页面手动取消", True)
+            # 受限取消：只能取消「本对话提交」的任务。
+            # 两道校验：
+            #   ① 台账 —— 这个任务必须是本 MCP 实例经 submit_task 提交的，且台账里的提交对话 = 本次传入的对话
+            #   ② serv —— cancel-scoped 端点再核一次任务归属对话（防绕过 MCP 直调 serv）
+            conv = str(args.get("conversation_id") or "").strip()
+            if not conv:
+                return _tool_result("error: cancel_task 必须传 conversation_id（提交该任务时用的对话 id）；"
+                                    "取消受归属校验保护，没带对话 id 一律拒绝", True)
+            task_no = str(args.get("task_no") or "").strip().lstrip("#")
+            task_id = args.get("id")
+            try:
+                if task_no:
+                    t = _serv("GET", "/api/queue-tasks/by-no/" + urllib.parse.quote(task_no))
+                elif task_id:
+                    t = _serv("GET", "/api/queue-tasks/" + str(int(task_id)))
+                else:
+                    return _tool_result("error: 请给 task_no（或 id）与 conversation_id", True)
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result("error: 查任务失败：" + body, True)
+            if not t or not t.get("id"):
+                return _tool_result("error: 任务不存在：" + str(task_no or task_id), True)
+            owner = str(t.get("conversation_id") or "")
+            if not owner:
+                return _tool_result("error: 任务 " + str(t.get("number") or task_no) +
+                                    " 没有归属对话记录，不允许通过 MCP 取消；请让用户在 队列 页面手动取消", True)
+            if owner != conv:
+                return _tool_result("error: 只能取消本对话提交的任务（任务归属对话不一致）。"
+                                    "任务 " + str(t.get("number") or task_no) + " 属于别的对话", True)
+            rec = _ledger_find(t.get("id"))
+            if not rec:
+                return _tool_result("error: 任务 " + str(t.get("number") or task_no) +
+                                    " 不是本对话通过 submit_task 提交的（提交台账里没有它），不允许取消", True)
+            if str(rec.get("conversation_id") or "") != conv:
+                return _tool_result("error: 提交台账显示该任务属于别的对话，取消被拒绝", True)
+            try:
+                r = _serv("POST", "/api/queue-tasks/" + str(int(t.get("id"))) + "/cancel-scoped",
+                          {"conversation_id": conv, "reason": str(args.get("reason") or "")[:200]})
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace") or "{}"
+                return _tool_result("error: 取消被拒：" + body, True)
+            return _tool_result(json.dumps({
+                "ok": True, "task_no": t.get("task_no"), "number": t.get("number"),
+                "title": t.get("title"), "status": r.get("status"),
+                "cancel_command": r.get("cancel_command"),
+            }, ensure_ascii=False))
         raise ValueError(f"unknown tool: {name}")
     except Exception as exc:
         return _tool_result(f"error: {exc}", True)

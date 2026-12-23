@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-16
-updated_at: 2026-12-22T20:20:00+08:00
+version: 2026.12.22-17
+updated_at: 2026-12-22T20:50:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -11,6 +11,7 @@ updated_at: 2026-12-22T20:20:00+08:00
 ## 1. 任务提交
 - 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
 - **`validate_workflow(prompt, instance?, task_kind?)` 提交前预检**：构建/修改工作流后、正式 `submit_task` 前先调用，只检测不入库，用 worker 上报的 object_info 校验模型是否存在、节点是否安装、连线类型是否匹配（如 VIDEO 接到 IMAGE 口）。返回 `ok=false` 时按 `errors`/`missing_nodes`/`type_errors` 修正后再提交——不要提交后等验证失败才发现。
+- **取消任务用 `cancel_task(task_no, conversation_id, reason?)`**：只能取消**本对话提交**的任务。归属两道校验：① MCP 本地提交台账（这个任务必须是你经 submit_task 提交的）；② serv 的 `cancel-scoped` 端点再核一次任务归属对话。跨对话取消一律拒绝，没带 `conversation_id` 也拒绝。任务已被 worker 领取时会顺带下发取消指令到 ComfyUI 现场中断。
 - `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
 - `conversation_id` 填提交任务的 DSH 会话 id，任务完成会唤醒它。
 - **提交任务时必须给人类可读的对话标题 `conversation_title`**（如 `41-studio测试`）；`conversation_id` 只存数据库、界面不显示；MCP 会按 `conversation_id` 从 DSH 会话标题自动补全，agent 也可显式传 `conversation_title`。

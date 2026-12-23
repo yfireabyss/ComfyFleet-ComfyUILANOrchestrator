@@ -1538,7 +1538,7 @@ async function handleApi(req, res, url) {
     try { return sendJson(res, 200, { tasks: await taskStore.queueRunningTasksByWorker(u.searchParams.get('worker') || '') }); }
     catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
-  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel|result|verify|wake|conversation|artifact|retry))?$/);
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel-scoped|cancel|result|verify|wake|conversation|artifact|retry))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);
     const act = qtM[2] || '';
@@ -1547,6 +1547,30 @@ async function handleApi(req, res, url) {
         const t = await taskStore.getQueueTask(qid);
         if (!t) return sendJson(res, 404, { error: '任务不存在' });
         return sendJson(res, 200, t);
+      }
+      if (act === 'cancel-scoped' && req.method === 'POST') {
+        // 受限取消：必须带 conversation_id，且必须与任务提交对话一致。
+        // 给 MCP 用 —— agent 只能取消本对话提交的任务，不能取消别人的。
+        const cbody = await readBody(req).catch(() => ({}));
+        const conv = String(cbody?.conversation_id || '').trim();
+        if (!conv) return sendJson(res, 400, { error: '取消请求必须带 conversation_id（受限取消）' });
+        const before = await taskStore.getQueueTask(qid);
+        if (!before) return sendJson(res, 404, { error: '任务不存在' });
+        if (!before.conversation_id) {
+          return sendJson(res, 403, { error: '该任务没有归属对话记录，不允许通过受限通道取消；请让用户在 队列 页面手动取消' });
+        }
+        if (String(before.conversation_id) !== conv) {
+          console.log(`[cancel-denied] qid=${qid} owner=${before.conversation_id} requester=${conv}`);
+          return sendJson(res, 403, { error: '只能取消本对话提交的任务（任务归属对话不一致）' });
+        }
+        console.log(`[cancel-scoped] qid=${qid} title=${before.title || ''} owner=${conv} reason=${cbody?.reason || '-'}`);
+        const r = await taskStore.cancelQueueTask(qid);
+        if (!r) return sendJson(res, 404, { error: '任务不存在' });
+        if (r.status === 'withdrawn') {
+          notifyMcpConversation('queue_task', before.conversation_id,
+            `任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已被撤回。`);
+        }
+        return sendJson(res, 200, { ok: true, ...r });
       }
       if (act === 'cancel' && req.method === 'POST') {
         const cbody = await readBody(req).catch(() => ({}));
