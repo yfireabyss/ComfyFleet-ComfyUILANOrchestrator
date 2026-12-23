@@ -427,6 +427,40 @@ def _watchdog_loop():
 _OBJ_INFO_STATE = {}     # inst -> {online, last_at, busy}
 
 
+def _stable_object_info_bytes(obj):
+    """算 sha 用的稳定字节：抹掉 ComfyUI 里每次都会变的随机默认值。
+
+    实测「Cache Node」的 input.required.*.default 是随机数字后缀（如 "30604774_cache"），
+    不抹掉的话每次拉 /object_info 的 sha 都不同 → 变化检测永远为真。
+    这里只抹掉明显是随机数字串的 default 值，其余原样保留。
+    """
+    import re as _re
+    try:
+        doc = json.loads(json.dumps(obj))
+    except Exception:
+        return b""
+    _rand = _re.compile(r"^\d{4,}(_cache)?$")
+    for _ct, _spec in (doc or {}).items():
+        if not isinstance(_spec, dict):
+            continue
+        for _grp in ("input",):
+            _inp = _spec.get(_grp) or {}
+            if not isinstance(_inp, dict):
+                continue
+            for _side in ("required", "optional"):
+                _fields = _inp.get(_side) or {}
+                if not isinstance(_fields, dict):
+                    continue
+                for _k, _v in _fields.items():
+                    if not (isinstance(_v, list) and len(_v) >= 2 and isinstance(_v[1], dict)):
+                        continue
+                    _dflt = _v[1].get("default")
+                    if isinstance(_dflt, str) and _rand.match(_dflt.strip()):
+                        _v[1] = dict(_v[1])
+                        _v[1]["default"] = "<random>"
+    return json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")
+
+
 def _kick_object_info_probe(tracker):
     inst = getattr(tracker, "name", "")
     if not inst:
@@ -434,6 +468,13 @@ def _kick_object_info_probe(tracker):
     st = _OBJ_INFO_STATE.setdefault(inst, {"online": False, "last_at": 0.0, "busy": False})
     if st.get("busy"):
         return
+    # 时间窗去重：WS 打开回调与探测循环可能几乎同时触发（重启时实测会连报两次）。
+    # 10 秒内对同一实例只探测一次 —— 节点/模型清单在 ComfyUI 运行期间不会自己变。
+    now = time.time()
+    last_kick = st.get("last_kick") or 0.0
+    if now - last_kick < 10 and not st.get("force"):
+        return
+    st["last_kick"] = now
     st["busy"] = True
 
     def _run():
@@ -448,7 +489,10 @@ def _kick_object_info_probe(tracker):
             with urllib.request.urlopen(tracker.base_url.rstrip("/") + "/object_info", timeout=60) as r:
                 raw = r.read()
             obj = json.loads(raw.decode("utf-8", "replace") or "{}")
-            sha = hashlib.sha256(raw).hexdigest()
+            # sha 要稳定：ComfyUI 的「Cache Node」节点的默认值是**每次调用随机生成**的
+            # （如 "30604774_cache"），直接对原始字节算 sha 会导致每次上报都 changed=True，
+            # 变化检测形同虚设。算 sha 前把这类随机默认值抹平。
+            sha = hashlib.sha256(_stable_object_info_bytes(obj)).hexdigest()
             cfg = (comfy_restart._instances() or {}).get(inst) or {}
             payload = {
                 "worker": STATE.get("name") or "", "instance": inst, "host": socket.gethostname(),
@@ -482,8 +526,12 @@ def _object_info_probe_loop():
                     continue
                 st = _OBJ_INFO_STATE.setdefault(inst, {"online": False, "last_at": 0.0, "busy": False})
                 online = bool(getattr(t, "online", False))
-                # 启动/重连：online False→True；或长时间在线 30 分钟兜底一次
-                if online and (not st.get("online") or (now - (st.get("last_at") or 0)) > 1800):
+                # 上报时机：**只在 ComfyUI 启动/重连（online False→True）时上报一次**。
+                # 不做周期性兜底 —— 节点/模型清单在 ComfyUI 运行期间不会自己变，
+                # 周期重拉只是白白消耗 ComfyUI 的 /object_info（1931 个节点每次都要现算）。
+                # 若运行期间装了新节点/新模型：重启 ComfyUI 或重连 WS 即会重新上报；
+                # 只想刷新一次的话，可以调 worker 的手动刷新接口（见下）。
+                if online and not st.get("online"):
                     _kick_object_info_probe(t)
                 st["online"] = online
         except Exception as exc:
@@ -622,6 +670,27 @@ def health():
         "comfy": len(TRACKERS),
         "input": INPUT_DIR_STATUS,
     }
+
+
+@app.post("/refresh-object-info")
+def refresh_object_info():
+    """手动重新拉一次各实例的 /object_info 并上报 serv。
+
+    场景：ComfyUI 运行期间装了新节点/新模型（模型目录 mtime 变了，ComfyUI 那边
+    其实已经能列出来），但还没重启 —— 用这个接口刷新一次，serv/MCP 侧就能看到。
+    """
+    kicked = []
+    for t in TRACKERS:
+        inst = getattr(t, "name", "")
+        if not inst:
+            continue
+        st = _OBJ_INFO_STATE.setdefault(getattr(t, "name", ""), {"online": False, "last_at": 0.0, "busy": False})
+        st["force"] = True          # 手动刷新：绕过 10 秒时间窗
+        _kick_object_info_probe(t)
+        st.pop("force", None)
+        kicked.append(inst)
+    return {"ok": True, "kicked": kicked,
+            "note": "已触发重新探测，稍候查询 serv 的 object_info 是否 sha 变化"}
 
 
 @app.get("/metrics")

@@ -705,7 +705,7 @@ TOOLS = [
     },
     {
         "name": "get_object_info",
-        "description": "获取各 ComfyUI 实例最新的 /object_info（节点定义、必填/可选 inputs、可选模型枚举值等）。worker 在启动/ComfyUI 重启重连时探测并上报 serv，serv 记录并推送到 job-mcp 本地；每次调用会自动向 serv 核对最新版。agent 与 ComfyUI 隔离，构建/修改工作流前应先用本工具确认节点是否存在、必填 inputs 与可选模型。",
+        "description": "获取各 ComfyUI 实例的节点信息。**务必传 class_type**（如 class_type=MiniMaxH3ReferenceToVideo）拿该节点的完整输入 schema 与可选模型枚举；不传只返回节点类名清单（返回全量 JSON 有 12MB，会撑爆上下文）。要按关键词搜节点/模型（turbo LoRA、底模、续接节点）用 search_capabilities。数据由 worker 在启动/ComfyUI 重启重连时上报 serv，每次调用自动核对最新版。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -795,7 +795,7 @@ TOOLS = [
     },
     {
         "name": "get_task_feedback",
-        "description": "查询任务执行反馈（任何状态，含已完成）：队列时间线（排队/执行/校验/总耗时）、worker 落盘 record 的阶段耗时（phase_durations/phases）、每步耗时（step_durations/step_times，若有）或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake 状态；运行中任务会附带实时 ETA/进度。已完成任务的耗时请用本工具，不要用 get_task_eta 查已完成任务，也不要 ssh/翻 serv 日志或数据库。",
+        "description": "查询任务执行反馈（**任何状态，含已完成**）：队列时间线（排队/执行/校验/总耗时）、worker 落盘 record 的阶段耗时（phase_durations/phases）、每步耗时（step_durations/step_times，若有）或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake 状态；运行中任务会附带实时 ETA/进度。**查已完成任务的耗时明细用本工具**（不要用 get_task_eta 查已完成任务，也不要 ssh/翻 serv 日志或数据库）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -806,7 +806,7 @@ TOOLS = [
     },
     {
         "name": "get_task_eta",
-        "description": "查询任务预计完成时间（ETA）与执行反馈。传 task_no 查单个队列任务（运行中给 ETA/进度；已完成任务自动附带 completed_feedback：耗时/阶段/平均步耗/GPU/模型）；不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。",
+        "description": "查询**运行中**任务的预计完成时间（ETA）与进度。传 task_no 查单个，不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。**查已完成/失败任务的耗时明细、阶段耗时、平均步耗、GPU 用量，请用 get_task_feedback**（本工具对已结束任务只附带一份兼容性的 completed_feedback，内容与 get_task_feedback 重复）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1117,7 +1117,14 @@ def get_object_info_for_agent(worker=None, instance=None, class_type=None, class
             if missing:
                 item["missing"] = missing
         else:
-            item["object_info"] = obj
+            # ⚠ 不带 class_type 时**绝不能**返回全量 object_info：
+            # 1931 个节点 × 多实例的 JSON 有 12MB+，会直接撑爆 agent 上下文
+            # （实测无参调用返回 12,733,733 字符）。
+            # 默认只给摘要 + 节点类名清单；要某个节点的完整输入 schema 必须指定 class_type。
+            item["node_count"] = len(obj)
+            item["node_names"] = sorted(obj.keys())
+            item["hint"] = ("默认只返回节点类名清单。要某节点的完整输入 schema，"
+                             "请传 class_type=节点名；要按关键词找节点/模型，用 search_capabilities。")
         out.append(item)
     if not out:
         return {"ok": False, "error": "暂无 object_info（worker 尚未上报，或 worker/instance 过滤无匹配）", "items": []}
@@ -1309,6 +1316,7 @@ def _call_tool(name, args):
             # 提交链路统一预检：H3 步数/LoRA 规则 + serv 的 object_info（模型/节点/连线类型）
             # 两类错误合并后一次返回，避免 agent 修完一个又撞下一个（挤牙膏）。
             all_problems = []
+            _struct = {}          # 预检失败的结构化明细（错误文本之外一并返回）
             try:
                 _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
             except ValueError as _he:
@@ -1332,16 +1340,24 @@ def _call_tool(name, args):
                             for _e in (_vr.get("missing_files") or []): _parts.append(f"缺少参考素材 {_e.get('name')}（未登记也未在素材库）")
                             _detail = "; ".join(_parts)
                         all_problems.append("工作流预检失败：" + _detail)
+                        # 结构化一并带出 —— agent 不用从文本里抠，也能直接程序化处理
+                        _struct.update({k: (_vr.get(k) or []) for k in
+                                        ("errors", "missing_nodes", "type_errors", "slot_errors",
+                                         "no_output", "missing_files")})
                 except urllib.error.HTTPError as _ve:
                     try:
                         _vb = json.loads(_ve.read().decode("utf-8", "replace") or "{}")
                         all_problems.append("工作流预检失败：" + str(_vb.get("detail") or _vb.get("error") or _ve))
+                        _struct.update({k: (_vb.get(k) or []) for k in
+                                        ("errors", "missing_nodes", "type_errors", "slot_errors",
+                                         "no_output", "missing_files")})
                     except Exception:
                         all_problems.append("工作流预检失败（HTTP " + str(_ve.code) + "）")
                 except Exception as _ve:
                     all_problems.append("工作流预检异常：" + str(_ve))
             if all_problems:
                 return _tool_result(json.dumps({"ok": False, "error": "提交前预检未通过（已按当前规约与 object_info 检测，未入队）：\n- " + "\n- ".join(all_problems),
+                    **_struct,
                                                 "hint": "请按以上问题一次性修正工作流后重新 submit_task；确需跳过预检传 validate=false（H3 规则仍生效，除非 allow_no_turbo/allow_high_steps）"}, ensure_ascii=False), True)
             conv = str(args.get("conversation_id") or "").strip()
             conv_title = str(args.get("conversation_title") or "").strip()

@@ -1760,6 +1760,29 @@ async function handleApi(req, res, url) {
     if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在' });
     return;
   }
+  // 让 worker 重新拉一次 /object_info 并上报（ComfyUI 运行期间装了新节点/新模型时用）
+  if (route === '/api/worker/refresh-object-info' && req.method === 'POST') {
+    const b = await readBody(req).catch(() => ({}));
+    const worker = String(b?.worker || '').trim();
+    const targets = worker ? [worker] : (monitor.machines || []).map((m) => m.name);
+    const out = [];
+    for (const wk of targets) {
+      try {
+        // worker 的端口从配置里取（monitor.machines 存的是机器配置，含 host/port）
+        const mc = (monitor.machines || []).find((m) => m.name === wk);
+        const port = Number(mc?.port || 9760);
+        const resp = await fetch(`http://127.0.0.1:${port}/refresh-object-info`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}), signal: AbortSignal.timeout(15000),
+        });
+        out.push({ worker: wk, ok: resp.ok, status: resp.status });
+      } catch (err) {
+        out.push({ worker: wk, ok: false, error: String(err?.message || err) });
+      }
+    }
+    return sendJson(res, 200, { ok: true, results: out,
+      hint: '已触发各 worker 重新探测 /object_info；稍候再查 get_object_info 看 sha256 是否变化' });
+  }
   if (route === '/api/worker/queue-claim' && req.method === 'POST') {
     const b = await readBody(req);
     try {
