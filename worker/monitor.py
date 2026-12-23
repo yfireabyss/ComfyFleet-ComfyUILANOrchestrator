@@ -354,6 +354,28 @@ GPU_CACHE = {"at": 0.0, "value": None}
 _GPU_INFO_CACHE = {}
 
 
+def _host_id():
+    """本机稳定标识：/etc/machine-id 派生（不随重启变，换机器会变）。
+
+    用途：serv 侧靠它区分「同名实例是不是同一台主机」——
+    新加主机或给现有主机加实例都不会被误判为非法（按 worker 名硬记实例清单就会误伤）。
+    machine-id 读不到时退化成主机名 + mac 地址。
+    """
+    import uuid as _uuid
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            v = open(p, encoding="utf-8").read().strip()
+            if v:
+                return _uuid.uuid5(_uuid.NAMESPACE_DNS, "comfyfleet-host:" + v).hex[:32]
+        except Exception:
+            continue
+    try:
+        mac = _uuid.getnode()
+        return _uuid.uuid5(_uuid.NAMESPACE_DNS, "comfyfleet-host:" + socket.gethostname() + ":" + str(mac)).hex[:32]
+    except Exception:
+        return ""
+
+
 def _gpu_info_map():
     """各 ComfyUI 实例对应显卡的型号与显存规格（上报给 serv 用于匹配派发）。"""
     gpus = GPU_CACHE.get("value") or []
@@ -496,6 +518,7 @@ def _kick_object_info_probe(tracker):
             cfg = (comfy_restart._instances() or {}).get(inst) or {}
             payload = {
                 "worker": STATE.get("name") or "", "instance": inst, "host": socket.gethostname(),
+                "host_id": _host_id(),
                 "port": port, "cuda": cfg.get("cuda"),
                 "gpu_model": gi.get("gpu_model") or "", "vram_gb": gi.get("vram_gb") or 0,
                 "sha256": sha, "fetched_at": int(time.time() * 1000), "object_info": obj,

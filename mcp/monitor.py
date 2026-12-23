@@ -324,6 +324,25 @@ def _tasks_save():
         pass
 
 
+# provider 侧临时故障的特征串：认证被拒 / 限流 / 账号池耗尽。
+# 这些**不是** agent 修不好，而是模型服务临时不可用 —— 记 failed 会永久丢掉重试机会
+# （实测 2026-12-23：job#9009 撞 401 access_rejected，job#9010 撞 429 RATE_LIMIT）。
+_PROVIDER_FAULT_MARKERS = (
+    "rate_limit", "ratelimit", "soft_rate", "access_rejected",
+    "pooled account", "throttled", "429", "4011", "authentication",
+)
+
+
+def _is_provider_fault(text):
+    """这份输出是不是 provider 侧临时故障（认证/限流），而非任务本身失败。"""
+    low = str(text or "").lower()
+    if not low:
+        return False
+    failed_markers = ("rate_limit", "soft_rate", "access_rejected", "authentication",
+                      "throttled", "pooled account")
+    return any(m in low for m in failed_markers) and any(m in low for m in _PROVIDER_FAULT_MARKERS)
+
+
 def _local_task_set(jid, **kw):
     with _LOCAL_TASKS_LOCK:
         cur = _LOCAL_TASKS.setdefault(str(jid), {})
@@ -470,9 +489,14 @@ def _heartbeat_loop(serv, name, interval=20):
 
 
 def _rules_block():
-    """取 serv 现行规约文档（含版本号），嵌入新建 job 的提示；失败则提示先调 get_rules。"""
+    """取现行规约（本地缓存，后台已同步），嵌入新建 job 的提示；失败则提示先调 get_rules。"""
     try:
-        rd = _serv_json("/api/rules", timeout=8)
+        rd = tc.get_rules_cached()
+        if not (rd or {}).get("content"):
+            tc.sync_rules_from_serv()
+            rd = tc.get_rules_cached()
+        if not (rd or {}).get("content"):
+            raise RuntimeError("规则尚未同步到本地")
         return (f"现行 MCP 规约（版本 {rd.get('version') or '?'}，更新于 {rd.get('updated_at') or '?'}；"
                 f"一切以本文为准，也可随时调用 get_rules 查最新版）：\n{rd.get('content') or ''}\n")
     except Exception:
@@ -506,10 +530,11 @@ def _report_status(job_id, status, session=""):
         pass
 
 
-def _report_result(callback, ok, summary, session=""):
+def _report_result(callback, ok, summary, session="", provider_fault=False):
     try:
         url = callback if str(callback).startswith("http") else SERV.rstrip("/") + str(callback)
-        body = json.dumps({"ok": bool(ok), "summary": str(summary)[:760], "session": str(session)[:120]},
+        body = json.dumps({"ok": bool(ok), "summary": str(summary)[:760], "session": str(session)[:120],
+                           "provider_fault": bool(provider_fault)},
                           ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -633,6 +658,11 @@ def _run_job(job, callback):
                 break
             summary = text[-700:]
             ok = (not _has_failed_line(summary)) and bool(summary.strip()) and ("DONE:" in summary or kind == "completed")
+            provider_fault = (not ok) and _is_provider_fault(out)
+            if provider_fault:
+                # provider 临时故障（认证/限流）→ 不算任务失败，标 pending 等重试
+                print(f"[job-mcp] job #{jid} provider 临时故障（认证/限流），标 pending 等重试："
+                      f"{summary[:160]}", flush=True)
             print(f"[job-mcp] job #{jid} rc={rc} 用时 {int(time.time() - t0)}s ok={ok} 对话={slot['name']} session={session}", flush=True)
             break
     except Exception as exc:
@@ -641,9 +671,11 @@ def _run_job(job, callback):
     finally:
         with _LOCK:
             _RUNNING.pop(jid, None)
-        _local_task_set(jid, status="done" if ok else "failed", finished_at=int(time.time() * 1000),
+        # provider 故障 → status=pending（可重试），不是 failed
+        _status = "done" if ok else ("pending" if provider_fault else "failed")
+        _local_task_set(jid, status=_status, finished_at=int(time.time() * 1000),
                         ok=ok, summary=summary[-800:])
-        _report_result(callback, ok, summary, session)
+        _report_result(callback, ok, summary, session, provider_fault=provider_fault)
         _release_slot(slot)
         try:
             _set_session_title(session, slot.get("name") or "")   # 任务结束后确保标题未被自动标题覆盖
@@ -1092,15 +1124,17 @@ if __name__ == "__main__":
             time.sleep(3600)
     threading.Thread(target=_product_cleanup_loop, daemon=True).start()
 
-    def _object_info_sync_loop():
-        """后台同步 object_info：完全不依赖 agent 调用。
+    def _background_sync_loop():
+        """后台同步：完全不依赖 agent 调用。
 
-        两条腿：
-        ① **推送**（主）：serv 在 worker 上报且内容有变化时主动 POST /object-info 到这里，落盘即更新。
-        ② **定时核对**（兜底）：每 5 分钟比对一次 serv 索引的 sha/fetched_at，
-           有差异才下载。推送万一丢了（重启/网络断），这里能补上。
+        · **object_info**：
+          ① 推送（主）：serv 在 worker 上报且内容有变化时主动 POST /object-info 到这里，落盘即更新。
+          ② 定时核对（兜底）：每 5 分钟比对一次 serv 索引的 sha/fetched_at，有差异才下载。
+          推送万一丢了（重启/网络断），这里能补上。
+        · **规则文档**：每 5 分钟拉一次 serv 的 /api/rules 存本地，agent 与新建 job 的提示都读本地。
 
-        agent 调 get_object_info 时**只读本地**，不再触发同步 —— 刷新不该看 agent 在不在线。
+        agent 调 get_object_info / get_rules 时**只读本地**，不再触发同步 ——
+        刷新不该看 agent 在不在线。
         """
         def _once(tag):
             try:
@@ -1109,13 +1143,19 @@ if __name__ == "__main__":
                     print(f"[object_info] {tag}同步 serv：刷新 {n} 个实例", flush=True)
             except Exception as exc:
                 print(f"[object_info] {tag}同步失败: {exc}", flush=True)
+            try:
+                if tc.sync_rules_from_serv():
+                    v = tc.get_rules_cached().get("version")
+                    print(f"[rules] {tag}同步 serv 规约：版本 {v}", flush=True)
+            except Exception as exc:
+                print(f"[rules] {tag}同步失败: {exc}", flush=True)
 
         _once("启动")
         while True:
             time.sleep(300)
             _once("定时")
 
-    threading.Thread(target=_object_info_sync_loop, daemon=True).start()
+    threading.Thread(target=_background_sync_loop, daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()

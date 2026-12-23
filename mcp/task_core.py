@@ -749,13 +749,14 @@ TOOLS = [
     },
     {
         "name": "list_tasks",
-        "description": "列出队列中的生成任务（状态/实例/尝试次数/产物/唤醒）。",
+        "description": "列出队列中的生成任务（状态/实例/尝试次数/产物/唤醒）。**默认不含 prompt**（工作流 JSON 几十 KB，列表可达 3.19MB）；确需看工作流传 include_prompt=true。",
         "inputSchema": {"type": "object", "properties": {
-            "limit": {"type": "integer"}, "status": {"type": "string"}}},
+            "limit": {"type": "integer"}, "status": {"type": "string"},
+            "include_prompt": {"type": "boolean", "description": "是否附带完整工作流 JSON（默认 false，体积大）"}}},
     },
     {
         "name": "get_task",
-        "description": "查看某个生成任务的完整信息。编号统一使用队列三位编号 task_no（如 95 / #095）；返回里带 number/label，不暴露数据库 id。",
+        "description": "查看某个生成任务的完整信息。编号统一使用队列三位编号 task_no（如 95 / #095）；返回里带 number/label，不暴露数据库 id。**默认不含 prompt**（工作流 JSON）；确需看工作流传 include_prompt=true。",
         "inputSchema": {"type": "object", "properties": {
             "task_no": {"type": "string", "description": "队列显示的三位编号（如 95 / \"#095\"），新任务统一用这个"},
             "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用，建议改用 task_no）"},
@@ -989,8 +990,13 @@ def _task_no_label(task):
     return "#" + _pad3(n) if n not in (None, "", 0) else "#?"
 
 
-def _sanitize_queue_task(task):
-    """对外只暴露队列三位编号 task_no（number/label），隐藏数据库自增 id。"""
+def _sanitize_queue_task(task, include_prompt=False):
+    """对外暴露队列任务：只给编号 task_no（number/label），隐藏数据库自增 id。
+
+    **默认剥掉 prompt**（工作流 JSON）：一条任务的 prompt 就有几十 KB，
+    list_tasks(limit=200) 实测返回 3.19MB —— 那是 agent 完全不该吞的体积。
+    agent 要的是状态/标题/产物，不是工作流本身；要看工作流请显式 include_prompt=True。
+    """
     if not isinstance(task, dict):
         return task
     t = dict(task)
@@ -998,11 +1004,52 @@ def _sanitize_queue_task(task):
     n = t.get("task_no")
     t["number"] = _pad3(n) if n not in (None, "") else ""
     t["label"] = ("#" + t["number"]) if t["number"] else ""
+    if not include_prompt:
+        # prompt 与 prompt_json 都是工作流 JSON（一个 dict、一个字符串），
+        # 单条实测各 70KB —— 两个都要剥，否则列表体积只降一半。
+        p = t.pop("prompt", None)
+        if isinstance(p, dict):
+            t["prompt_nodes"] = len(p)
+        pj = t.pop("prompt_json", None)
+        if isinstance(pj, str) and pj:
+            try:
+                t["prompt_nodes"] = len(json.loads(pj))
+            except Exception:
+                t["prompt_bytes"] = len(pj)
     return t
 
 
 # ---------- ComfyUI /object_info 本地缓存（serv 推送 + 查询时与 serv 核对最新） ----------
 OBJECT_INFO_DIR = os.environ.get("CF_OBJECT_INFO_DIR") or "/home/fireabyss/job-mcp/object-info"
+
+# ---------- 规则文档本地缓存（后台同步，agent 调用只读本地） ----------
+_RULES_CACHE = {"version": "", "updated_at": "", "content": "", "synced_at": 0}
+_RULES_LOCK = threading.Lock()
+
+
+def sync_rules_from_serv():
+    """从 serv 拉一次规约存本地。返回是否成功。"""
+    try:
+        rd = _serv("GET", "/api/rules", timeout=15)
+        if isinstance(rd, dict) and (rd.get("content") or "").strip():
+            with _RULES_LOCK:
+                _RULES_CACHE.update({"version": rd.get("version") or "", "updated_at": rd.get("updated_at") or "",
+                                     "content": rd.get("content") or "", "synced_at": int(time.time() * 1000)})
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def get_rules_cached():
+    """取规约：本地有就用本地（后台已同步）；没有就现拉一次兜底。"""
+    with _RULES_LOCK:
+        c = dict(_RULES_CACHE)
+    if c.get("content"):
+        return c
+    sync_rules_from_serv()
+    with _RULES_LOCK:
+        return dict(_RULES_CACHE)
 _object_info_lock = threading.Lock()
 
 
@@ -1568,14 +1615,26 @@ def _call_tool(name, args):
                         "两者按 recorded_at 对齐。",
             }, ensure_ascii=False))
         if name == "get_rules":
-            return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
+            # 本地缓存（MCP 后台每 5 分钟同步）—— agent 不该每次都去 serv 拉全文
+            rd = get_rules_cached()
+            if not rd.get("content"):
+                return _tool_result(json.dumps({"ok": False, "error": "规约尚未同步到本地，且暂时拉不到 serv 的规约"}), True)
+            rd = dict(rd)
+            rd["ok"] = True
+            rd["cached"] = True
+            return _tool_result(json.dumps(rd, ensure_ascii=False))
         if name == "list_tasks":
             q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
             data = _serv("GET", f"/api/queue-tasks?{q}")
-            data["tasks"] = [_sanitize_queue_task(t) for t in (data.get("tasks") or [])]
+            inc = args.get("include_prompt") is True
+            data["tasks"] = [_sanitize_queue_task(t, inc) for t in (data.get("tasks") or [])]
+            if not inc:
+                data["hint"] = ("默认不含 prompt（工作流 JSON）—— 单条 prompt 几十 KB，"
+                                "列表实测可达 3.19MB。需要看工作流请传 include_prompt=true。")
             return _tool_result(json.dumps(data, ensure_ascii=False))
         if name == "get_task":
             no = _parse_task_no(args.get("task_no"))
+            _inc_prompt = args.get("include_prompt") is True
             if no:
                 path = f"/api/queue-tasks/by-no/{no}"
             elif args.get("id") not in (None, ""):
@@ -1587,7 +1646,7 @@ def _call_tool(name, args):
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
-            return _tool_result(json.dumps(_sanitize_queue_task(t), ensure_ascii=False))
+            return _tool_result(json.dumps(_sanitize_queue_task(t, _inc_prompt), ensure_ascii=False))
         if name == "get_task_status":
             # 原来有 get_task_eta（只查运行中 ETA）与 get_task_feedback（查执行明细）两个
             # 职责重叠的工具 → 合并成一个，按 status 参数区分：
@@ -1632,7 +1691,7 @@ def _call_tool(name, args):
                     return _tool_result(body, True)
                 st = str((t.get("status") or "")).lower()
                 is_running = st in RUNNING
-                out = {"ok": True, "task": _sanitize_queue_task(t), "status": st,
+                out = {"ok": True, "task": _sanitize_queue_task(t, args.get("include_prompt") is True), "status": st,
                        "state": "running" if is_running else "finished"}
                 # 按请求的状态给内容：running 给 ETA，finished 给耗时明细，all 都给
                 if want in ("running", "all") and is_running:

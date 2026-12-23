@@ -1987,8 +1987,16 @@ async function handleApi(req, res, url) {
         }
       }
       if (deliverableError) summary = `${summary}\n${deliverableError}`.slice(0, 600);
+      // provider 临时故障（认证/限流）→ 标 pending 等重试，不记 failed。
+      // 这类失败不是「修不好」，而是模型服务临时不可用；记 failed 会永久丢掉重试机会
+      // （实测 2026-12-23：job#9009 撞 401 access_rejected、job#9010 撞 429 RATE_LIMIT）。
+      const providerFault = b?.provider_fault === true;
       if (job.status === 'cancelled') {
         await taskStore.updateJobStatus(id, 'cancelled', { result: summary, session: b?.session });
+      } else if (providerFault) {
+        await taskStore.updateJobStatus(id, 'pending', {
+          result: summary, error: `provider 临时故障（认证/限流），待重试：${summary}`,
+          session: b?.session });
       } else {
         await taskStore.updateJobStatus(id, ok ? 'done' : 'failed', {
           result: summary, error: ok ? undefined : (deliverableError || summary), session: b?.session });
@@ -1996,7 +2004,9 @@ async function handleApi(req, res, url) {
       // job 完成后按结果/描述里的 prompt_id 挂接产物（预览产物按钮用）
       taskStore.attachJobArtifactsByText(id, `${summary} ${job.description || ''}`).catch(() => {});
       if (job.payload?.incident_id) {
-        await taskStore.setIncidentStatus(job.payload.incident_id, ok ? 'fixed' : 'failed', {
+        // provider 故障 → 故障单保持 fixing（等重试），不置 failed
+        const incStatus = ok ? 'fixed' : (providerFault ? 'fixing' : 'failed');
+        await taskStore.setIncidentStatus(job.payload.incident_id, incStatus, {
           summary, session: b?.session }).catch(() => {});
       }
       if (job.payload?.event_id) {
@@ -2270,14 +2280,15 @@ async function handleApi(req, res, url) {
   if (route === '/api/worker/object-info' && req.method === 'POST') {
     const b = await readBody(req, 64 * 1024 * 1024);
     try {
-      // 校验 worker↔instance 绑定：防止写错/伪造的组合污染清单
+      // 校验：同名实例是不是属于另一台主机（按 /etc/machine-id 派生的 host_id 判定）。
+      // 新加主机 / 给现有主机加实例都自然放行 —— 不按 worker 名硬记实例清单。
       try {
-        const bind = await taskStore.checkWorkerInstanceBinding(b?.worker, b?.instance);
+        const bind = await taskStore.checkWorkerInstanceBinding(b?.worker, b?.instance, b?.host_id);
         if (!bind.ok) {
-          return sendJson(res, 409, { error: `object_info 上报的 worker/实例组合不合法：${bind.reason}` });
+          return sendJson(res, 409, { error: `object_info 上报的实例归属不合法：${bind.reason}` });
         }
       } catch (err) {
-        console.log('[object-info] 绑定校验异常:', String(err));
+        console.log('[object-info] 归属校验异常:', String(err));
       }
       const rec = await taskStore.saveComfyObjectInfo(b || {});
       if (rec.changed) {
@@ -2804,6 +2815,28 @@ export function createServer() {
       }
     })
     .catch((err) => console.error('任务库初始化失败:', err.message));
+  // provider 故障重试器：把因模型服务临时故障（认证/限流）而 pending 的 job 重新触发。
+  // provider 的限流/认证是**临时**故障，不该像真失败那样永久丢掉修复机会
+  // （实测 2026-12-23：job#9009 撞 401 access_rejected、job#9010 撞 429 RATE_LIMIT）。
+  const retryJob = async () => {
+    try {
+      const MAX_ATTEMPTS = Number(process.env.CF_JOB_RETRY_MAX || 5);
+      const jobs = await taskStore.listRetryableJobs(10);
+      for (const j of jobs || []) {
+        const attempts = Number(j.attempts) || 0;
+        if (attempts >= MAX_ATTEMPTS) continue;             // 试够了就别再试
+        if (Date.now() - (j.created_at || 0) < 60_000) continue;  // 刚失败 1 分钟内不重试
+        await taskStore.bumpJobAttempts(j.id);
+        const ok = await fixer.triggerJob({ ...j, id: j.id });
+        console.log(`[job-retry] job #${j.id} provider 故障重试（第 ${attempts + 1} 次）：${ok ? '已重新触发' : '触发失败'}`);
+      }
+    } catch (err) {
+      console.log('[job-retry] 重试器异常:', String(err?.message || err));
+    }
+  };
+  const retryTimer = setInterval(retryJob, 120_000);      // 每 2 分钟扫一次
+  if (retryTimer.unref) retryTimer.unref();
+
   // 队列 reaper：running 但长期没进展的任务回收重排（每 60 秒）
   const reaper = setInterval(() => {
     taskStore.reapStaleQueueTasks().catch(() => {});

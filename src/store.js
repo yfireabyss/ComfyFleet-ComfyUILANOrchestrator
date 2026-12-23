@@ -245,6 +245,8 @@ export async function ensureSchema() {
     updated_at BIGINT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   try { await pool.query('ALTER TABLE jobs ADD COLUMN slot VARCHAR(48) NULL'); } catch { /* 已有 */ }
+  // attempts：job 被重新触发的次数（provider 临时故障时自动重试用）
+  try { await pool.query('ALTER TABLE jobs ADD COLUMN attempts INT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE jobs ADD COLUMN artifacts LONGTEXT NULL'); } catch { /* 已有 */ }
   await pool.query(`CREATE TABLE IF NOT EXISTS product_deletions (
     del_key VARCHAR(600) NOT NULL PRIMARY KEY,
@@ -2459,8 +2461,10 @@ async function _ensureObjectInfoTable() {
     fetched_at BIGINT NULL,
     updated_at BIGINT NULL,
     object_info LONGTEXT NULL,
+    host_id VARCHAR(64) NULL,
     PRIMARY KEY (worker, instance)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch((err) => { _objInfoTableReady = null; throw err; });
+  pool.query('ALTER TABLE comfy_object_info ADD COLUMN host_id VARCHAR(64) NULL').catch(() => { /* 已有 */ });
   return _objInfoTableReady;
 }
 
@@ -2496,43 +2500,52 @@ export async function saveComfyObjectInfo(p) {
   }
   if (changed) {
     await pool.query(
-      `INSERT INTO comfy_object_info (worker,instance,host,port,cuda,gpu_model,vram_gb,sha256,fetched_at,updated_at,object_info)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO comfy_object_info (worker,instance,host,port,cuda,gpu_model,vram_gb,sha256,fetched_at,updated_at,object_info,host_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
        ON DUPLICATE KEY UPDATE host=VALUES(host), port=VALUES(port), cuda=VALUES(cuda), gpu_model=VALUES(gpu_model),
          vram_gb=VALUES(vram_gb), sha256=VALUES(sha256), fetched_at=VALUES(fetched_at), updated_at=VALUES(updated_at),
-         object_info=VALUES(object_info)`,
-      [worker, instance, host, port, cuda, gpuModel, vramGb, sha, fetchedAt, now, raw]);
+         object_info=VALUES(object_info), host_id=VALUES(host_id)`,
+      [worker, instance, host, port, cuda, gpuModel, vramGb, sha, fetchedAt, now, raw, String(p?.host_id || '').slice(0, 64)]);
   } else {
     await pool.query(
-      `UPDATE comfy_object_info SET host=?, port=?, cuda=?, gpu_model=?, vram_gb=?, fetched_at=?, updated_at=?
+      `UPDATE comfy_object_info SET host=?, port=?, cuda=?, gpu_model=?, vram_gb=?, fetched_at=?, updated_at=?,
+         host_id=COALESCE(NULLIF(?, ''), host_id)
        WHERE worker=? AND instance=?`,
-      [host, port, cuda, gpuModel, vramGb, fetchedAt, now, worker, instance]);
+      [host, port, cuda, gpuModel, vramGb, fetchedAt, now, String(p?.host_id || '').slice(0, 64), worker, instance]);
   }
   return { changed, worker, instance, sha256: sha, fetched_at: fetchedAt, updated_at: now,
     host, port, cuda, gpu_model: gpuModel, vram_gb: vramGb };
 }
 
 /**
- * worker ↔ instance 绑定表：同一个 worker 只能拥有固定的实例集合。
+ * worker ↔ instance 绑定：按**主机硬件标识**绑定，而不是按 worker 名硬记实例清单。
  *
- * 为什么要它：object_info 上报只带 worker 名 + 实例名，如果不校验，任何一次
- * 写错（手滑、脚本拼错、伪造）都会建出「10600/4060」这种根本不存在的组合，
- * 污染「哪个实例有什么节点/模型」这份清单（实测真发生过）。
- * 规则：某个 worker 第一次上报某实例时记住这个绑定；之后若该 worker 报一个
- * **它没绑定过**的实例 → 拒绝（既有的绑定保留不变）。
+ * 为什么改：原先是「某个 worker 名一旦绑了实例 A/B，就不接受新实例 C」——
+ * 那样一来**新加主机**（或给现有主机加实例）就会被误判为非法。
+ * 现在改成：绑定关系记在「主机标识 → 实例集合」上，主机标识来自 /etc/machine-id
+ * 派生的稳定编码（换机器、扩实例都不会误伤；同名不同机才是真的串了）。
+ *
+ * 判定：同一 host_id 若此前已绑定**别的**实例，且本次实例名在别的 host_id 下也出现过
+ *       → 说明是「实例名撞了」，拒绝（否则两个主机的同名实例会互相覆盖清单）。
+ *       其余情况一律放行 —— 新主机、新实例都自然支持。
  */
-export async function checkWorkerInstanceBinding(worker, instance) {
+export async function checkWorkerInstanceBinding(worker, instance, hostId) {
   await _ensureObjectInfoTable();
   const wk = String(worker || '').trim();
   const ins = String(instance || '').trim();
+  const hid = String(hostId || '').trim();
   if (!wk || !ins) return { ok: false, reason: '缺少 worker / instance' };
-  const [rows] = await pool.query(
-    'SELECT DISTINCT instance FROM comfy_object_info WHERE worker=? AND instance<>?', [wk, ins]);
-  const known = rows.map((r) => String(r.instance || ''));
-  if (!known.length) return { ok: true, bound: [] };
-  // 已有绑定但这次是新实例 → 拒绝
-  return { ok: false, reason: `worker ${wk} 已绑定实例 ${known.join('/')}，不接受新实例 ${ins}`,
-    bound: known };
+  // 同名实例在**其他** host_id 下已存在 → 撞名，拒绝。
+  // ⚠ host_id 为 NULL 的历史行**不参与**撞名判定 —— 否则旧数据会把新上报全部误判成冲突
+  // （实测：库里 host_id 还是 NULL 时，新上报一律 409，上报全断）。
+  const [clash] = await pool.query(
+    `SELECT DISTINCT worker FROM comfy_object_info
+      WHERE instance=? AND host_id IS NOT NULL AND host_id<>'' AND host_id<>? LIMIT 1`,
+    [ins, hid]);
+  if (clash.length && hid) {
+    return { ok: false, reason: `实例名 ${ins} 已属于另一台主机（${clash[0].worker}），请用不同实例名` };
+  }
+  return { ok: true, bound: [] };
 }
 
 /** 某个实例的 object_info 上报历史（新→旧），可选限量。 */
@@ -2552,6 +2565,36 @@ export async function listComfyObjectInfoHistory(worker, instance, limit = 50) {
     host: r.host || '', port: Number(r.port) || 0, cuda: r.cuda || '', gpu_model: r.gpu_model || '',
     vram_gb: Number(r.vram_gb) || 0, sha256: r.sha256 || '', node_count: Number(r.node_count) || 0,
     fetched_at: Number(r.fetched_at) || 0, changed: !!r.changed, recorded_at: Number(r.recorded_at) || 0 }));
+}
+
+/**
+ * 可重试的 job：status='pending' 且是 provider 临时故障导致的（error 里带标记）。
+ * 用于 serv 侧定时重新触发 —— provider 的认证/限流是临时故障，不该永久丢掉修复机会。
+ */
+export async function listRetryableJobs(limit = 10) {
+  await ensureSchema();
+  const lim = Math.max(1, Math.min(50, Number(limit) || 10));
+  const [rows] = await pool.query(
+    `SELECT id, job_no, kind, title, description, payload, worker, instance, prompt_id,
+            attempts, error, created_at, conversation_id
+       FROM jobs
+      WHERE status='pending' AND error IS NOT NULL AND error LIKE '%provider 临时故障%'
+      ORDER BY created_at ASC LIMIT ${lim}`);
+  return (rows || []).map((r) => ({
+    id: Number(r.id), job_no: Number(r.job_no) || 0, kind: r.kind || '', title: r.title || '',
+    description: r.description || '', payload: r.payload || {}, worker: r.worker || '',
+    instance: r.instance || '', prompt_id: r.prompt_id || '',
+    attempts: Number(r.attempts) || 0, error: r.error || '',
+    created_at: Number(r.created_at) || 0, conversation_id: r.conversation_id || '',
+  }));
+}
+
+/** 给 job 累加重试次数。 */
+export async function bumpJobAttempts(id) {
+  await ensureSchema();
+  await pool.query('UPDATE jobs SET attempts = COALESCE(attempts,0) + 1 WHERE id=?', [Number(id)]);
+  const [rows] = await pool.query('SELECT attempts FROM jobs WHERE id=?', [Number(id)]);
+  return Number((rows || [])[0]?.attempts) || 0;
 }
 
 export async function listComfyObjectInfoIndex() {
