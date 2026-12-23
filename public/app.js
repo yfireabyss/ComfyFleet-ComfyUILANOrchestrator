@@ -348,6 +348,65 @@ function openOutputPreview(machine, instance, file) {
   document.addEventListener('keydown', onKey);
 }
 
+/**
+ * 队列任务撤回流程（用户点「撤回」按钮后）：
+ *   1. 二次确认
+ *   2. POST 撤回 → serv 建撤回指令并下发给 worker
+ *   3. **轮询等 worker 真正把任务从 ComfyUI 现场撤回**（worker 确认 prompt 已离开队列）
+ *   4. 撤回成功 → 弹「撤回成功」对话框，点确定关闭
+ *   5. 撤回失败 → 弹「撤回失败」并说明原因
+ * 任务本身不会被移除出队列，状态标为「已撤回」。
+ */
+async function cancelQueueTaskFlow(id, no) {
+  const ok = await confirmDialog({
+    title: '撤回任务',
+    message: `确定撤回队列任务 #${no}？撤回后 worker 会到 ComfyUI 现场中断它，显卡随即释放。`,
+    okText: '撤回', cancelText: '再想想',
+  });
+  if (!ok) return;
+  let r;
+  try {
+    r = await api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} });
+  } catch (err) {
+    await confirmDialog({ title: '撤回失败', message: String(err.message || err), okText: '知道了', cancelText: '' });
+    return;
+  }
+  // 已被 worker 领走 → 有撤回指令，要等 worker 确认；否则任务根本还没跑，直接算成功
+  const hasCmd = Number(r?.cancel_command || 0) > 0;
+  if (hasCmd) {
+    const done = await waitCancelConfirmed(id, 90);
+    if (!done.ok) {
+      await confirmDialog({
+        title: '撤回未完成',
+        message: `任务 #${no} 的撤回指令已下发，但 worker 没能确认任务已从 ComfyUI 队列移除${done.message ? '：\n' + done.message : ''}。\n它可能仍占用显卡，请稍后刷新查看。`,
+        okText: '知道了', cancelText: '',
+      });
+      loadQueueTasks();
+      return;
+    }
+  }
+  await confirmDialog({
+    title: '撤回成功',
+    message: `任务 #${no} 已撤回${hasCmd ? '，ComfyUI 已释放该任务占用的显卡' : ''}。\n任务仍保留在队列中，状态为「已撤回」。`,
+    okText: '确定', cancelText: '', kind: 'good',
+  });
+  loadQueueTasks();
+}
+
+/** 轮询撤回指令状态，直到 worker 确认（done/failed）。 */
+async function waitCancelConfirmed(id, maxWaitSec = 90) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxWaitSec * 1000) {
+    let st;
+    try { st = await api(`api/queue-tasks/${id}/cancel-status`); }
+    catch (err) { return { ok: false, message: String(err.message || err) }; }
+    if (st?.state === 'done') return { ok: true, message: '' };
+    if (st?.state === 'failed') return { ok: false, message: String(st.message || '') };
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  return { ok: false, message: '等待 worker 确认超时' };
+}
+
 function toast(message, kind = '') {
   const box = $('#toasts');
   if (!box) return;
@@ -360,6 +419,41 @@ function toast(message, kind = '') {
   box.append(el);
   // 旧定时器只会在旧的（已被移除的）节点上调用 remove，不影响新 toast
   setTimeout(() => el.remove(), 2000);
+}
+
+/**
+ * 通用确认弹窗：返回 Promise<boolean>。
+ * 点「确定」/「取消」/点遮罩 → resolve；Esc 也 resolve(false)。
+ */
+function confirmDialog({ title = '确认', message = '', okText = '确定', cancelText = '取消', kind = '' } = {}) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    if (!root) { resolve(true); return; }
+    root.innerHTML = `
+      <div class="backdrop">
+        <div class="sheet" role="dialog" aria-modal="true" style="max-width:22rem">
+          <div class="sheet-head">
+            <h3 class="text-[15px] font-semibold ${kind === 'good' ? 'text-[#34c759]' : ''}">${esc(title)}</h3>
+            ${message ? `<p class="mt-1 text-[13px] text-ios-gray leading-relaxed">${esc(message)}</p>` : ''}
+          </div>
+          <div class="sheet-foot">
+            ${cancelText ? `<button class="btn" data-dlg-cancel>${esc(cancelText)}</button>` : ''}
+            <button class="btn ${kind === 'good' ? 'btn-primary' : ''}" data-dlg-ok>${esc(okText)}</button>
+          </div>
+        </div>
+      </div>`;
+    const done = (v) => { root.innerHTML = ''; root.onclick = null; resolve(v); };
+    root.onclick = (e) => {
+      if (e.target.closest('[data-dlg-ok]')) return done(true);
+      if (e.target.closest('[data-dlg-cancel]')) return done(false);
+      if (e.target.classList.contains('backdrop')) return done(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { document.removeEventListener('keydown', onKey); done(false); }
+      if (e.key === 'Enter') { document.removeEventListener('keydown', onKey); done(true); }
+    };
+    document.addEventListener('keydown', onKey);
+  });
 }
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -2420,10 +2514,7 @@ async function boot() {
       const id = btn?.dataset.queueId;
       if (!id) return;
       const no = btn?.dataset.queueNo || id;
-      if (!confirm(`确定取消队列任务 #${no}？`)) return;
-      api(`api/queue-tasks/${id}/cancel`, { method: 'POST', body: {} })
-        .then(() => { toast(`任务 #${no} 已取消`, 'good'); loadQueueTasks(); })
-        .catch((err) => toast(err.message, 'error'));
+      cancelQueueTaskFlow(id, no);
       return;
     }
     if (action === 'toggle-queue-card') {

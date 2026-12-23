@@ -350,6 +350,32 @@ def on_instance_down(inst, serv, reason="ComfyUI 服务异常/重启，任务退
         pass
 
 
+def _wait_prompt_gone(port, pid, timeout=20):
+    """确认 prompt 已经不在 ComfyUI 的 running/pending 队列里。返回是否已消失。"""
+    if not port or not pid:
+        return True
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=6) as r:
+                q = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        except Exception:
+            time.sleep(1.0)
+            continue
+        # ComfyUI /queue 每项格式：[number, prompt_id, prompt, outputs, extra]
+        # prompt_id 在 x[1]（x[2] 是 workflow 对象，没有 prompt_id 字段）
+        ids = []
+        for x in (q.get("queue_running") or []) + (q.get("queue_pending") or []):
+            try:
+                ids.append(str(x[1] or ""))
+            except Exception:
+                pass
+        if pid not in ids:
+            return True
+        time.sleep(1.0)
+    return False
+
+
 def poll_cancel_commands(serv, worker_name):
     """轮询 serv 的取消指令：到 ComfyUI 现场删排队 / 中断正在跑的 prompt，清本地映射后回报。"""
     if not serv:
@@ -388,6 +414,16 @@ def poll_cancel_commands(serv, worker_name):
                         r.read()
                 except Exception as exc:
                     msg += f"interrupt: {exc}; "
+                # ⚠ 发出 interrupt/delete 只是「请求了」，不等于 ComfyUI 真停了。
+                #   ComfyUI 对卡在初始化阶段的 prompt 收不到中断信号（实测收不到），
+                #   只看 HTTP 没报错就回报 done 会让前端误报「撤回成功」，
+                #   而任务其实还在占着显卡。
+                #   所以这里轮询队列确认 prompt 真的消失了才回报 done。
+                gone = _wait_prompt_gone(port, pid, timeout=20)
+                if not gone:
+                    ok = False
+                    msg += (f"prompt {pid[:8]} 发出中断后仍在 ComfyUI 队列里"
+                            f"（可能卡在初始化阶段收不到中断信号）; ")
             with _LOCK:
                 info = _ACTIVE.get(inst) or {}
                 if (tid and info.get("task_id") == tid) or (pid and info.get("comfy_prompt_id") == pid):

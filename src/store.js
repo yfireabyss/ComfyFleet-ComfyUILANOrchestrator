@@ -1292,7 +1292,9 @@ export async function createQueueTask(p) {
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
-  const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+  // 上限 300：前端固定请求 limit=200，而队列条数已 291 —— 原来的 100 上限
+  // 会把排序靠后的 withdrawn（已撤回）任务整个挤出页面，用户永远看不到「已撤回」标记。
+  const lim = Math.min(300, Math.max(1, Number(limit) || 20));
   const off = Math.max(0, Number(offset) || 0);
   const conds = [];
   const args = [];
@@ -1316,7 +1318,8 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
   // 排序：进行中 → 排队（待领取）→ 已产出待校验 → 失败 → 已完成 → 已取消；同状态内新任务在前
   const [rows] = await pool.query(
     `SELECT * FROM queue_tasks ${where}
-     ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed', 'verified', 'withdrawn', 'cancelled', 'deleted'), id DESC
+     ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed',
+                    'withdrawn', 'cancelled', 'verified', 'deleted'), id DESC
      LIMIT ? OFFSET ?`, [...args, lim, off]);
   return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
 }
@@ -1529,6 +1532,22 @@ export async function cancelQueueTask(id) {
     } catch { /* ignore */ }
   }
   return { status: 'withdrawn', cancel_command: cancelCommand };
+}
+
+/**
+ * 某个队列任务的撤回指令状态（供前端等 worker 真正撤回完成）。
+ * 返回 {state, message, at}：state = none（没下发过）/ pending / sent / done / failed
+ */
+export async function getQueueTaskCancelState(id) {
+  await ensureSchema();
+  const [rows] = await pool.query(
+    `SELECT status, message, created_at, updated_at FROM worker_cancel_commands
+      WHERE task_id=? ORDER BY id DESC LIMIT 1`,
+    [Number(id)]);
+  const r = (rows || [])[0];
+  if (!r) return { state: 'none', message: '', at: 0 };
+  return { state: String(r.status || 'pending'), message: String(r.message || ''),
+    at: Number(r.updated_at) || Number(r.created_at) || 0 };
 }
 
 /** worker 轮询待执行的取消指令（pending → sent）。 */

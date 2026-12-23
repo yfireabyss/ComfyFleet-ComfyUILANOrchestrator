@@ -1630,7 +1630,7 @@ async function handleApi(req, res, url) {
     try { return sendJson(res, 200, { tasks: await taskStore.queueRunningTasksByWorker(u.searchParams.get('worker') || '') }); }
     catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
-  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel-scoped|cancel|result|verify|wake|conversation|artifact|retry))?$/);
+  const qtM = route.match(/^\/api\/queue-tasks\/(\d+)(?:\/(cancel-scoped|cancel-status|cancel|result|verify|wake|conversation|artifact|retry))?$/);
   if (qtM) {
     const qid = Number(qtM[1]);
     const act = qtM[2] || '';
@@ -1679,7 +1679,19 @@ async function handleApi(req, res, url) {
           notifyMcpConversation('queue_task', before.conversation_id,
             `任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已被撤回。`);
         }
-        return sendJson(res, 200, { ok: true, ...r });
+        // 撤回指令状态：前端据此等 worker 真正撤回完成后再提示「撤回成功」
+        const cstate = await taskStore.getQueueTaskCancelState(qid).catch(() => ({ state: 'none' }));
+        return sendJson(res, 200, { ok: true, ...r, cancel_state: cstate });
+      }
+      if (act === 'cancel-status' && req.method === 'GET') {
+        // 前端轮询：等 worker 真正把任务从 ComfyUI 现场撤回（done）后才提示「撤回成功」
+        try {
+          const st = await taskStore.getQueueTaskCancelState(qid);
+          const t = await taskStore.getQueueTask(qid);
+          return sendJson(res, 200, { ok: true, ...st,
+            status: t?.status || '', instance: t?.instance || '',
+            comfy_prompt_id: t?.comfy_prompt_id || '' });
+        } catch (err) { return sendJson(res, 500, { error: String(err?.message || err) }); }
       }
       if (act === 'retry' && req.method === 'POST') {
         const r = await taskStore.retryQueueTask(qid);
