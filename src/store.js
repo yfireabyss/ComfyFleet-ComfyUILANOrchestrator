@@ -963,6 +963,9 @@ function queueRow(r) {
   // 视频任务补算分辨率/步数：库里存了就用，没存（存量任务）就按 prompt 现场解析
   const isVideo = ['video_short', 'video_long'].includes(String(r.task_kind || ''));
   let vw = Number(r.video_width) || 0, vh = Number(r.video_height) || 0, vs = Number(r.video_steps) || 0;
+  // 帧数：每段帧数（详情页显示）+ 各段之和。4070 每段必须 <277 帧（规约第 43 行），
+  // 页面上能直接看出这个任务能不能上 12G 的 4070。
+  const fr = isVideo && prompt ? parseVideoFrames(prompt) : { frames: 0, segments: [], total: 0, count: 0 };
   if (isVideo && prompt && (!vw || !vh || !vs)) {
     const sz = parseVideoSize(prompt);
     if (!vw) vw = sz.width;
@@ -992,6 +995,9 @@ function queueRow(r) {
     video_width: vw,
     video_height: vh,
     video_steps: vs,
+    video_frames: fr.frames,
+    video_segments: fr.segments,
+    video_total_frames: fr.total,
     attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
   };
@@ -1212,6 +1218,58 @@ export function parseVideoSteps(promptObj) {
   if (!steps.size) return 0;
   // 多段工作流里各段步数一般相同；不一致时取最小（最保守）
   return Math.min(...steps);
+}
+
+/**
+ * 从工作流里解析视频帧数（每段）。
+ *
+ * H3 多段工作流每段一个 MiniMaxH3ReferenceToVideo 节点，inputs.length 是该段帧数；
+ * 帧网格合法值是 5+17k（最高 260 帧的 4070 限制见规约第 43 行）。
+ * 返回 { frames, segments, total, count }：
+ *   · segments = 各段帧数（按节点顺序）
+ *   · frames   = 单段时等于该段帧数；多段时取最大值（保守，最能代表显存压力）
+ *   · total    = 各段帧数之和
+ */
+export function parseVideoFrames(promptObj) {
+  const empty = { frames: 0, segments: [], total: 0, count: 0 };
+  if (!promptObj || typeof promptObj !== 'object') return empty;
+  const valOf = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
+      const src = promptObj[v[0]];
+      const sv = src && src.inputs
+        ? (src.inputs[v[1]] !== undefined ? src.inputs[v[1]] : src.inputs.value)
+        : undefined;
+      if (typeof sv === 'number' && Number.isFinite(sv)) return Math.round(sv);
+      if (typeof sv === 'string' && /^\d+$/.test(sv)) return parseInt(sv, 10);
+    }
+    return 0;
+  };
+  const LEN_KEYS = ['length', 'num_frames', 'frame_count', 'frames', 'video_length', 'n_frames'];
+  const segments = [];
+  for (const node of Object.values(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ins = node.inputs || {};
+    const ct = String(node.class_type || '');
+    // 视频类节点：H3 系列 / 类名含 video / 采样器带 length
+    const looksVideo = /video|minimax|h3/i.test(ct);
+    for (const key of LEN_KEYS) {
+      if (!(key in ins)) continue;
+      if (!looksVideo && !/video/i.test(ct)) continue;
+      const v = valOf(ins[key]);
+      if (v > 0) { segments.push(v); break; }
+    }
+  }
+  if (!segments.length) return empty;
+  // ⚠ 不能去重：多段工作流里多段可能同长（实测 #329 有两段 277、两段 192），
+  //   去重会漏算总帧数（1995 被算成 1526）。按节点顺序保留全部段。
+  const list = segments.slice().sort((a, b) => b - a);   // 降序：最大段排前面，便于看显存压力
+  return {
+    frames: Math.max(...list),
+    segments: list,
+    total: list.reduce((a, b) => a + b, 0),
+    count: list.length,
+  };
 }
 
 export function roleTargetInstance(taskKind) {

@@ -1851,6 +1851,16 @@ function renderQueueTasks() {
     const cardKey = `${row.kind}:${it.id}`;
     const expanded = state.expandedQueue.has(cardKey);
     const fmtTime = (ms) => ms ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+    // 帧数：多段工作流显示「总帧数（N 段：每段帧数…）」，单段显示「X 帧」
+    const formatFrames = (it) => {
+      const segs = Array.isArray(it.video_segments) ? it.video_segments.filter((x) => Number(x) > 0) : [];
+      if (segs.length) {
+        const total = Number(it.video_total_frames) || segs.reduce((a, b) => a + Number(b), 0);
+        if (segs.length === 1) return `${segs[0]} 帧`;
+        return `${total} 帧（${segs.length} 段：${segs.join('、')}）`;
+      }
+      return it.video_frames ? `${it.video_frames} 帧` : '—';
+    };
     const fields = isQ ? [
       ['任务名称', it.title || '—'],
       ['状态', QUEUE_STATUS[st]?.label || st],
@@ -1861,6 +1871,7 @@ function renderQueueTasks() {
       ['尝试', `${it.attempts}/${it.max_attempts}`],
       ['分辨率', (it.video_width && it.video_height) ? `${it.video_width}×${it.video_height}` : '—'],
       ['步数', it.video_steps ? `${it.video_steps} 步` : '—'],
+      ['帧数', formatFrames(it)],
       ['prompt', it.comfy_prompt_id || '—'],
       ['来源', it.source || '—'],
       ['对话', it.conversation_title || (it.conversation_id ? '（未登记标题）' : '—')],
