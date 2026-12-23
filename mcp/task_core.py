@@ -717,6 +717,20 @@ TOOLS = [
         },
     },
     {
+        "name": "search_capabilities",
+        "description": "按关键词搜索各 ComfyUI 实例的节点与模型（turbo LoRA / 底模 / 续接节点等），返回精简对照表。查「某台机器上有没有 X 节点 / X 模型」时用它，别手动 ssh 去翻模型目录。返回里逐实例列出命中项与全部候选，便于横向比较哪个实例具备什么。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "关键词（大小写不敏感），如 turbo / ref2v / MaskedContext / H3"},
+                "worker": {"type": "string", "description": "可选：按 worker 过滤（r9000p / 10600）"},
+                "instance": {"type": "string", "description": "可选：按实例过滤（4060 / 4070 / 5060ti）"},
+                "kind": {"type": "string", "description": "可选：nodes=只搜节点类名（默认）/ models=只搜模型文件名 / both=都搜"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "get_rules",
         "description": "获取 ComfyFleet MCP 现行规约文档（含独立版本号；serv 实时提供，更新规约无需升级 MCP）。提交任务/建工作流/派卡/步数/LoRA/显存等规则一律以本文档最新版为准。",
         "inputSchema": {"type": "object", "properties": {}},
@@ -1395,6 +1409,52 @@ def _call_tool(name, args):
             except Exception as exc:
                 return _tool_result(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), True)
             return _tool_result(json.dumps(out, ensure_ascii=False))
+        if name == "search_capabilities":
+            q = str(args.get("query") or "").strip().lower()
+            if not q:
+                return _tool_result("error: 需要 query 关键词", True)
+            kind = str(args.get("kind") or "both").strip().lower()
+            try:
+                out = get_object_info_for_agent(args.get("worker"), args.get("instance"), None, None)
+            except Exception as exc:
+                return _tool_result(f"error: {exc}", True)
+            items = out.get("items") or []
+            table = []
+            for it in items:
+                oi = it.get("object_info") or {}
+                hit_nodes = sorted([k for k in oi if q in k.lower()])
+                hit_models = []
+                if kind in ("models", "both"):
+                    for ct, spec in oi.items():
+                        inp = (spec or {}).get("input") or {}
+                        for grp in ("required", "optional"):
+                            for key, sp in (inp.get(grp) or {}).items():
+                                if not (isinstance(sp, list) and sp and isinstance(sp[0], list)):
+                                    continue
+                                for v in sp[0]:
+                                    if isinstance(v, str) and q in v.lower():
+                                        hit_models.append({"node": ct, "input": key, "value": v})
+                entry = {"instance": it.get("instance"), "worker": it.get("worker"),
+                         "gpu_model": it.get("gpu_model"), "vram_gb": it.get("vram_gb"),
+                         "node_count": it.get("node_count")}
+                if kind in ("nodes", "both"):
+                    entry["nodes"] = hit_nodes[:80]
+                if kind in ("models", "both"):
+                    # 按模型文件名去重（同一个模型常出现在几十个节点的枚举里）：
+                    # 保留它第一次出现的位置（节点+输入口）作为「在哪用」的提示。
+                    by_value = {}
+                    for m in hit_models:
+                        v = m["value"]
+                        if v not in by_value:
+                            by_value[v] = m
+                    entry["models"] = sorted(by_value.values(), key=lambda x: x["value"])[:60]
+                    entry["model_count"] = len(by_value)
+                table.append(entry)
+            return _tool_result(json.dumps({
+                "ok": True, "query": q, "kind": kind, "instances": table,
+                "hint": ("nodes 是节点类名命中；models 是模型文件名命中（含所在节点与输入口）。"
+                         "要某节点的完整输入 schema，用 get_object_info(class_type=...)。"),
+            }, ensure_ascii=False))
         if name == "get_rules":
             return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
         if name == "list_tasks":
