@@ -718,7 +718,7 @@ TOOLS = [
     },
     {
         "name": "search_capabilities",
-        "description": "按关键词搜索各 ComfyUI 实例的节点与模型（turbo LoRA / 底模 / 续接节点等），返回精简对照表。查「某台机器上有没有 X 节点 / X 模型」时用它，别手动 ssh 去翻模型目录。返回里逐实例列出命中项与全部候选，便于横向比较哪个实例具备什么。",
+        "description": "按关键词搜索各主机/实例的节点与模型（turbo LoRA / 底模 / 续接节点等），**按主机分组**返回：hosts 里每台主机（worker）下列出它的实例与命中项，diff 里列出「只有部分主机才有」的节点/模型。查「哪台机器上有没有 X 节点 / X 模型」时用它，别手动 ssh 去翻模型目录。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1419,40 +1419,70 @@ def _call_tool(name, args):
             except Exception as exc:
                 return _tool_result(f"error: {exc}", True)
             items = out.get("items") or []
-            table = []
+            # 按主机（worker）分组：4060/4070/5060ti 各自属于哪台主机、各自有什么，一目了然
+            hosts = {}
             for it in items:
+                wk = str(it.get("worker") or "?")
                 oi = it.get("object_info") or {}
                 hit_nodes = sorted([k for k in oi if q in k.lower()])
-                hit_models = []
+                models_by_value = {}
                 if kind in ("models", "both"):
+                    # 只收「模型类」输入口的枚举（unet_name/ckpt_name/lora_name/vae_name/clip_name…），
+                    # 不收 LoadImage 的 image 枚举 —— 那是 input 目录里的媒体文件，不是模型。
+                    MODEL_INPUT_NAMES = ("unet_name", "ckpt_name", "lora_name", "vae_name", "clip_name",
+                                         "control_net_name", "style_model_name", "upscale_model_name",
+                                         "gligen_name", "embedding", "model_name", "audio_name")
                     for ct, spec in oi.items():
                         inp = (spec or {}).get("input") or {}
                         for grp in ("required", "optional"):
                             for key, sp in (inp.get(grp) or {}).items():
+                                if key not in MODEL_INPUT_NAMES:
+                                    continue
                                 if not (isinstance(sp, list) and sp and isinstance(sp[0], list)):
                                     continue
                                 for v in sp[0]:
-                                    if isinstance(v, str) and q in v.lower():
-                                        hit_models.append({"node": ct, "input": key, "value": v})
-                entry = {"instance": it.get("instance"), "worker": it.get("worker"),
-                         "gpu_model": it.get("gpu_model"), "vram_gb": it.get("vram_gb"),
-                         "node_count": it.get("node_count")}
+                                    if isinstance(v, str) and q in v.lower() and v not in models_by_value:
+                                        models_by_value[v] = {"node": ct, "input": key, "value": v}
+                h = hosts.setdefault(wk, {"worker": wk, "instances": []})
+                inst_entry = {
+                    "instance": it.get("instance"), "host": it.get("host"), "port": it.get("port"),
+                    "gpu_model": it.get("gpu_model"), "vram_gb": it.get("vram_gb"),
+                    "node_count": it.get("node_count"),
+                }
                 if kind in ("nodes", "both"):
-                    entry["nodes"] = hit_nodes[:80]
+                    inst_entry["nodes"] = hit_nodes[:80]
+                    inst_entry["node_hits"] = len(hit_nodes)
                 if kind in ("models", "both"):
-                    # 按模型文件名去重（同一个模型常出现在几十个节点的枚举里）：
-                    # 保留它第一次出现的位置（节点+输入口）作为「在哪用」的提示。
-                    by_value = {}
-                    for m in hit_models:
-                        v = m["value"]
-                        if v not in by_value:
-                            by_value[v] = m
-                    entry["models"] = sorted(by_value.values(), key=lambda x: x["value"])[:60]
-                    entry["model_count"] = len(by_value)
-                table.append(entry)
+                    inst_entry["models"] = sorted(models_by_value.values(), key=lambda x: x["value"])[:60]
+                    inst_entry["model_hits"] = len(models_by_value)
+                h["instances"].append(inst_entry)
+            # 主机间差异：哪些只有某台有（agent 最需要知道的部分）
+            all_nodes = {}     # node -> set(host)
+            all_models = {}    # model -> set(host)
+            for wk, h in hosts.items():
+                for ie in h["instances"]:
+                    for n in ie.get("nodes", []) or []:
+                        all_nodes.setdefault(n, set()).add(wk)
+                    for m in ie.get("models", []) or []:
+                        all_models.setdefault(m["value"], set()).add(wk)
+            diff = {"nodes_only_on_some_host": {}, "models_only_on_some_host": {}}
+            for n, hs in all_nodes.items():
+                if len(hs) < len(hosts):
+                    diff["nodes_only_on_some_host"][n] = sorted(hs)
+            for m, hs in all_models.items():
+                if len(hs) < len(hosts):
+                    diff["models_only_on_some_host"][m] = sorted(hs)
+            host_list = []
+            for wk, h in sorted(hosts.items()):
+                h["instance_names"] = [ie.get("instance") for ie in h["instances"]]
+                host_list.append(h)
             return _tool_result(json.dumps({
-                "ok": True, "query": q, "kind": kind, "instances": table,
-                "hint": ("nodes 是节点类名命中；models 是模型文件名命中（含所在节点与输入口）。"
+                "ok": True, "query": q, "kind": kind,
+                "hosts": host_list,
+                "host_count": len(host_list),
+                "diff": diff,
+                "hint": ("hosts 按主机分组，每台主机下列出它的实例与命中项；"
+                         "diff 里是「只有部分主机才有」的节点/模型 —— 提交前请确认目标实例具备所需节点与模型。"
                          "要某节点的完整输入 schema，用 get_object_info(class_type=...)。"),
             }, ensure_ascii=False))
         if name == "get_rules":

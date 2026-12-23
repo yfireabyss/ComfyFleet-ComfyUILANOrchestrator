@@ -371,9 +371,11 @@ def _gpu_info_map():
         except Exception:
             idx = None
         if idx is None and gpus:
-            key = str(inst).lower()
+            # 实例名与 GPU 型号名的写法不一致（实例叫 "5060ti"，型号叫 "RTX 5060 Ti"，
+            # 差一个空格）→ 去掉空格再比，否则 5060ti 永远匹配不上、显卡信息上报成空。
+            key = str(inst).lower().replace(" ", "")
             for i, g in enumerate(gpus):
-                nm = str((g or {}).get("name") or "").lower()
+                nm = str((g or {}).get("name") or "").lower().replace(" ", "")
                 if key and key in nm:
                     idx = i
                     break

@@ -658,11 +658,23 @@ class ComfyTracker:
         # 记下本实例用的 GPU 型号，用来判断「是不是我这张卡在忙」
         devices = data.get("devices") or []
         for device in devices:
-            name = device.get("name") or ""
-            if name and "cuda" not in name.lower():
+            # ComfyUI 报的设备名形如 "cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync"
+            # —— 早先按「含 cuda 就跳过」处理，导致 5060ti 的型号一直取不到（上报成空）。
+            # 这里剥掉前缀的 "cuda:N " 与后缀的 " : xxx"，只留中间的真实型号名。
+            name = str(device.get("name") or "").strip()
+            # ComfyUI 报的设备名形如 "cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync"
+            # —— 早先按「含 cuda 就跳过」处理，导致 5060ti 的型号一直取不到（上报成空）。
+            # 这里用正则剥掉 "cuda:N " 前缀与 " : xxx" 后缀，只留中间的真实型号名。
+            m = re.search(r"cuda:\d+\s+(.+?)(?:\s*:\s*\S+)?$", name)
+            if m:
+                name = m.group(1).strip()
+            if name and name.lower() != "cuda":
                 self._device_name = name
                 self._gpu_index = None      # 型号变了要重新反查
                 break
+        if not self._device_name and devices:
+            # 兜底：型号名解析不出来时，也把原始串留下来（反查仍可能成功）
+            self._device_name = str(devices[0].get("name") or "").strip()
         devices = data.get("devices") or []
         if devices:
             self.gpu = str(devices[0].get("name", ""))[:80]
