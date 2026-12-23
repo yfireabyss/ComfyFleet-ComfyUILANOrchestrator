@@ -274,23 +274,29 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 | 提交 | `validate_workflow` | 提交前预检（模型/节点/连线类型/槽位索引/输出节点/参考素材），只检测不入库 |
 | 提交 | `plan_video_segments` | 长视频分段规划与选卡（只规划不提交） |
 | 提交 | `upload_reference` | 上传参考素材到 serv 素材库（自动登记，worker 领任务时自动拉取） |
-| 队列 | `list_tasks` / `get_task` | 列队列任务 / 查单个任务完整信息 |
+| 队列 | `list_tasks` / `get_task` | 列队列任务 / 查单个任务。**默认不含 prompt**（工作流 JSON 单条 70KB，列表实测 3.19MB → 剥离后 170KB）；要看工作流传 `include_prompt=true` |
 | 队列 | `get_task_status` | 查任务状态与执行详情：`status=running`（默认）给 ETA/进度，`status=finished` 给耗时明细/阶段/步耗/GPU，`status=all` 两类都给 |
 | 队列 | `cancel_task` | 取消**本对话提交**的任务（归属校验，跨对话拒绝） |
 | 能力 | `get_object_info` | 某实例的节点信息。**务必传 `class_type`** 拿完整输入 schema；不传只返回节点类名清单 |
 | 能力 | `search_capabilities` | 按关键词搜各主机/实例的节点与模型，**按主机分组**返回 + 主机间差异 |
 | 能力 | `get_object_info_history` | object_info 上报历史（serv 历史表 + MCP 本地推送历史） |
 | 能力 | `list_workers_capabilities` | 各主机的显卡/显存/可承接任务类型 |
-| 能力 | `get_rules` | 现行规约文档（含版本号，serv 实时提供） |
+| 能力 | `get_rules` | 现行规约文档（含版本号）。**本地缓存**，MCP 后台每 5 分钟从 serv 同步，调用零网络开销 |
 | job | `submit_job` / `list_jobs` / `get_job` | DSH goal 模式的 job（job 只由 serv 发起） |
 | 语音 | `extract_audio` / `list_deliverables` | 本机语音辅助（见下） |
 
 后台循环：拉 `produced` 任务 → 下载产物校验（非空 + 文件头 + ffprobe 可解码）→ `verify` →
 若带 `conversation_id` 则用 `dsh --profile headless --json --session-id <conv>` 唤醒该对话 → `wake` 上报。
 
-后台同步（**不依赖 agent 调用**）：object_info 走两条腿 —— ① serv 在 worker 上报且内容有变化时主动
-`POST /object-info` 推送到 job-mcp 落盘；② job-mcp 每 5 分钟比对一次 serv 索引的 sha/fetched_at 兜底。
-agent 调 `get_object_info` 只读本地，不触发同步。
+后台同步（**不依赖 agent 调用**）：
+
+- **object_info**：① serv 在 worker 上报且内容有变化时主动 `POST /object-info` 推送到 job-mcp 落盘；
+  ② job-mcp 每 5 分钟比对一次 serv 索引的 sha/fetched_at 兜底。
+- **规则文档**：每 5 分钟拉一次 serv 的 `/api/rules` 存本地。
+
+agent 调 `get_object_info` / `get_rules` **只读本地**，不触发同步 —— 刷新不该看 agent 在不在线。
+超过 1MB 的数据（工作流 JSON、object_info 全量）一律不直接进 agent 上下文：
+任务列表/详情默认剥离 prompt，object_info 默认只给节点类名清单。
 
 #### 本机语音辅助工具（extract_audio / list_deliverables）
 
