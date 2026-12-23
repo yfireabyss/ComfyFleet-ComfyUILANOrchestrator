@@ -1542,8 +1542,9 @@ async function handleApi(req, res, url) {
       const badSlot = (r.slot_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value} ${e.reason}`).join('; ');
       const badNoOut = (r.no_output || []).map((e) => e.reason).join('; ');
       const badFile = (r.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
+      const badFrame = (r.frame_errors || []).map((e) => e.reason).join('; ');
       return sendJson(res, 200, { ...r, task_kind: kind, instance: inst,
-        detail: [badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+        detail: [badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
         checked_at: Date.now(),
         hint: r.ok ? '预检通过，可以提交' : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
     } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
@@ -1588,10 +1589,12 @@ async function handleApi(req, res, url) {
             const badSlot = (vr.slot_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value} ${e.reason}`).join('; ');
             const badNoOut = (vr.no_output || []).map((e) => e.reason).join('; ');
             const badFile = (vr.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
+            const badFrame = (vr.frame_errors || []).map((e) => e.reason).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
               invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
               slot_errors: vr.slot_errors || [], no_output: vr.no_output || [], missing_files: vr.missing_files || [],
-              detail: [badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+              frame_errors: vr.frame_errors || [],
+              detail: [badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }

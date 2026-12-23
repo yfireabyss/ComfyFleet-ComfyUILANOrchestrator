@@ -2405,6 +2405,24 @@ export async function workerIdleReport(worker, info) {
  *   · 6G/8G 小卡不接任何视频；16G 大卡不抢 4060 空闲时的 image/TTS/ASR 任务
  * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
  */
+/** 判断工作流里是否有 >=277 帧的 MiniMaxH3ReferenceToVideo 段（4070 假死根因）。 */
+function _hasOverlongH3Segment(row) {
+  for (const key of ('prompt_json', 'prompt')) {
+    const raw = row && row[key];
+    if (!raw) continue;
+    try {
+      const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!p || typeof p !== 'object') continue;
+      for (const n of Object.values(p)) {
+        if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) >= 277) {
+          return true;
+        }
+      }
+    } catch { /* 不是合法 JSON 就跳过这个字段 */ }
+  }
+  return false;
+}
+
 export async function dispatchTaskToIdle(worker, instance, info = {}) {
   const conn = await pool.getConnection();
   try {
@@ -2443,14 +2461,23 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               ELSE 2 END,
          CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
-       LIMIT 1 FOR UPDATE SKIP LOCKED`,
+       LIMIT 20 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
        ...kindArgs, vram, vram, String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
     }
-    const r = rows[0];
+    // 4070 帧数硬约束（规约第 43 行）：12G 显存装不下 >=277 帧的 H3 段，
+    // 会进入 dynamic VRAM loading 换页死锁（实测 #329 假死）。
+    // 精确解析工作流过滤，超限的留给 5060ti（16G）接。
+    const r = String(instance || '') === '4070'
+      ? rows.find((row) => !_hasOverlongH3Segment(row)) || null
+      : rows[0];
+    if (!r) {
+      await conn.commit();
+      return null;
+    }
     const now = Date.now();
     const attempts = (Number(r.attempts) || 0) + 1;
     await conn.query(
@@ -2863,9 +2890,33 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
       }
     }
   } catch { /* 忽略 */ }
+  // 4070 帧数硬约束（规约第 43 行）：4070 只有 12G，H3 8段工作流第一段超过 277 帧时
+  // 模型需 19983MB 导致 dynamic VRAM loading 换页死锁/假死（实测 #329：328 帧，
+  // GPU 100% 但功耗 44W、日志 36 分钟不动）。这类任务只能发 5060ti（16G）。
+  const frameErrors = [];
+  if (inst === '4070') {
+    const over = [];
+    for (const [nid, node] of Object.entries(promptObj)) {
+      if (!node || typeof node !== 'object') continue;
+      const ct = String(node.class_type || '');
+      const v = Number((node.inputs || {}).length);
+      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v >= 277) {
+        over.push({ node: nid, class_type: ct, length: v });
+      }
+    }
+    if (over.length) {
+      frameErrors.push({
+        reason: `4070（12G）每段帧数必须 <277（合法帧网格 5+17k，最高 260 帧）；`
+              + `本工作流有 ${over.length} 段超限（最大 ${Math.max(...over.map(x => x.length))} 帧），`
+              + `会触发显存换页死锁/假死，请改派 5060ti（16G）或缩短段长`,
+        nodes: over.slice(0, 10),
+      });
+    }
+  }
   return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0
-      && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0,
+      && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0
+      && frameErrors.length === 0,
     errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
-    no_output: noOutput, missing_files: missingFiles,
+    no_output: noOutput, missing_files: missingFiles, frame_errors: frameErrors,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }

@@ -31,11 +31,22 @@ export class HangWatcher {
   async onSnapshot(worker, data) {
     const gpus = data?.gpus || [];
     const comfy = data?.comfy || [];
-    const activeTask = comfy.find((c) => c && c.current && c.current.prompt_id) || null;
     const { utilMin, memMin, powerRatio, samples } = cfg();
     const now = Date.now();
     for (const g of gpus) {
       const key = `${worker}:${g.index ?? g.name}`;
+      // ⚠ 不能把所有 GPU 都挂到「第一个有任务的 ComfyUI 实例」上 ——
+      //   实测 2026-12-23：4070(idx0) 假死功耗 44W，告警却标成 instance=5060ti、
+      //   prompt_id=92df5112（那是 5060ti 上跑的任务），完全误导排查。
+      //   正确做法：按 GPU 型号匹配 ComfyUI 的 gpu 字段（如 "cuda:0 NVIDIA GeForce RTX 4070 : ..."）。
+      const gname = String(g.name || '').toLowerCase().replace(/\s+/g, ' ');
+      const activeTask = comfy.find((c) => {
+        if (!c || !c.current || !c.current.prompt_id) return false;
+        const cg = String(c.gpu || '').toLowerCase().replace(/\s+/g, ' ');
+        if (cg && gname && cg.includes(gname)) return true;
+        // 型号未能匹配时退回按实例名包含 GPU 名
+        return gname && String(c.name || '').toLowerCase().includes(gname.replace('nvidia geforce rtx ', ''));
+      }) || null;
       const util = Number(g.util_pct);
       const mem = Number(g.mem_pct);
       const power = Number(g.power_w);
