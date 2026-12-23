@@ -881,6 +881,21 @@ export async function getJob(id) {
 
 export async function updateJobStatus(id, status, extra = {}) {
   const now = Date.now();
+  // 终态保护：cancelled / deleted 的 job 不允许被迟到的结果上报改回 pending/failed/done。
+  // （实测：job #9013 已被取消，但重试器触发的那次跑完回报「provider 故障」，
+  //   又把它改回 pending，于是它继续被重试 —— 已经在 cancel 的 job 还在烧配额。）
+  try {
+    const [cur] = await pool.query('SELECT status FROM jobs WHERE id=?', [Number(id)]);
+    const curStatus = String((cur || [])[0]?.status || '');
+    if (['cancelled', 'deleted'].includes(curStatus) && curStatus !== String(status)) {
+      // 已经是终态 → 只更新结果文本，不改状态
+      await pool.query(
+        `UPDATE jobs SET result=?, error=?, dsh_session=? WHERE id=?`,
+        [String(extra.result ?? '').slice(0, 4000), String(extra.error ?? '').slice(0, 580),
+         String(extra.session ?? '').slice(0, 120), Number(id)]);
+      return { ok: false, skipped: true, reason: `job 已是 ${curStatus}，忽略迟到状态 ${status}` };
+    }
+  } catch { /* 查不到就按正常流程走 */ }
   const fields = { status: String(status), };
   if (status === 'running') fields.started_at = now;
   if (['done', 'failed', 'cancelled'].includes(status)) fields.finished_at = now;
@@ -2576,7 +2591,7 @@ export async function listRetryableJobs(limit = 10) {
   const lim = Math.max(1, Math.min(50, Number(limit) || 10));
   const [rows] = await pool.query(
     `SELECT id, job_no, kind, title, description, payload, worker, instance, prompt_id,
-            attempts, error, created_at, updated_at, conversation_id
+            attempts, error, created_at, started_at, finished_at, conversation_id
        FROM jobs
       WHERE status='pending' AND error IS NOT NULL AND error LIKE '%provider 临时故障%'
         -- 只重试**自动修复类** job：普通 task job 是人/agent 主动提交的，
@@ -2588,7 +2603,9 @@ export async function listRetryableJobs(limit = 10) {
     description: r.description || '', payload: r.payload || {}, worker: r.worker || '',
     instance: r.instance || '', prompt_id: r.prompt_id || '',
     attempts: Number(r.attempts) || 0, error: r.error || '',
-    created_at: Number(r.created_at) || 0, updated_at: Number(r.updated_at) || 0,
+    created_at: Number(r.created_at) || 0,
+    // 「上次失败/更新时间」：jobs 表没有 updated_at，用这三个里最新的一个当基准
+    last_at: Math.max(Number(r.created_at) || 0, Number(r.started_at) || 0, Number(r.finished_at) || 0),
     conversation_id: r.conversation_id || '',
   }));
 }

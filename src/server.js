@@ -2834,7 +2834,7 @@ export function createServer() {
         // 指数退避：第 n 次重试等 2^n 分钟（2/4/8/16…），别一撞限流就立刻再撞。
         // 基准是**上次失败时间**（updated_at），不是创建时间 —— 否则老 job 会立刻被重试。
         const backoffMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, attempts));
-        const lastFailAt = Number(j.updated_at) || Number(j.created_at) || 0;
+        const lastFailAt = Number(j.last_at) || Number(j.created_at) || 0;
         if (Date.now() - lastFailAt < backoffMs) continue;
         await taskStore.bumpJobAttempts(j.id);
         const ok = await fixer.triggerJob({ ...j, id: j.id });
