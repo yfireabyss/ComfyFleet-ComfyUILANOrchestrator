@@ -2624,6 +2624,18 @@ export async function bumpJobAttempts(id) {
   return Number((rows || [])[0]?.attempts) || 0;
 }
 
+/** worker 主机地址：name → {ip, hostname, last_seen}。serv 调 worker HTTP 接口用。 */
+export async function getWorkerHost(name) {
+  await ensureSchema();
+  const [rows] = await pool.query(
+    'SELECT worker, hostname, ip, last_seen FROM worker_connections WHERE worker=? LIMIT 1',
+    [String(name || '')]);
+  const r = (rows || [])[0];
+  if (!r) return null;
+  return { worker: r.worker, hostname: r.hostname || '', ip: r.ip || '',
+    last_seen: Number(r.last_seen) || 0 };
+}
+
 export async function listComfyObjectInfoIndex() {
   await _ensureObjectInfoTable();
   const [rows] = await pool.query(

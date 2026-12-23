@@ -411,11 +411,17 @@ function notifyMcpProductReady(task) {
  * 找不到 worker / worker 不支持 / 修不了 → 返回 null（调用方退回 LLM 兜底）。
  */
 async function callWorkerDeterministicFix(worker, instance, errorText) {
-  const mc = (monitor.machines || []).find((m) => m.name === worker);
-  if (!mc) return null;
-  const port = Number(mc.port || 9760);
+  // worker 的地址从 worker_connections 表取（worker 上报时登记的 IP）；
+  // monitor.machines 里只有示例配置，不能拿来定位真实 worker。
+  let host = null;
   try {
-    const resp = await fetch(`http://127.0.0.1:${port}/deterministic-fix`, {
+    host = await taskStore.getWorkerHost(worker);
+  } catch { /* 忽略 */ }
+  const ip = String(host?.ip || '').trim();
+  if (!ip) return null;
+  const port = 9760;   // worker 的固定 HTTP 端口
+  try {
+    const resp = await fetch(`http://${ip}:${port}/deterministic-fix`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ instance, error: errorText }),
       signal: AbortSignal.timeout(180_000),   // pip 装模型可能要几分钟
