@@ -1303,7 +1303,9 @@ export async function createQueueTask(p) {
   let targetInst = String(p.target_instance || '').trim();
   const roleInst = roleTargetInstance(taskKind);
   if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
-  else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
+  // 视频默认不派 4060；但**显式指定** target_instance=4060 时保留（测试/运维通道，
+  // 如「4060 能不能跑 1344×768」这类能力边界测试）。
+  else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '4060';
   // 目标显卡自动修正（兜底）：含 >=277 帧 H3 段的工作流只能发 5060ti（16G），
   // 12G 的 4070 会显存换页死锁。提交入口已改，这里再兜一层防别的调用路径漏过。
   {
@@ -1441,10 +1443,12 @@ export async function claimQueueTask(worker, instance, opts = {}) {
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
               OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
+              OR target_instance = '4060')
          AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
+              AND NOT (target_instance = '4060'))
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
@@ -2688,10 +2692,12 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
               OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+                  AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
+              OR target_instance = '4060')
          AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480))
+                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
+              AND NOT (target_instance = '4060'))
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
