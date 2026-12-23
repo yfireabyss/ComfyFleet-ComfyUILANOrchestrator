@@ -1450,9 +1450,13 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                       AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
               AND NOT (target_instance = '4060'))
-         -- 显式指定 4060 的任务（如能力边界测试）只允许 4060 领：大卡空闲时也不许溢出接走，
-         -- 否则「显式指定」就失去意义（实测 #342 被空闲的 5060ti 抢走）
-         AND NOT (target_instance = '4060' AND ? <> '4060')
+         -- 4060 的任务分工（2026-12-24 定）：
+         --   · 视频任务（video_short/video_long）：4060 忙/离线时**允许** 4070/5060ti 溢出接走
+         --     （走 allowOverflow4060=1 那条 OR；4060 空闲时只有 4060 领）
+         --   · 图片/TTS/ASR：**只能由 4060 完成** —— 4060 忙时就在队列里等，大卡不许接
+         AND NOT (target_instance = '4060' AND ? <> '4060'
+                  AND (task_kind IS NULL OR task_kind = ''
+                       OR task_kind NOT IN ('video_short','video_long')))
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
@@ -2704,9 +2708,13 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                       AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
               AND NOT (target_instance = '4060'))
-         -- 显式指定 4060 的任务（如能力边界测试）只允许 4060 领：大卡空闲时也不许溢出接走，
-         -- 否则「显式指定」就失去意义（实测 #342 被空闲的 5060ti 抢走）
-         AND NOT (target_instance = '4060' AND ? <> '4060')
+         -- 4060 的任务分工（2026-12-24 定）：
+         --   · 视频任务（video_short/video_long）：4060 忙/离线时**允许** 4070/5060ti 溢出接走
+         --     （走 allowOverflow4060=1 那条 OR；4060 空闲时只有 4060 领）
+         --   · 图片/TTS/ASR：**只能由 4060 完成** —— 4060 忙时就在队列里等，大卡不许接
+         AND NOT (target_instance = '4060' AND ? <> '4060'
+                  AND (task_kind IS NULL OR task_kind = ''
+                       OR task_kind NOT IN ('video_short','video_long')))
          ${excludeVideoCond}
        ORDER BY
          CASE WHEN target_instance = ? THEN 0
