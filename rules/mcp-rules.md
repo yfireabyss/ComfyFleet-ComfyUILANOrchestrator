@@ -1,6 +1,6 @@
 ---
-version: 2026.12.22-17
-updated_at: 2026-12-22T20:50:00+08:00
+version: 2026.12.23-18
+updated_at: 2026-12-23T13:00:00+08:00
 ---
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -10,6 +10,9 @@ updated_at: 2026-12-22T20:50:00+08:00
 
 ## 1. 任务提交
 - 所有 ComfyUI 生成任务统一通过 job MCP `submit_task` 提交到 serv 队列，然后轮询 `/api/queue-tasks/<id>` 到 `verified`（成功）或 `failed/error`（失败）再回报。
+  - **⚠ 禁止绕过 MCP 直提 serv**（curl / urllib 打 `POST /api/queue-tasks`）：serv 强制校验 MCP 提交签名，无签名或签名不符一律 **403 拒绝**（直提会绕过提交前预检与 H3 规约，实测 2026-12-23 有 8 个任务因此白跑）。
+  - **提交前预检会一次性返回全部问题**（模型缺失 / 节点未装 / 连线类型不符 / **连线槽位索引必须是整数** / 无输出节点 / 参考素材缺失），修完再提交，不要挤牙膏式试错。
+  - 工作流连线格式：`["节点id", 0]` —— **槽位索引必须是整数**，写成 `["节点id", "0"]` 会让 ComfyUI 校验崩（`tuple indices must be integers or slices, not str`）。
 - **`validate_workflow(prompt, instance?, task_kind?)` 提交前预检**：构建/修改工作流后、正式 `submit_task` 前先调用，只检测不入库，用 worker 上报的 object_info 校验模型是否存在、节点是否安装、连线类型是否匹配（如 VIDEO 接到 IMAGE 口）。返回 `ok=false` 时按 `errors`/`missing_nodes`/`type_errors` 修正后再提交——不要提交后等验证失败才发现。
 - **取消任务用 `cancel_task(task_no, conversation_id, reason?)`**：只能取消**本对话提交**的任务。归属两道校验：① MCP 本地提交台账（这个任务必须是你经 submit_task 提交的）；② serv 的 `cancel-scoped` 端点再核一次任务归属对话。跨对话取消一律拒绝，没带 `conversation_id` 也拒绝。任务已被 worker 领取时会顺带下发取消指令到 ComfyUI 现场中断。
 - `target_instance` 通常留空：serv 按任务类型/工作流自动识别并派卡（填错也会按类型纠正）。只有必须指定某张卡的特殊情况才填。
