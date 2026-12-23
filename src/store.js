@@ -1389,14 +1389,23 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               ELSE 2 END,
          CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
-       LIMIT 1 FOR UPDATE SKIP LOCKED`,
+       LIMIT 20 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
        ...kindArgs, Number(caps?.vram_gb) || 0, Number(caps?.vram_gb) || 0, String(instance || ''), String(instance || '')]);
     if (!rows.length) {
       await conn.commit();
       return null;
     }
-    const r = rows[0];
+    // 4070（12G）帧数硬约束（与 dispatchTaskToIdle 同规则）：
+    // 含 >=277 帧的 MiniMaxH3ReferenceToVideo 段的任务只能发 5060ti（16G），
+    // **哪怕提交时指定了 4070 也不派 4070** —— 否则会显存换页死锁假死（实测 #329）。
+    const r = String(instance || '') === '4070'
+      ? rows.find((row) => !_hasOverlongH3Segment(row)) || null
+      : rows[0];
+    if (!r) {
+      await conn.commit();
+      return null;
+    }
     const now = Date.now();
     const attempts = (Number(r.attempts) || 0) + 1;
     // 领取 = 已锁定（标注锁定的 worker/显卡），提交 ComfyUI 后再由 progress 改为 running 正在执行
@@ -1808,6 +1817,22 @@ export async function retryQueueTask(id) {
        wake_status=NULL, wake_detail=NULL, woken_at=NULL, updated_at=?
      WHERE id=? AND status IN ('failed', 'error', 'withdrawn', 'cancelled')`, [now, Number(id)]);
   if (!Number(res.affectedRows)) return null;
+  // 重试时也做目标显卡自动改派（同提交入口）：含 >=277 帧 H3 段的工作流只能 5060ti，
+  // 否则重试后仍会派给 4070 再次假死（实测 #329）。
+  try {
+    const t = await getQueueTask(id);
+    if (t) {
+      const promptObj = t.prompt || (() => {
+        try { return JSON.parse(t.prompt_json || 'null'); } catch { return null; }
+      })() || {};
+      const _c = correctTargetInstanceForPrompt(promptObj, t.task_kind || '', t.target_instance || '');
+      if (_c.auto_corrected) {
+        await pool.query('UPDATE queue_tasks SET target_instance=?, updated_at=? WHERE id=?',
+          [_c.instance, Date.now(), Number(id)]);
+        return getQueueTask(id);
+      }
+    }
+  } catch { /* 改派失败不挡重试 */ }
   return getQueueTask(id);
 }
 
@@ -2422,7 +2447,7 @@ export function hasOverlongH3Segment(promptObj) {
 
 /** 判断任务行里是否有超限 H3 段（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
 function _hasOverlongH3Segment(row) {
-  for (const key of ('prompt_json', 'prompt')) {
+  for (const key of ['prompt_json', 'prompt']) {   // ⚠ 必须是数组：写成 ('a','b') 是逗号运算符，只会遍历最后一个字符串的字符
     const raw = row && row[key];
     if (!raw) continue;
     try {
@@ -2494,7 +2519,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               ELSE 2 END,
          CASE WHEN task_kind IS NULL OR task_kind='' THEN 0 ELSE 1 END,
          created_at ASC, id ASC
-       LIMIT 20 FOR UPDATE SKIP LOCKED`,
+       LIMIT 50 FOR UPDATE SKIP LOCKED`,
       [String(worker || ''), String(instance || ''), String(instance || ''), allowOverflow,
        ...kindArgs, vram, vram, String(instance || ''), String(instance || '')]);
     if (!rows.length) {
