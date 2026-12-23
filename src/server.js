@@ -2824,8 +2824,18 @@ export function createServer() {
       const jobs = await taskStore.listRetryableJobs(10);
       for (const j of jobs || []) {
         const attempts = Number(j.attempts) || 0;
-        if (attempts >= MAX_ATTEMPTS) continue;             // 试够了就别再试
-        if (Date.now() - (j.created_at || 0) < 60_000) continue;  // 刚失败 1 分钟内不重试
+        if (attempts >= MAX_ATTEMPTS) {
+          // 试够了：标 failed 并说明原因，别再无限重试（撞限流时每次都会真的跑一次 DSH，很烧配额）
+          await taskStore.updateJobStatus(j.id, 'failed', {
+            error: `provider 临时故障重试 ${attempts} 次仍失败，停止重试：${j.error || ''}` });
+          console.log(`[job-retry] job #${j.id} 已重试 ${attempts} 次仍失败，停止`);
+          continue;
+        }
+        // 指数退避：第 n 次重试等 2^n 分钟（2/4/8/16…），别一撞限流就立刻再撞。
+        // 基准是**上次失败时间**（updated_at），不是创建时间 —— 否则老 job 会立刻被重试。
+        const backoffMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, attempts));
+        const lastFailAt = Number(j.updated_at) || Number(j.created_at) || 0;
+        if (Date.now() - lastFailAt < backoffMs) continue;
         await taskStore.bumpJobAttempts(j.id);
         const ok = await fixer.triggerJob({ ...j, id: j.id });
         console.log(`[job-retry] job #${j.id} provider 故障重试（第 ${attempts + 1} 次）：${ok ? '已重新触发' : '触发失败'}`);

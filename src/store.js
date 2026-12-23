@@ -2576,16 +2576,20 @@ export async function listRetryableJobs(limit = 10) {
   const lim = Math.max(1, Math.min(50, Number(limit) || 10));
   const [rows] = await pool.query(
     `SELECT id, job_no, kind, title, description, payload, worker, instance, prompt_id,
-            attempts, error, created_at, conversation_id
+            attempts, error, created_at, updated_at, conversation_id
        FROM jobs
       WHERE status='pending' AND error IS NOT NULL AND error LIKE '%provider 临时故障%'
+        -- 只重试**自动修复类** job：普通 task job 是人/agent 主动提交的，
+        -- 撞了 provider 限流就让它等人处理，不要机器无限重试烧配额。
+        AND kind IN ('comfy-fix','comfy-repair','repair','fix')
       ORDER BY created_at ASC LIMIT ${lim}`);
   return (rows || []).map((r) => ({
     id: Number(r.id), job_no: Number(r.job_no) || 0, kind: r.kind || '', title: r.title || '',
     description: r.description || '', payload: r.payload || {}, worker: r.worker || '',
     instance: r.instance || '', prompt_id: r.prompt_id || '',
     attempts: Number(r.attempts) || 0, error: r.error || '',
-    created_at: Number(r.created_at) || 0, conversation_id: r.conversation_id || '',
+    created_at: Number(r.created_at) || 0, updated_at: Number(r.updated_at) || 0,
+    conversation_id: r.conversation_id || '',
   }));
 }
 
