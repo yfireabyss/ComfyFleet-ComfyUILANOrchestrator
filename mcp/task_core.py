@@ -632,7 +632,7 @@ def _validate_loop():
 TOOLS = [
     {
         "name": "validate_workflow",
-        "description": "提交前预检工作流（只检测不入库）：用 worker 上报的 /object_info 检查模型是否存在、节点是否安装、连线类型是否匹配（如 VIDEO 接到 IMAGE 口）。构建/修改工作流后、正式 submit_task 前先调用，返回 ok=false 时按 errors/missing_nodes/type_errors/slot_errors 修正后再提交，避免任务入队后到 ComfyUI 才 400。",
+        "description": "提交前预检工作流（只检测不入库）：用 worker 上报的 /object_info 检查模型是否存在、节点是否安装、连线类型是否匹配（如 VIDEO 接到 IMAGE 口）。构建/修改工作流后、正式 submit_task 前先调用，返回 ok=false 时按 errors/missing_nodes/type_errors/slot_errors/no_output/missing_files 修正后再提交，避免任务入队后到 ComfyUI 才 400。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1277,6 +1277,8 @@ def _call_tool(name, args):
                             for _e in (_vr.get("missing_nodes") or []): _parts.append(f"缺节点 {_e.get('node')}:{_e.get('class_type')}")
                             for _e in (_vr.get("type_errors") or []): _parts.append(f"{_e.get('node')}.{_e.get('input')} 期望{_e.get('expected')} 收到{_e.get('received')}")
                             for _e in (_vr.get("slot_errors") or []): _parts.append(f"{_e.get('node')}.{_e.get('input')}={_e.get('value')} {_e.get('reason')}")
+                            for _e in (_vr.get("no_output") or []): _parts.append(str(_e.get("reason") or "工作流没有输出节点"))
+                            for _e in (_vr.get("missing_files") or []): _parts.append(f"缺少参考素材 {_e.get('name')}（未登记也未在素材库）")
                             _detail = "; ".join(_parts)
                         all_problems.append("工作流预检失败：" + _detail)
                 except urllib.error.HTTPError as _ve:

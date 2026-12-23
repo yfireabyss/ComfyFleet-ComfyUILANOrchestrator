@@ -21,3 +21,7 @@ export const UPLOAD_DIR = process.env.COMFYFLEET_UPLOADS
 export const JOBS_DIR = path.join(APP_ROOT, 'jobs');
 export const PUBLIC_DIR = path.join(APP_ROOT, 'public');
 export const DEFAULT_OUTPUT_DIR = path.join(APP_ROOT, 'outputs');
+// 参考素材库目录（上传落盘处）：worker 领任务时从这里拉取到本机 ComfyUI input 目录
+export const INPUT_STORE_DIR = process.env.CF_INPUT_STORE
+  ? path.resolve(process.env.CF_INPUT_STORE)
+  : path.join(APP_ROOT, 'artifacts', 'inputs');

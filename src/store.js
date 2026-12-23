@@ -1241,6 +1241,23 @@ export async function createQueueTask(p) {
     const reg = await listInputsRegistry();
     const auto = attachmentsForPrompt(promptObj, reg);
     if (auto.length) attachments = _mergeAttachments(attachments, auto);
+    // 自动补登记：工作流引用了某个素材文件名，但注册表里没有（文件却在素材库里）→
+    // 登记它并加进附件，worker 领任务时就会自动拉取。
+    // 不做这一步的话，ComfyUI 那边会报 "Invalid image file"（实测 #286~#288 就是这么来的）。
+    const regNames = new Set(reg.map((r) => r.name));
+    const missing = promptReferencedFiles(promptObj).filter((n) => !regNames.has(n));
+    if (missing.length) {
+      const storeFiles = await listInputStoreFiles();
+      const byName = new Map(storeFiles.map((f) => [f.name, f]));
+      const added = [];
+      for (const nm of missing) {
+        const f = byName.get(nm);
+        if (!f) continue;
+        try { await upsertInput(nm, f.md5, f.bytes); } catch { /* 登记失败不挡提交 */ }
+        added.push({ name: nm, md5: f.md5, bytes: f.bytes });
+      }
+      if (added.length) attachments = _mergeAttachments(attachments, added);
+    }
   } catch { /* 忽略 */ }
   // 视频尺寸：低分辨率任务（宽<=832 且 高<=480）在大卡都占用时允许落到 4060
   const vsize = (taskKind === 'video_long' || taskKind === 'video_short') ? parseVideoSize(promptObj) : { width: 0, height: 0 };
@@ -2186,6 +2203,52 @@ function promptStringValues(promptJson) {
 }
 
 /** 按 prompt 引用的文件名，从素材注册表里匹配出附件清单。 */
+/** 素材库里实际存在的文件（名字 → md5/大小）。
+ *
+ * 素材库的「注册表」是 inputs 表；文件本体在 serv 的素材目录里。
+ * 两者可能不同步：文件直接落盘但没登记 → worker 就不会拉取它，
+ * ComfyUI 那边报 "Invalid image file"（实测 #286~#288）。
+ */
+async function listInputStoreFiles() {
+  try {
+    const { INPUT_STORE_DIR } = await import('./paths.js');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const crypto = await import('node:crypto');
+    const dir = INPUT_STORE_DIR;
+    if (!dir || !fs.existsSync(dir)) return [];
+    const out = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith('.') || f.endsWith('.part')) continue;
+      const fp = path.join(dir, f);
+      try {
+        const st = fs.statSync(fp);
+        if (!st.isFile()) continue;
+        const h = crypto.createHash('md5');
+        h.update(fs.readFileSync(fp));
+        out.push({ name: f, md5: h.digest('hex'), bytes: st.size });
+      } catch { /* 忽略 */ }
+    }
+    return out;
+  } catch { return []; }
+}
+
+/** 工作流里引用的素材文件名（LoadImage/LoadVideo/LoadAudio 等的字符串输入）。 */
+function promptReferencedFiles(promptObj) {
+  const names = new Set();
+  for (const node of Object.values(promptObj || {})) {
+    if (!node || typeof node !== 'object') continue;
+    for (const v of Object.values(node.inputs || {})) {
+      if (typeof v !== 'string' || !v) continue;
+      const base = v.replace(/\\/g, '/').split('/').pop();
+      if (base && /\.(png|jpe?g|webp|gif|bmp|mp4|webm|mov|mkv|wav|mp3|flac|m4a|ogg)$/i.test(base)) {
+        names.add(base);
+      }
+    }
+  }
+  return [...names];
+}
+
 function attachmentsForPrompt(promptJson, registry) {
   try {
     const vals = promptStringValues(promptJson);
@@ -2553,6 +2616,31 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
     }
     return null;
   };
+  // 必须有输出节点：ComfyUI 的 validate_prompt 里 outputs 为空会报 prompt_no_outputs
+  // （实测 #273：工作流只有采样器没有 SaveVideo，直接 400）。
+  const noOutput = [];
+  let hasOutput = false;
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    const spec = obj[ct];
+    if (!spec) continue;
+    // object_info 里 output_node 标记为 true 的才是真输出节点（SaveImage/SaveVideo/PreviewImage…）
+    if (spec.output_node === true || spec.output_node === 'True' || spec.output_node === 1) {
+      hasOutput = true;
+      break;
+    }
+    // 兼容：部分节点没有 output_node 标记，但有输出类型且不是上游中间节点
+    if (Array.isArray(spec.output) && spec.output.length && /^(Save|Preview|Export|Write|Output)/i.test(ct)) {
+      hasOutput = true;
+      break;
+    }
+  }
+  if (!hasOutput) {
+    noOutput.push({ reason: '工作流没有输出节点（ComfyUI 会报 prompt_no_outputs）',
+      nodes: Object.entries(promptObj).filter(([, n]) => n && typeof n === 'object')
+        .map(([nid, n]) => `${nid}:${n.class_type}`).slice(0, 20) });
+  }
   // 连线槽位索引必须是整数：ComfyUI 的 validate_inputs 里 `r[val[1]]` 直接用它做元组索引，
   // 写成字符串（["1","0"]）会抛 "tuple indices must be integers or slices, not str"。
   // 实测 2026-12-23：#289~#292 全是这个格式问题，工作流根本进不了队列。
@@ -2584,7 +2672,26 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
         received: gotType, source_node: val[0], source_slot: val[1], source_class: promptObj[val[0]]?.class_type || '' });
     }
   }
-  return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0 && slotErrors.length === 0,
+  // 参考素材缺失：工作流引用了某个文件名，但素材库里既没登记也没有文件 →
+  // worker 不会拉取它，ComfyUI 会报 "Invalid image file"（实测 #286~#288）。
+  const missingFiles = [];
+  try {
+    const refs = promptReferencedFiles(promptObj);
+    if (refs.length) {
+      const reg = await listInputsRegistry();
+      const regNames = new Set(reg.map((r) => r.name));
+      const storeFiles = await listInputStoreFiles();
+      const storeNames = new Set(storeFiles.map((f) => f.name));
+      for (const nm of refs) {
+        if (!regNames.has(nm) && !storeNames.has(nm)) {
+          missingFiles.push({ name: nm, reason: '参考素材既未登记也未存在于素材库，worker 不会拉取，ComfyUI 会报 Invalid image file' });
+        }
+      }
+    }
+  } catch { /* 忽略 */ }
+  return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0
+      && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0,
     errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
+    no_output: noOutput, missing_files: missingFiles,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }
