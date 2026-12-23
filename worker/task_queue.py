@@ -22,7 +22,9 @@ import comfy_restart
 import inputfiles
 
 _ACTIVE = {}       # instance → {task_id, comfy_prompt_id, port, worker}
-_PROMPT_MAP = {}   # comfy_prompt_id → {task_id, port, instance, worker}
+_ACTIVE_AT = {}    # instance → 设置 _ACTIVE 的时刻（残留自愈用）
+_PROMPT_MAP = {}
+_INTERRUPT_AT = {}   # prompt_id → 上次发中断的时间（给重复中断加退避）   # comfy_prompt_id → {task_id, port, instance, worker}
 _CLAIMING = set()
 _LOCK = threading.Lock()
 # 重启恢复：comfy_prompt_id → 队列任务的 claimed_at（毫秒）。
@@ -241,6 +243,7 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker, gpu_info=None):
                 "worker": worker_name, "instance": inst}
         with _LOCK:
             _ACTIVE[inst] = info
+            _ACTIVE_AT[inst] = time.time()
             _PROMPT_MAP[prompt_id] = info
         _http(serv, "/api/worker/queue-progress",
               {"task_id": task_id, "comfy_prompt_id": prompt_id,
@@ -250,6 +253,41 @@ def _claim_thread(serv, worker_name, inst, cfg, tracker, gpu_info=None):
     finally:
         with _LOCK:
             _CLAIMING.discard(inst)
+
+
+def _heal_stale_active(inst, tracker, serv, max_age=180):
+    """残留自愈：ComfyUI 实际空闲，但 worker 内存里还挂着这个实例的活跃任务记录。
+
+    成因：执行失败/异常路径没清 _ACTIVE，导致 claim_and_submit 永远跳过该实例。
+    判据：tracker 报告该实例完全空闲（无 current / queue_running / queue_pending）
+    且 _ACTIVE 已存在超过 max_age 秒 → 判定为残留 → 清掉并把任务退回重排。
+    """
+    now = time.time()
+    at = _ACTIVE_AT.get(inst)
+    if not at or (now - at) < max_age:
+        return False
+    with _LOCK:
+        info = _ACTIVE.get(inst) or {}
+        if not info:
+            _ACTIVE.pop(inst, None)
+            _ACTIVE_AT.pop(inst, None)
+            return False
+        _ACTIVE.pop(inst, None)
+        _ACTIVE_AT.pop(inst, None)
+        pid = str(info.get("comfy_prompt_id") or "")
+        if pid:
+            _PROMPT_MAP.pop(pid, None)
+    print(f"[task_queue] {inst} 残留自愈：ComfyUI 已空闲但本地仍挂着任务 "
+          f"#{info.get('task_id')}（{pid[:8]}），清理并退回重排", flush=True)
+    task_id = info.get("task_id")
+    if task_id and serv:
+        try:
+            _http(serv, f"/api/queue-tasks/{task_id}/result",
+                  {"ok": False, "error": "worker 残留自愈：实例已空闲但本地活跃记录未释放，任务退回重排",
+                   "comfy_prompt_id": pid})
+        except Exception:
+            pass
+    return True
 
 
 def claim_and_submit(serv, worker_name, trackers, gpu_info_by_inst=None):
@@ -265,10 +303,13 @@ def claim_and_submit(serv, worker_name, trackers, gpu_info_by_inst=None):
     for inst, cfg in (comfy_restart._instances() or {}).items():
         if not isinstance(cfg, dict):
             continue
+        tracker = tr_by_name.get(inst)
+        # 残留自愈：实例真空闲但本地还挂着记录 → 清掉（否则该实例永远被跳过）
+        if not _tracker_busy(tracker):
+            _heal_stale_active(inst, tracker, serv)
         with _LOCK:
             if inst in _ACTIVE or inst in _CLAIMING:
                 continue
-        tracker = tr_by_name.get(inst)
         if _tracker_busy(tracker):
             continue
         if comfy_restart.is_restarting(inst) or comfy_restart.is_restarting(inst):
@@ -444,6 +485,14 @@ def scan_gpu_queues(serv, worker_name):
                     except Exception:
                         pass
                 elif info and info.get("status") in ("withdrawn", "cancelled", "failed", "error", "deleted"):
+                    # ⚠ 中断要退避：ComfyUI 对「卡在初始化阶段」的 prompt 收不到中断信号，
+                    # 每轮都发会把事件循环刷爆（实测一个 prompt 收到几十条 Interrupting 日志），
+                    # 反而拖住执行线程。同一 prompt 最多每 60 秒发一次。
+                    now = time.time()
+                    last = _INTERRUPT_AT.get(pid, 0)
+                    if now - last < 60:
+                        continue
+                    _INTERRUPT_AT[pid] = now
                     try:
                         req = urllib.request.Request(f"http://127.0.0.1:{port}/interrupt",
                             data=json.dumps({"prompt_id": pid}).encode("utf-8"),
@@ -530,6 +579,38 @@ def recover_on_start(serv, worker_name):
                       {"ok": False, "error": "worker 重启且 ComfyUI 中已无此任务，退回重排", "comfy_prompt_id": pid})
             except Exception:
                 pass
+
+
+def on_task_failed(payload, serv=None):
+    """ComfyUI 执行失败（execution_error）时清理本地活跃任务记录。
+
+    ⚠ 2026-12-23 实测踩坑：execution_error 之前只清 tracker 的 current，不清 _ACTIVE，
+    导致该实例被 claim_and_submit 永远跳过 —— 4060 一次执行失败后 1.5 小时零派发，
+    而 serv 端明明有空闲实例和待派任务。
+    """
+    pid = str((payload or {}).get("prompt_id") or "")
+    with _LOCK:
+        info = _PROMPT_MAP.pop(pid, None)
+        if info:
+            inst = str(info.get("instance") or "")
+            if inst and _ACTIVE.get(inst, {}).get("comfy_prompt_id") == pid:
+                _ACTIVE.pop(inst, None)
+        else:
+            # _PROMPT_MAP 没命中：按 comfy_prompt_id 遍历 _ACTIVE 兜底
+            for inst, rec in list(_ACTIVE.items()):
+                if str(rec.get("comfy_prompt_id") or "") == pid:
+                    _ACTIVE.pop(inst, None)
+                    break
+    err = str((payload or {}).get("error") or "ComfyUI 执行失败")
+    if pid:
+        print(f"[task_queue] ComfyUI 执行失败，清理活跃记录 prompt={pid[:8]}：{err[:120]}", flush=True)
+    task_id = (info or {}).get("task_id")
+    if task_id and serv:
+        try:
+            _http(serv, f"/api/queue-tasks/{task_id}/result",
+                  {"ok": False, "error": err, "comfy_prompt_id": pid})
+        except Exception:
+            pass
 
 
 def on_comfy_done(record, serv):

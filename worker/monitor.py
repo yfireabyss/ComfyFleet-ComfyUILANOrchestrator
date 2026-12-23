@@ -1060,11 +1060,19 @@ def main():
         # 注：不在任务完成时清显存。改为拉到下一个任务时比较模型集合：
         # 相同模型复用显存缓存（不 /free），不同模型才清理（见 task_queue._claim_thread）。
 
+    def on_task_failed(payload):
+        """ComfyUI 执行失败：通知任务管理层清理活跃记录，避免该实例被永久跳过。"""
+        try:
+            task_queue.on_task_failed(payload, STATE.get("serv_url") or "")
+        except Exception:
+            pass
+
     for spec in args.comfy:
         name, _, url = spec.partition("=")
         if not url:
             name, url = spec, spec
         tracker = ComfyTracker(name, url, on_task_done=on_task_done)
+        tracker.on_task_failed = on_task_failed
         # worker 重启时若队列里已有任务在跑，接回真实起点（task_start 不能从 0 重来）：
         #   1) 首选 serv 队列任务的 claimed_at（精确、与看板「已运行」一致）
         #   2) 其次本地上次落盘的活跃任务起点（跨版本重启也能恢复）

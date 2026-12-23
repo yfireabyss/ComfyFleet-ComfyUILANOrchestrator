@@ -1396,7 +1396,7 @@ export async function finishQueueTask(id, { ok, error, artifacts, comfy_prompt_i
     // 用 CASE 按当前行状态决定最终 status，避免竞态窗口（#148/#197 就是这么卡住的）。
     const [res] = await pool.query(
       `UPDATE queue_tasks SET
-         status = CASE WHEN status='verified' THEN 'verified' ELSE 'produced' END,
+         status = CASE WHEN status IN ('verified','withdrawn','cancelled','deleted') THEN status ELSE 'produced' END,
          produced_at = ?, updated_at=?, error='',
          comfy_prompt_id=COALESCE(NULLIF(?, ''), comfy_prompt_id), artifacts=?
        WHERE id=?`,

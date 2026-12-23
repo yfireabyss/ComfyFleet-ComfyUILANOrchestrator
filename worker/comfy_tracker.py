@@ -126,6 +126,17 @@ def phase_for(class_type):
     return class_type
 
 
+def _error_text_inline(status):
+    """从 execution_error 的 status 里取一句人话错误（tracker 侧自用，不依赖 task_queue）。"""
+    for ev in (status or {}).get("messages") or []:
+        if isinstance(ev, list) and len(ev) >= 2 and ev[0] == "execution_error":
+            info = ev[1] or {}
+            node = str(info.get("node_type") or info.get("node_id") or "")
+            msg = str(info.get("exception_message") or "")
+            return f"{node}：{msg}"[:500]
+    return "ComfyUI 执行失败"
+
+
 class ComfyTracker:
     """跟踪一个 ComfyUI 实例的执行状态。
 
@@ -139,6 +150,8 @@ class ComfyTracker:
         self.name = name
         # 任务完成回调：用来把完整档案落盘
         self.on_task_done = on_task_done or (lambda record: None)
+        # 执行失败回调（execution_error）：任务管理层用它清理 _ACTIVE，避免实例被永久跳过
+        self.on_task_failed = None
         self.base_url = base_url.rstrip("/")
         self.client_id = client_id or f"comfyfleet-worker-{name}"
         self.lock = threading.Lock()
@@ -892,6 +905,14 @@ class ComfyTracker:
                 self.current = None
                 self.task_start = 0
             self._clear_active_task()
+            # ⚠ 执行失败也必须通知任务管理层清理 _ACTIVE —— 否则这个实例会被永远跳过，
+            # 再也不接新任务（2026-12-23 实测：4060 一次 execution_error 后 1.5 小时零派发）。
+            try:
+                if self.on_task_failed:
+                    self.on_task_failed({"prompt_id": data.get("prompt_id"),
+                                         "error": _error_text_inline(data.get("status") or {})})
+            except Exception as exc:
+                _log(f"任务失败回调处理失败: {exc}", self.name)
 
         elif kind == "execution_success":
             with self.lock:
