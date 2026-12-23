@@ -1,6 +1,6 @@
 ---
-version: 2026.12.23-22
-updated_at: 2026-12-23T16:10:16+08:00
+version: 2026.12.23-23
+updated_at: 2026-12-23T16:26:04+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -72,7 +72,7 @@ updated_at: 2026-12-23T16:10:16+08:00
 
 ## 8. 任务执行反馈（含已完成任务）
 - 查某台主机/实例有哪些节点与模型：MCP 工具 `search_capabilities(query, kind?, instance?)`（按主机分组返回 + 主机间差异）、`get_object_info(instance, class_type)`（某节点的完整输入 schema 与可选模型枚举）。**不要手动 ssh 去翻模型目录**。节点/模型清单由 worker 在 ComfyUI 启动或重连后上报 serv（serv 存表并保留每次上报的历史），serv 更新后主动推送给 MCP；上报历史用 `get_object_info_history(worker?, instance?)` 查。
-- 查任务状态用**一个**工具 `get_task_status`（原来的 `get_task_eta` 与 `get_task_feedback` 已合并，按参数区分场景）：
+- 查任务状态用 `get_task_status`（按 `status` 参数区分场景）：
   - 默认 / `status="running"` → 运行中任务的预计完成时间、剩余秒数、进度、置信度；不传 task_no 则返回所有运行中任务的 ETA。
   - `status="finished"` 或查一个已结束的任务号 → 队列时间线（排队/执行/校验/总耗时）、`phase_durations`/`phases`、`step_durations`/`step_times`（有则给明细，无则给 `avg_step_seconds`）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake。
   - `status="all"` → 两类一起给。

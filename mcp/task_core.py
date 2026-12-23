@@ -1143,10 +1143,8 @@ def get_object_info_for_agent(worker=None, instance=None, class_type=None, class
         classes.append(str(class_type))
     if isinstance(class_types, (list, tuple)):
         classes.extend(str(x) for x in class_types if x)
-    try:
-        sync_object_info_from_serv(worker, instance)
-    except Exception:
-        pass
+    # ⚠ 这里**不再**向 serv 同步 —— 同步由 MCP 后台线程负责（serv 推送 + 定时核对）。
+    # agent 每次调用就全量重下 3 个实例 × 3.5MB，既慢又让数据刷新依赖 agent 是否调用。
     idx = _load_object_info_index_local()
     out = []
     for key, meta in idx.items():
@@ -1561,10 +1559,6 @@ def _call_tool(name, args):
                     "limit": args.get("limit") or 50}), timeout=25)
             except Exception as exc:
                 serv_hist = {"items": [], "error": str(exc)}
-            try:
-                sync_object_info_from_serv(args.get("worker"), args.get("instance"))
-            except Exception:
-                pass
             local = list_object_info_history(args.get("worker"), args.get("instance"), args.get("limit") or 50)
             return _tool_result(json.dumps({
                 "ok": True,

@@ -1722,7 +1722,7 @@ async function handleApi(req, res, url) {
     if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '缩略图未生成' });
     return;
   }
-  // 旧成品（迁移到 t430 /var/comfyfleet/artifacts/legacy）—— 统一由 serv 提供
+  // 历史成品（迁移到 t430 /var/comfyfleet/artifacts/legacy）—— 统一由 serv 提供
   if (route.startsWith('/api/artifacts/legacy/') && (req.method === 'GET' || req.method === 'HEAD')) {
     let rel = '';
     try { rel = decodeURIComponent(route.slice('/api/artifacts/legacy/'.length)); } catch { rel = ''; }
@@ -1844,8 +1844,8 @@ async function handleApi(req, res, url) {
       instance: task.instance, attempts: task.attempts, max_attempts: task.max_attempts,
       attachments: task.attachments || [] } });
   }
-  // （旧接口，保留兼容；worker 现在走 /api/worker/idle-report 由服务端匹配派发，不再主动 claim）
   // worker 对账显卡排队任务：serv 认识哪些 prompt（不存在 = 绕过队列直提的 → worker 删掉）
+  // 这是 worker 主动认领（idle-report）之外的**对账**通道，两者都在用。
   if (route === '/api/worker/queue-known' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try {
@@ -2270,6 +2270,15 @@ async function handleApi(req, res, url) {
   if (route === '/api/worker/object-info' && req.method === 'POST') {
     const b = await readBody(req, 64 * 1024 * 1024);
     try {
+      // 校验 worker↔instance 绑定：防止写错/伪造的组合污染清单
+      try {
+        const bind = await taskStore.checkWorkerInstanceBinding(b?.worker, b?.instance);
+        if (!bind.ok) {
+          return sendJson(res, 409, { error: `object_info 上报的 worker/实例组合不合法：${bind.reason}` });
+        }
+      } catch (err) {
+        console.log('[object-info] 绑定校验异常:', String(err));
+      }
       const rec = await taskStore.saveComfyObjectInfo(b || {});
       if (rec.changed) {
         const full = await taskStore.getComfyObjectInfo(rec.worker, rec.instance);
@@ -2842,7 +2851,7 @@ export function createServer() {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     try {
       const apiToken = getApiToken();
-      // 自动更新用的公开只读路由（旧版 worker/mcp 拉新版时需要，否则改 token 后无法自更新）
+      // 自动更新用的公开只读路由（worker/mcp 拉新版时需要，否则改 token 后无法自更新）
       const publicRelease = req.method === 'GET' && /^\/api\/(mcp|worker)\/(manifest\.(json|sig)|release\/)/.test(url.pathname);
       if (apiToken && url.pathname.startsWith('/api/') && !publicRelease && !tokenAuthorized(req, url, apiToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });

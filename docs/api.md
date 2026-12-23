@@ -264,14 +264,33 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 | POST | `/api/worker/queue-recover` | `{worker}` worker 启动时把名下 running 任务退回队列 |
 | （serv 定时） | reaper | running 且 2 分钟没提交 ComfyUI / 4 小时没进展 → 自动回收重排 |
 
-### job-mcp（dev 本机 8799，MCP Streamable HTTP `/mcp`）—— 已合并原 task-mcp 的生成任务工具
+### job-mcp（dev 本机 8799，MCP Streamable HTTP `/mcp`）
 
-工具（10 个）：
-- job：`submit_job`/`list_jobs`/`get_job`/`cancel_job`（DSH goal job）
-- task：`submit_task`（提交生成任务到 serv 队列）/`list_tasks`/`get_task`/`cancel_task`（capability 内校验唤醒循环也在此服务中）
-- 本机语音辅助（原 10600 speech 服务其余工具迁回 dev 本机）：`extract_audio`/`list_deliverables`
+工具（18 个）：
+
+| 分类 | 工具 | 用途 |
+|---|---|---|
+| 提交 | `submit_task` | 提交生成任务到 serv 队列（**唯一允许的提交入口**；直提 serv 会被 403 拒绝） |
+| 提交 | `validate_workflow` | 提交前预检（模型/节点/连线类型/槽位索引/输出节点/参考素材），只检测不入库 |
+| 提交 | `plan_video_segments` | 长视频分段规划与选卡（只规划不提交） |
+| 提交 | `upload_reference` | 上传参考素材到 serv 素材库（自动登记，worker 领任务时自动拉取） |
+| 队列 | `list_tasks` / `get_task` | 列队列任务 / 查单个任务完整信息 |
+| 队列 | `get_task_status` | 查任务状态与执行详情：`status=running`（默认）给 ETA/进度，`status=finished` 给耗时明细/阶段/步耗/GPU，`status=all` 两类都给 |
+| 队列 | `cancel_task` | 取消**本对话提交**的任务（归属校验，跨对话拒绝） |
+| 能力 | `get_object_info` | 某实例的节点信息。**务必传 `class_type`** 拿完整输入 schema；不传只返回节点类名清单 |
+| 能力 | `search_capabilities` | 按关键词搜各主机/实例的节点与模型，**按主机分组**返回 + 主机间差异 |
+| 能力 | `get_object_info_history` | object_info 上报历史（serv 历史表 + MCP 本地推送历史） |
+| 能力 | `list_workers_capabilities` | 各主机的显卡/显存/可承接任务类型 |
+| 能力 | `get_rules` | 现行规约文档（含版本号，serv 实时提供） |
+| job | `submit_job` / `list_jobs` / `get_job` | DSH goal 模式的 job（job 只由 serv 发起） |
+| 语音 | `extract_audio` / `list_deliverables` | 本机语音辅助（见下） |
+
 后台循环：拉 `produced` 任务 → 下载产物校验（非空 + 文件头 + ffprobe 可解码）→ `verify` →
 若带 `conversation_id` 则用 `dsh --profile headless --json --session-id <conv>` 唤醒该对话 → `wake` 上报。
+
+后台同步（**不依赖 agent 调用**）：object_info 走两条腿 —— ① serv 在 worker 上报且内容有变化时主动
+`POST /object-info` 推送到 job-mcp 落盘；② job-mcp 每 5 分钟比对一次 serv 索引的 sha/fetched_at 兜底。
+agent 调 `get_object_info` 只读本地，不触发同步。
 
 #### 本机语音辅助工具（extract_audio / list_deliverables）
 
@@ -288,10 +307,6 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
   失败时 MCP result `isError=true`，文本以 `error:` 开头。
 - `list_deliverables`：递归列出数据目录下文件（跳过隐藏文件），按 mtime 倒序；只允许单层目录名作 `kind`，拒绝路径穿越。
 - `video_to_text`（抽音频 + ASR）：暂不提供；ASR 由 ComfyUI 的语音 ASR 工作流承担，可先用 `extract_audio` 抽音轨再提交工作流。
-
-### job-mcp（dev 本机 8799，MCP `/mcp`）
-
-工具：见上（含 `list_jobs`、`get_job`、`cancel_job`；job 只由 serv 发起）。
 
 ### ComfyUI 服务事件/修复（worker 端口守护）
 
@@ -320,7 +335,7 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 |---|---|---|
 | serv | t430 docker `comfyfleet-dev` :8787 | 队列/任务/产物/看门狗（reaper + 10 分钟无心跳调 /recover） |
 | worker | dsh-host WSL `comfyfleet-worker` :9760 | 采集、领任务、提交 ComfyUI、上传产物、取消指令、显卡队列对账、智能重启恢复 |
-| job-mcp（合并后唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 10 个：`submit_job/list_jobs/get_job/cancel_job` + `submit_task/list_tasks/get_task/cancel_task` + `extract_audio/list_deliverables`；含产物校验唤醒循环、`/notify`、`/recover` |
+| job-mcp（唯一 MCP） | dev `job-mcp.service` :8799 `/mcp` | 工具 18 个（见上表）；含产物校验唤醒循环、object_info 后台同步、`/notify`、`/recover` |
 | task-mcp | dev :8800 | **已停用**（功能合并进 job-mcp） |
 | comfyfleet-thumbs | t430 `comfyfleet-thumbs.service` | 每 8 秒扫描产物，生成缩略图 `thumbs/<rel>.jpg` 与时长 `thumbs/<rel>.duration` |
 | LHM | Windows `C:\comfyfleet\lhm` + 计划任务 `ComfyFleet-LHM` | worker 通过 PowerShell 读 WMI 得真机 CPU 温度/功耗 |
@@ -375,7 +390,7 @@ node scripts/monitor-smoke.js http://127.0.0.1:8787
 - 35-AIMovies 约定：任务编号 `task_no` 单调递增不循环（`095→999→1000→…`）；每个任务的唯一识别码是 `task_id`（提交时可选传入），提交队列时传 `task_id`
 
 ### 取消队列任务的权限（防误取消）
-- **job MCP 不再提供 `cancel_task` / `cancel_job` 工具**（对话里的 agent 没有取消权限；误取消他人任务的事故后移除）。
+- **job MCP 的 `cancel_task` 只允许取消本对话提交的任务**（归属校验：serv 里的 conversation_id + job-mcp 本地提交台账双重比对，跨对话一律拒绝）。
 - `POST /api/queue-tasks/<id>/cancel`：仍供网页「取消」按钮使用；带 `conversation_id` 的请求必须与该任务的提交对话一致（否则 403）；每次取消在 serv 日志打印 `[cancel] qid=... owner=... by=... reason=...` 审计行（可在 `docker logs comfyfleet-dev` 查到谁取消的）。
 
 ### API Token 鉴权（2026-12-20 起）

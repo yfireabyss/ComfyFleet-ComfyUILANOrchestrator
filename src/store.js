@@ -2512,6 +2512,29 @@ export async function saveComfyObjectInfo(p) {
     host, port, cuda, gpu_model: gpuModel, vram_gb: vramGb };
 }
 
+/**
+ * worker ↔ instance 绑定表：同一个 worker 只能拥有固定的实例集合。
+ *
+ * 为什么要它：object_info 上报只带 worker 名 + 实例名，如果不校验，任何一次
+ * 写错（手滑、脚本拼错、伪造）都会建出「10600/4060」这种根本不存在的组合，
+ * 污染「哪个实例有什么节点/模型」这份清单（实测真发生过）。
+ * 规则：某个 worker 第一次上报某实例时记住这个绑定；之后若该 worker 报一个
+ * **它没绑定过**的实例 → 拒绝（既有的绑定保留不变）。
+ */
+export async function checkWorkerInstanceBinding(worker, instance) {
+  await _ensureObjectInfoTable();
+  const wk = String(worker || '').trim();
+  const ins = String(instance || '').trim();
+  if (!wk || !ins) return { ok: false, reason: '缺少 worker / instance' };
+  const [rows] = await pool.query(
+    'SELECT DISTINCT instance FROM comfy_object_info WHERE worker=? AND instance<>?', [wk, ins]);
+  const known = rows.map((r) => String(r.instance || ''));
+  if (!known.length) return { ok: true, bound: [] };
+  // 已有绑定但这次是新实例 → 拒绝
+  return { ok: false, reason: `worker ${wk} 已绑定实例 ${known.join('/')}，不接受新实例 ${ins}`,
+    bound: known };
+}
+
 /** 某个实例的 object_info 上报历史（新→旧），可选限量。 */
 export async function listComfyObjectInfoHistory(worker, instance, limit = 50) {
   await _ensureObjectInfoTable();

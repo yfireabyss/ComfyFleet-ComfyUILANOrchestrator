@@ -1092,13 +1092,30 @@ if __name__ == "__main__":
             time.sleep(3600)
     threading.Thread(target=_product_cleanup_loop, daemon=True).start()
 
-    def _object_info_boot_sync():
-        try:
-            n = tc.sync_object_info_from_serv()
-            print(f"[object_info] 启动同步 serv /object_info：刷新 {n} 个实例，本地目录 {tc.OBJECT_INFO_DIR}", flush=True)
-        except Exception as exc:
-            print(f"[object_info] 启动同步失败: {exc}", flush=True)
-    threading.Thread(target=_object_info_boot_sync, daemon=True).start()
+    def _object_info_sync_loop():
+        """后台同步 object_info：完全不依赖 agent 调用。
+
+        两条腿：
+        ① **推送**（主）：serv 在 worker 上报且内容有变化时主动 POST /object-info 到这里，落盘即更新。
+        ② **定时核对**（兜底）：每 5 分钟比对一次 serv 索引的 sha/fetched_at，
+           有差异才下载。推送万一丢了（重启/网络断），这里能补上。
+
+        agent 调 get_object_info 时**只读本地**，不再触发同步 —— 刷新不该看 agent 在不在线。
+        """
+        def _once(tag):
+            try:
+                n = tc.sync_object_info_from_serv()
+                if n:
+                    print(f"[object_info] {tag}同步 serv：刷新 {n} 个实例", flush=True)
+            except Exception as exc:
+                print(f"[object_info] {tag}同步失败: {exc}", flush=True)
+
+        _once("启动")
+        while True:
+            time.sleep(300)
+            _once("定时")
+
+    threading.Thread(target=_object_info_sync_loop, daemon=True).start()
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv} dsh={DSH_BIN}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()
