@@ -610,11 +610,41 @@ def recover_on_start(serv, worker_name):
                 _PROMPT_MAP[pid] = info
             print(f"[task_queue] 重新挂接运行中任务 #{tid}（{inst} {pid[:8]}）", flush=True)
         elif tid:
-            try:
-                _http(serv, f"/api/queue-tasks/{tid}/result",
-                      {"ok": False, "error": "worker 重启且 ComfyUI 中已无此任务，退回重排", "comfy_prompt_id": pid})
-            except Exception:
-                pass
+            # ⚠ 先查 ComfyUI /history：任务可能**已经跑完**，只是 worker 重启丢了本地映射。
+            #   实测 #341（2026-12-23）：4060 在 22:43 跑完，worker 22:44 被 systemd 停掉重启 →
+            #   原逻辑判「ComfyUI 中已无此任务」→ 上报失败 → serv 退回重排 → 4070 白重跑 15 分钟，
+            #   而产物早已躺在 ComfyUI output 里没人上报。
+            #   历史里有成功/失败记录 → 直接补报（on_comfy_done 会从 /history 取产物上传并上报）；
+            #   历史里也没有（ComfyUI 也重启过）→ 才退回重排。
+            hist = None
+            if pid:
+                for _in, _cfg in (insts or {}).items():
+                    _p = int((_cfg or {}).get("port") or 0)
+                    if not _p:
+                        continue
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{_p}/history/{pid}", timeout=6) as _r:
+                            _d = json.loads(_r.read().decode("utf-8", "replace") or "{}")
+                        _entry = _d.get(pid) if isinstance(_d, dict) else None
+                        if isinstance(_entry, dict) and _entry:
+                            hist = _entry
+                            break
+                    except Exception:
+                        continue
+            _hst = ((hist or {}).get("status") or {}).get("status_str") if hist else ""
+            if _hst in ("success", "error"):
+                print(f"[task_queue] 重启补报：{inst} prompt {pid[:8]} 已在 ComfyUI 完成（{_hst}），"
+                      f"直接上报结果（不退回重排）", flush=True)
+                try:
+                    on_comfy_done({"prompt_id": pid, "comfy_history": hist}, serv)
+                except Exception as _exc:
+                    print(f"[task_queue] 重启补报失败：{_exc}", flush=True)
+            else:
+                try:
+                    _http(serv, f"/api/queue-tasks/{tid}/result",
+                          {"ok": False, "error": "worker 重启且 ComfyUI 中已无此任务，退回重排", "comfy_prompt_id": pid})
+                except Exception:
+                    pass
 
 
 def on_task_failed(payload, serv=None):
