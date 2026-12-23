@@ -1548,8 +1548,9 @@ async function handleApi(req, res, url) {
       const badNoOut = (r.no_output || []).map((e) => e.reason).join('; ');
       const badFile = (r.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
       const badFrame = (r.frame_errors || []).map((e) => e.reason).join('; ');
+      const badReq = (r.missing_required || []).map((e) => e.reason).join('; ');
       return sendJson(res, 200, { ...r, task_kind: kind, instance: inst, auto_corrected: autoCorrected,
-        detail: [badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+        detail: [badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
         checked_at: Date.now(),
         hint: r.ok ? (autoCorrected ? `预检通过，可以提交（目标已自动改派到 ${inst}）` : '预检通过，可以提交')
                    : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
@@ -1610,11 +1611,12 @@ async function handleApi(req, res, url) {
             const badNoOut = (vr.no_output || []).map((e) => e.reason).join('; ');
             const badFile = (vr.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
             const badFrame = (vr.frame_errors || []).map((e) => e.reason).join('; ');
+            const badReq = (vr.missing_required || []).map((e) => e.reason).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
               invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
               slot_errors: vr.slot_errors || [], no_output: vr.no_output || [], missing_files: vr.missing_files || [],
-              frame_errors: vr.frame_errors || [],
-              detail: [badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+              frame_errors: vr.frame_errors || [], missing_required: vr.missing_required || [],
+              detail: [badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }
@@ -1631,6 +1633,22 @@ async function handleApi(req, res, url) {
         task_kind: t.task_kind || '', target_instance: t.target_instance || '',
         auto_corrected: autoCorrected,
         conversation_id: t.conversation_id || '', conversation_title: t.conversation_title || '' });
+    } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
+  }
+  if (route.startsWith('/api/queue-tasks/') && route.endsWith('/retarget') && req.method === 'POST') {
+    const id = Number(route.split('/')[3]);
+    try {
+      // 批量模式：POST /api/queue-tasks/retarget  （把所有 pending 按当前规则重算）
+      if (!id) {
+        const r = await taskStore.retargetPendingTasks();
+        return sendJson(res, 200, { ok: true, scope: 'pending', scanned: r.scanned, changed: r.changed });
+      }
+      const r = await taskStore.retargetQueueTask(id);
+      if (!r) return sendJson(res, 404, { error: '任务不存在' });
+      if (r.error) return sendJson(res, 400, { error: r.error });
+      const t = r.task;
+      return sendJson(res, 200, { ok: true, id: t.id, task_no: t.task_no, status: t.status,
+        target_instance: t.target_instance, from: r.from, to: r.to, auto_corrected: r.auto_corrected });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
   if (route === '/api/queue-tasks/adopt' && req.method === 'POST') {

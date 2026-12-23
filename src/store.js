@@ -1882,6 +1882,54 @@ export async function claimJobWake(id) {
 }
 
 /** 重试失败/取消的队列任务：清空执行信息、attempts 归零、重新排队。 */
+/**
+ * 按当前规则重算目标显卡并落库（存量任务修正用）。
+ *
+ * 什么时候用得上：规则口径调整后，**已经入库但还没开始跑**的存量任务，
+ * 按提交时的旧口径留在队列里。新的自动改派只作用于「提交那一刻」，
+ * 存量任务不会自己变，所以需要一个兜底重算的口子。
+ *   · scope='pending'（默认）：把所有 pending 任务按当前规则重算一遍
+ *   · id 给了：只重算这一条
+ * 已 running 的任务不改（跑着的东西不动它）。
+ */
+export async function retargetQueueTask(id) {
+  const t = await getQueueTask(id);
+  if (!t) return null;
+  if (!['pending', 'locked', 'failed', 'error', 'withdrawn'].includes(String(t.status || ''))) {
+    return { error: `任务状态 ${t.status} 不允许改派（只有未开始的任务能改）` };
+  }
+  const promptObj = t.prompt || (() => {
+    try { return JSON.parse(t.prompt_json || 'null'); } catch { return null; }
+  })();
+  const corr = correctTargetInstanceForPrompt(promptObj, t.task_kind || '', t.target_instance || '');
+  await pool.query('UPDATE queue_tasks SET target_instance=?, updated_at=? WHERE id=?',
+    [corr.instance, Date.now(), Number(id)]);
+  const after = await getQueueTask(id);
+  return { task_no: after.task_no, from: t.target_instance || '(未指定)', to: corr.instance,
+    auto_corrected: corr.auto_corrected, task: after };
+}
+
+/** 批量重算：把所有 pending 任务按当前规则重算目标显卡。 */
+export async function retargetPendingTasks() {
+  const [rows] = await pool.query(
+    "SELECT id, task_no, target_instance FROM queue_tasks WHERE status='pending' ORDER BY id");
+  const changed = [];
+  for (const r of rows) {
+    const t = await getQueueTask(Number(r.id));
+    if (!t) continue;
+    const promptObj = t.prompt || (() => {
+      try { return JSON.parse(t.prompt_json || 'null'); } catch { return null; }
+    })();
+    const corr = correctTargetInstanceForPrompt(promptObj, t.task_kind || '', t.target_instance || '');
+    if (corr.instance !== (t.target_instance || '')) {
+      await pool.query('UPDATE queue_tasks SET target_instance=?, updated_at=? WHERE id=?',
+        [corr.instance, Date.now(), Number(r.id)]);
+      changed.push({ id: Number(r.id), task_no: t.task_no, from: t.target_instance || '(未指定)', to: corr.instance });
+    }
+  }
+  return { scanned: rows.length, changed };
+}
+
 export async function retryQueueTask(id) {
   const now = Date.now();
   const [res] = await pool.query(
@@ -2509,11 +2557,25 @@ export async function workerIdleReport(worker, info) {
  *   · 6G/8G 小卡不接任何视频；16G 大卡不抢 4060 空闲时的 image/TTS/ASR 任务
  * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
  */
-/** 工作流里有没有 >=277 帧的 MiniMaxH3ReferenceToVideo 段（4070 12G 显存换页死锁根因，实测 #329）。 */
+/**
+ * 4070（12G）单段帧数上限 —— **含 277，实测值**。
+ *
+ * 实测依据（2026-12-23，serv 库全量统计）：
+ *   · 4070 上 verified 的视频任务 51 个，最大单段 **277 帧**（含 12 段 / 2695 总帧的工作流）
+ *   · 4070 上 failed 仅 1 个，原因是工作流 HTTP 400（ImageFromBatch 输入名写错），与显存无关
+ *   · 单段 **328 帧**（#329、#319）→ 19983MB 模型装不进 12G，dynamic VRAM loading 换页死锁：
+ *     GPU 利用率 100% 但功耗仅 44W、日志 36 分钟不动 → 必须发 5060ti（16G）
+ * 所以：单段 <=277 → 4070 能跑；>277 → 只能 5060ti。
+ */
+export const H3_4070_MAX_SEGMENT = 277;
+
+/** 工作流里有没有单段帧数 > H3_4070_MAX_SEGMENT 的 H3 段（4070 装不下，会假死）。 */
 export function hasOverlongH3Segment(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return false;
   for (const n of Object.values(promptObj)) {
-    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) >= 277) return true;
+    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) > H3_4070_MAX_SEGMENT) {
+      return true;
+    }
   }
   return false;
 }
@@ -2542,16 +2604,40 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
   const want = String(targetInst || '').trim();
   const kind = String(taskKind || '').trim();
   const isVideo = kind === 'video_long' || kind === 'video_short' || !kind;
-  if (!isVideo) return { instance: want, auto_corrected: null };
-  if (!hasOverlongH3Segment(promptObj)) return { instance: want, auto_corrected: null };
-  if (want === '5060ti') return { instance: want, auto_corrected: null };
-  return {
-    instance: '5060ti',
-    auto_corrected: {
-      field: 'target_instance', from: want || '(未指定)', to: '5060ti',
-      reason: '工作流含 >=277 帧的 MiniMaxH3ReferenceToVideo 段：12G 的 4070 装不下（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329 假死），已自动改派 5060ti（16G）',
-    },
-  };
+  if (!isVideo) return { instance: want, auto_corrected: null };   // image/tts/asr → 4060，不动
+  if (hasOverlongH3Segment(promptObj)) {
+    if (want === '5060ti') return { instance: want, auto_corrected: null };
+    return {
+      instance: '5060ti',
+      auto_corrected: {
+        field: 'target_instance', from: want || '(未指定)', to: '5060ti',
+        reason: `工作流含单段 >${H3_4070_MAX_SEGMENT} 帧的 MiniMaxH3ReferenceToVideo 段：12G 的 4070 装不下`
+              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329 假死），已自动改派 5060ti（16G）',
+      },
+    };
+  }
+  // 不超限 → 4070 跑得动（实测 ≤277 帧在 4070 上 verified 51 次），优先派 4070 腾出大卡。
+  // 4070 忙时 5060ti 也能接手（派卡 SQL 里 target_instance='4070' 对 5060ti 开放）。
+  if (want === '4070' || want === '') {
+    return {
+      instance: '4070',
+      auto_corrected: want === '4070' ? null : {
+        field: 'target_instance', from: '(未指定)', to: '4070',
+        reason: `各段帧数均 ≤${H3_4070_MAX_SEGMENT}，4070（12G）实测可跑（verified 51 例），已优先派 4070 腾出 5060ti`,
+      },
+    };
+  }
+  if (want === '5060ti') {
+    return {
+      instance: '4070',
+      auto_corrected: {
+        field: 'target_instance', from: '5060ti', to: '4070',
+        reason: `各段帧数均 ≤${H3_4070_MAX_SEGMENT}，4070（12G）实测可跑（verified 51 例），已改派 4070 腾出 5060ti`
+              + '（4070 忙时 5060ti 仍可接手）',
+      },
+    };
+  }
+  return { instance: want, auto_corrected: null };
 }
 
 export async function dispatchTaskToIdle(worker, instance, info = {}) {
@@ -3021,33 +3107,78 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
       }
     }
   } catch { /* 忽略 */ }
+  // ── 必需输入缺失（ComfyUI 会报 required_input_missing，提交时就能拦下）──
+  // 实测 #337：ImageFromBatch 的必需输入名是 image（单数），写成 images → HTTP 400，
+  // 任务白跑一轮才暴露。预检直接对照 object_info 的 input.required 清单逐节点核对。
+  // 带 default 的输入不算缺（ComfyUI 会自动填默认值）。
+  const requiredMissing = [];
+  const requiredNamesOf = (spec) => {
+    const req = spec && spec.input && spec.input.required;
+    const out = [];
+    if (!req) return out;
+    if (Array.isArray(req)) {
+      for (const item of req) {
+        if (typeof item === 'string') out.push({ name: item, hasDefault: false });
+        else if (Array.isArray(item)) out.push({ name: String(item[0]),
+          hasDefault: !!(item[1] && typeof item[1] === 'object' && 'default' in item[1]) });
+      }
+    } else if (typeof req === 'object') {
+      for (const [name, def] of Object.entries(req)) {
+        out.push({ name: String(name),
+          hasDefault: !!(Array.isArray(def) && def[1] && typeof def[1] === 'object' && 'default' in def[1]) });
+      }
+    }
+    return out;
+  };
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    const spec = obj[ct];
+    if (!spec) continue;                       // 节点不存在 → 由 missing_nodes 报
+    const ins = node.inputs || {};
+    const insKeys = Object.keys(ins);
+    const miss = requiredNamesOf(spec).filter((x) => {
+      if (x.hasDefault) return false;
+      if (x.name === 'unique_id' || x.name === 'control_after_generate') return false;   // ComfyUI 的 widget 伴随项
+      if (x.name in ins) return false;
+      // COMFY_AUTOGROW / COMFY_AUTOGROW_V3 自动增长列表：prompt 里键名展开成
+      // 「<name>.video0」「<name>.video1」…（实测 ConcatenateVideo 的 videos）
+      return !insKeys.some((k) => k.startsWith(x.name + '.'));
+    }).map((x) => x.name);
+    if (miss.length) {
+      requiredMissing.push({ node: nid, class_type: ct, missing: miss,
+        reason: `${ct} 缺少必需输入 ${miss.join('、')}（ComfyUI 会报 required_input_missing）` });
+    }
+  }
+
   // 4070 帧数硬约束（规约第 43 行）：4070 只有 12G，H3 8段工作流第一段超过 277 帧时
   // 模型需 19983MB 导致 dynamic VRAM loading 换页死锁/假死（实测 #329：328 帧，
   // GPU 100% 但功耗 44W、日志 36 分钟不动）。这类任务只能发 5060ti（16G）。
   const frameErrors = [];
-  if (inst === '4070') {
+  {
     const over = [];
     for (const [nid, node] of Object.entries(promptObj)) {
       if (!node || typeof node !== 'object') continue;
       const ct = String(node.class_type || '');
       const v = Number((node.inputs || {}).length);
-      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v >= 277) {
+      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v > H3_4070_MAX_SEGMENT) {
         over.push({ node: nid, class_type: ct, length: v });
       }
     }
     if (over.length) {
       frameErrors.push({
-        reason: `4070（12G）每段帧数必须 <277（合法帧网格 5+17k，最高 260 帧）；`
+        reason: `单段帧数必须 ≤${H3_4070_MAX_SEGMENT} 帧才能上 4070（12G，实测上限）；`
               + `本工作流有 ${over.length} 段超限（最大 ${Math.max(...over.map(x => x.length))} 帧），`
-              + `会触发显存换页死锁/假死，请改派 5060ti（16G）或缩短段长`,
+              + `会触发显存换页死锁/假死（实测 #329），只能发 5060ti（16G）或缩短段长`,
         nodes: over.slice(0, 10),
       });
     }
   }
   return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0
       && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0
-      && frameErrors.length === 0,
+      && frameErrors.length === 0 && requiredMissing.length === 0,
     errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
     no_output: noOutput, missing_files: missingFiles, frame_errors: frameErrors,
+    missing_required: requiredMissing,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }
