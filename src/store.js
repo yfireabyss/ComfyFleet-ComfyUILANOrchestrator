@@ -354,11 +354,16 @@ function extractOutputs(rec) {
     for (const kind of ['images', 'gifs', 'videos', 'audio']) {
       for (const it of nodeOut?.[kind] || []) {
         if (!it?.filename) continue;
+        // ComfyUI 的 SaveVideo 会把视频文件归到 history 的 images 组（实测 #339 的 mp4 落在这里），
+        // 按扩展名纠正分类，否则产物列表/前端筛选会把它当图片。
+        const ext = String(it.filename).split('.').pop()?.toLowerCase() || '';
+        const realKind = (kind === 'images' && /^(mp4|webm|mov|mkv)$/.test(ext)) ? 'videos'
+          : (kind === 'images' && /^(mp3|wav|m4a|flac)$/.test(ext)) ? 'audio' : kind;
         items.push({
           filename: it.filename,
           subfolder: it.subfolder || '',
           type: it.type || 'output',
-          kind,
+          kind: realKind,
         });
       }
     }
@@ -2615,6 +2620,22 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
               + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329 假死），已自动改派 5060ti（16G）',
       },
     };
+  }
+  // 低分辨率（宽 ≤832 且 高 ≤480）→ target 留空：规约允许这类任务在两张大卡都占用时派 4060
+  // （4060 实测能跑 832×480 的 8 段 158 帧一镜到底，见 #255/#258）。
+  // 这里若把 target 钉成 4070，4060 就领不到了（SQL 里只有 5060ti 能接 4070 的任务）。
+  {
+    const sz = parseVideoSize(promptObj);
+    if (sz.width && sz.height && sz.width <= 832 && sz.height <= 480) {
+      if (want === '4070' || want === '5060ti') {
+        return { instance: '', auto_corrected: {
+          field: 'target_instance', from: want, to: '(留空，由派卡按空闲顺序)',
+          reason: `低分辨率任务（${sz.width}×${sz.height}）：target 留空才能在两张大卡都占用时派给 4060`
+                + `（4060 实测可跑 832×480 的多段接续链），钉到 4070 会堵死 4060 的接单路径`,
+        } };
+      }
+      return { instance: want, auto_corrected: null };
+    }
   }
   // 不超限 → 4070 跑得动（实测 ≤277 帧在 4070 上 verified 51 次），优先派 4070 腾出大卡。
   // 4070 忙时 5060ti 也能接手（派卡 SQL 里 target_instance='4070' 对 5060ti 开放）。
