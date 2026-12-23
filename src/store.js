@@ -1241,6 +1241,12 @@ export async function createQueueTask(p) {
   const roleInst = roleTargetInstance(taskKind);
   if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
   else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '';  // 视频不派 4060
+  // 目标显卡自动修正（兜底）：含 >=277 帧 H3 段的工作流只能发 5060ti（16G），
+  // 12G 的 4070 会显存换页死锁。提交入口已改，这里再兜一层防别的调用路径漏过。
+  {
+    const _corr = correctTargetInstanceForPrompt(promptObj, taskKind, targetInst);
+    if (_corr.auto_corrected) targetInst = _corr.instance;
+  }
   // 任务名称应说明内容；UUID/编号/对话名/类型占位/缺失时从 prompt 内容提取（旧插件也能自动得到内容名）
   if (looksLikePlaceholderTitle(title, p.conversation_title)) title = deriveContentTitle(promptObj, taskKind) || '';
   if (!title || looksLikePlaceholderTitle(title, p.conversation_title)) {
@@ -2405,22 +2411,49 @@ export async function workerIdleReport(worker, info) {
  *   · 6G/8G 小卡不接任何视频；16G 大卡不抢 4060 空闲时的 image/TTS/ASR 任务
  * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
  */
-/** 判断工作流里是否有 >=277 帧的 MiniMaxH3ReferenceToVideo 段（4070 假死根因）。 */
+/** 工作流里有没有 >=277 帧的 MiniMaxH3ReferenceToVideo 段（4070 12G 显存换页死锁根因，实测 #329）。 */
+export function hasOverlongH3Segment(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return false;
+  for (const n of Object.values(promptObj)) {
+    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) >= 277) return true;
+  }
+  return false;
+}
+
+/** 判断任务行里是否有超限 H3 段（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
 function _hasOverlongH3Segment(row) {
   for (const key of ('prompt_json', 'prompt')) {
     const raw = row && row[key];
     if (!raw) continue;
     try {
       const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!p || typeof p !== 'object') continue;
-      for (const n of Object.values(p)) {
-        if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) >= 277) {
-          return true;
-        }
-      }
+      if (hasOverlongH3Segment(p)) return true;
     } catch { /* 不是合法 JSON 就跳过这个字段 */ }
   }
   return false;
+}
+
+/**
+ * 提交时自动修正目标显卡：含 >=277 帧 H3 段的工作流只能发 5060ti（16G）。
+ * 12G 的 4070 装不下 19983MB 的 H3 模型 —— dynamic VRAM loading 会换页死锁：
+ * GPU 利用率 100% 但功耗只有 44W、日志长时间不动（实测 #329 假死）。
+ * 不报错让 agent 重提，而是直接把目标改到 5060ti 并在响应里告知。
+ * 返回 { instance, auto_corrected }（没问题时 auto_corrected 为 null）
+ */
+export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) {
+  const want = String(targetInst || '').trim();
+  const kind = String(taskKind || '').trim();
+  const isVideo = kind === 'video_long' || kind === 'video_short' || !kind;
+  if (!isVideo) return { instance: want, auto_corrected: null };
+  if (!hasOverlongH3Segment(promptObj)) return { instance: want, auto_corrected: null };
+  if (want === '5060ti') return { instance: want, auto_corrected: null };
+  return {
+    instance: '5060ti',
+    auto_corrected: {
+      field: 'target_instance', from: want || '(未指定)', to: '5060ti',
+      reason: '工作流含 >=277 帧的 MiniMaxH3ReferenceToVideo 段：12G 的 4070 装不下（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329 假死），已自动改派 5060ti（16G）',
+    },
+  };
 }
 
 export async function dispatchTaskToIdle(worker, instance, info = {}) {

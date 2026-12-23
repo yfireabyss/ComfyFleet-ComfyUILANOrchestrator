@@ -1,6 +1,6 @@
 ---
-version: 2026.12.23-24
-updated_at: 2026-12-23T16:43:12+08:00
+version: 2026.12.23-25
+updated_at: 2026-12-23T19:35:37+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -41,6 +41,7 @@ updated_at: 2026-12-23T16:43:12+08:00
 - 4060（8G）平时只接图片 / TTS / ASR；8G 跑单张图片（FLUX 等）没问题。
 - image/TTS/ASR serv 固定派 4060，**即使提交方带了 `target_worker` 也会被忽略**（避免旧插件把图片钉到 10600 但 10600 没有 4060 实例而永远卡 pending）；视频任务 `target_instance` 留空由 4070/5060ti 自动接；一般提交不要指定 target_worker / target_instance。
 - 长视频单段帧数硬约束：**4070 每个采样器段 <277 帧**（合法帧网格 5+17k，最高 260 帧）；**362 帧/段只发 5060ti**。
+  - **超限会自动改派**：含 >=277 帧段的 H3 工作流，提交时 serv/MCP 会自动把目标显卡改成 5060ti（16G）并在返回的 `auto_corrected` 里告知——不用自己改 target_instance，也不会报错。12G 的 4070 会进入 dynamic VRAM loading 换页死锁（GPU 100% 但功耗仅 44W、日志长时间不动，实测 #329 假死）。
 
 ## 3. H3 视频 turbo LoRA 与步数（默认规则）
 - **默认必须挂 turbo LoRA**，两套 LoRA 对应不同底模，**不能混用**：

@@ -1535,6 +1535,11 @@ async function handleApi(req, res, url) {
           inst = ((idx || []).find((x) => x.instance === '5060ti') || (idx || []).find((x) => x.instance === '4070') || (idx || [])[0] || {}).instance || '';
         }
       }
+      // 自动改派：含 >=277 帧 H3 段的工作流只能发 5060ti（16G）；12G 的 4070 会显存换页死锁。
+      // 提交入口也会做同样修正，这里让预检直接按「修正后的目标」校验并把修正结果告诉 agent。
+      const _corr0 = taskStore.correctTargetInstanceForPrompt(b.prompt, kind, inst);
+      const autoCorrected = _corr0.auto_corrected;
+      if (autoCorrected) inst = _corr0.instance;
       const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, inst);
       const bad = (r.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
       const miss = (r.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
@@ -1543,10 +1548,11 @@ async function handleApi(req, res, url) {
       const badNoOut = (r.no_output || []).map((e) => e.reason).join('; ');
       const badFile = (r.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
       const badFrame = (r.frame_errors || []).map((e) => e.reason).join('; ');
-      return sendJson(res, 200, { ...r, task_kind: kind, instance: inst,
+      return sendJson(res, 200, { ...r, task_kind: kind, instance: inst, auto_corrected: autoCorrected,
         detail: [badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
         checked_at: Date.now(),
-        hint: r.ok ? '预检通过，可以提交' : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
+        hint: r.ok ? (autoCorrected ? `预检通过，可以提交（目标已自动改派到 ${inst}）` : '预检通过，可以提交')
+                   : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
     } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
   }
   if (route === '/api/queue-tasks' && req.method === 'POST') {
@@ -1562,6 +1568,20 @@ async function handleApi(req, res, url) {
     catch { return sendJson(res, 400, { error: 'request body is not valid JSON' }); }
     try {
       if (!b?.prompt) return sendJson(res, 400, { error: '缺少 prompt（ComfyUI API 格式 workflow 对象）' });
+      // 目标显卡自动修正（提交时改，而不是报错让 agent 重提）：
+      // 含 >=277 帧的 MiniMaxH3ReferenceToVideo 段的工作流只能发 5060ti（16G）——
+      // 12G 的 4070 装不下 19983MB 的 H3 模型，会进入 dynamic VRAM loading 换页死锁
+      // （实测 #329：GPU 利用率 100% 但功耗仅 44W、日志 36 分钟不动）。
+      let autoCorrected = null;
+      {
+        const _k0 = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
+        const _c0 = taskStore.correctTargetInstanceForPrompt(b.prompt, _k0, b.target_instance || '');
+        if (_c0.auto_corrected) {
+          autoCorrected = _c0.auto_corrected;
+          b.target_instance = _c0.instance;
+          console.log(`[auto-correct] ${autoCorrected.reason}`);
+        }
+      }
       // 预校验：用 worker 上报的 /object_info 检查模型/节点在目标实例是否存在（绕过 MCP 直接提交也拦得住）
       if (b.validate !== false) {
         let targetInst = String(b.target_instance || '').trim();
@@ -1609,6 +1629,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, id: t.id, status: t.status, task_uid: t.task_uid, task_no: t.task_no,
         title: t.title || '', number: t.number || String(t.task_no || 0).padStart(3, '0'),
         task_kind: t.task_kind || '', target_instance: t.target_instance || '',
+        auto_corrected: autoCorrected,
         conversation_id: t.conversation_id || '', conversation_title: t.conversation_title || '' });
     } catch (err) { return sendJson(res, 400, { error: String(err.message || err) }); }
   }
