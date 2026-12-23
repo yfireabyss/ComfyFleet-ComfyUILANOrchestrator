@@ -1,8 +1,12 @@
 /**
- * 规约版本号自动递增（避免手数漏号）。
+ * 规约版本号自动递增（当日序号制）。
  *
- * 版本号格式：YYYY.MM.DD-N —— N 是**全局递增序号**（跨天连续，不重置），
- * 与 MCP/worker 发布版本号（如 2026.12.20-74）同一套规则，可直接比较大小。
+ * 版本号格式：`YYYY.MM.DD-N`
+ *   · `YYYY.MM.DD` = 该次改动的日期（本机时区，北京时间）
+ *   · `N` = **当日第几次规约改动**，每天从 1 重新开始（当日单调递增、跨天重置）
+ *     例：`2026.12.24-1` = 12-24 当天的第 1 版
+ *   · N 由「当天改过 rules/mcp-rules.md 的提交数 + 1」算出（当前这次还没提交）
+ *   · 历史上有过「全局序号」口径（-18…-28 跨天不重置），**从 2026-12-24 起改为当日序号**
  *
  * 用法：node scripts/bump-rules-version.mjs [--check]
  *   --check  只报告下一个版本号，不写文件（提交前自检用）
@@ -14,27 +18,21 @@ import { execFileSync } from 'node:child_process';
 const FILE = path.join(process.cwd(), 'rules', 'mcp-rules.md');
 const NOW = new Date();
 const pad = (n) => String(n).padStart(2, '0');
-// 日期用**运行机器的本地时区**（dev 是 Asia/Shanghai）。
-// 早先硬编码 +8 小时偏移，在 UTC+8 机器上会把 00:00~08:00 的日期算成第二天。
-const date = `${NOW.getFullYear()}.${pad(NOW.getMonth() + 1)}.${pad(NOW.getDate())}`;
+const Y = NOW.getFullYear(), M = pad(NOW.getMonth() + 1), D = pad(NOW.getDate());
+const date = `${Y}.${M}.${D}`;        // 版本号里的日期
+const dateDash = `${Y}-${M}-${D}`;    // git log --date 用的日期
 
-// 扫全部历史版本号，取全局最大序号
-let maxN = 0;
-try {
-  const log = execFileSync('git', ['log', '-p', '--', 'rules/mcp-rules.md'], {
-    cwd: process.cwd(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-  });
-  for (const m of log.matchAll(/^\+version:\s*(\d{4})\.(\d{2})\.(\d{2})-(\d+)\s*$/gm)) {
-    const n = Number(m[4]);
-    if (n > maxN) maxN = n;
-  }
-} catch { /* 没有 git 历史时从当前文件取 */ }
+/** 今天已经对 rules 做过几次提交（= 今天已经发到第几版） */
+function todayRulesCommits() {
+  try {
+    const log = execFileSync('git', ['log', '--format=%ad', '--date=format:%Y-%m-%d', '--', 'rules/mcp-rules.md'], {
+      cwd: process.cwd(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+    });
+    return log.split('\n').filter((x) => x.trim() === dateDash).length;
+  } catch { return 0; }
+}
 
-const cur = fs.readFileSync(FILE, 'utf8').match(/^version:\s*(\S+)\s*$/m);
-const curN = cur ? Number((cur[1].match(/-(\d+)$/) || [])[1] || 0) : 0;
-if (curN > maxN) maxN = curN;
-
-const next = `${date}-${maxN + 1}`;
+const next = `${date}-${todayRulesCommits() + 1}`;
 if (process.argv.includes('--check')) {
   console.log(next);
   process.exit(0);
@@ -43,9 +41,9 @@ if (process.argv.includes('--check')) {
 const tz = -NOW.getTimezoneOffset();
 const tzSign = tz >= 0 ? '+' : '-';
 const tzStr = `${tzSign}${pad(Math.floor(Math.abs(tz) / 60))}:${pad(Math.abs(tz) % 60)}`;
-const stamp = `${NOW.getFullYear()}-${pad(NOW.getMonth() + 1)}-${pad(NOW.getDate())}T${pad(NOW.getHours())}:${pad(NOW.getMinutes())}:${pad(NOW.getSeconds())}${tzStr}`;
+const stamp = `${Y}-${M}-${D}T${pad(NOW.getHours())}:${pad(NOW.getMinutes())}:${pad(NOW.getSeconds())}${tzStr}`;
 let text = fs.readFileSync(FILE, 'utf8');
-text = text.replace(/^version:\s*\S+\s*$/m, `version: ${next}`);
-text = text.replace(/^updated_at:\s*\S+\s*$/m, `updated_at: ${stamp}`);
+text = text.replace(/^\s*version:.*$/m, `version: ${next}`);
+text = text.replace(/^\s*updated_at:.*$/m, `updated_at: ${stamp}`);
 fs.writeFileSync(FILE, text);
-console.log(`规约版本 → ${next}`);
+console.log(`规约版本 → ${next}（今日第 ${todayRulesCommits()} + 1 版）`);
