@@ -2278,6 +2278,18 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true, changed: rec.changed, sha256: rec.sha256, fetched_at: rec.fetched_at });
     } catch (err) { return sendJson(res, 400, { ok: false, error: String(err) }); }
   }
+  if (route === '/api/object-info/history' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://x');
+    try {
+      const items = await taskStore.listComfyObjectInfoHistory(
+        (u.searchParams.get('worker') || '').trim(),
+        (u.searchParams.get('instance') || '').trim(),
+        u.searchParams.get('limit') || 50);
+      return sendJson(res, 200, { ok: true, count: items.length, items });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: String(err?.message || err) });
+    }
+  }
   if (route === '/api/object-info/index' && req.method === 'GET') {
     try { return sendJson(res, 200, { items: await taskStore.listComfyObjectInfoIndex() }); }
     catch (err) { return sendJson(res, 500, { error: String(err) }); }

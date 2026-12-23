@@ -731,6 +731,18 @@ TOOLS = [
         },
     },
     {
+        "name": "get_object_info_history",
+        "description": "查询各实例 /object_info 的**上报历史**（每次 worker 上报一条，不覆盖）：sha256、节点数、显卡信息、上报时间、是否与上一条不同。可追溯「节点/模型清单什么时候变的」。查当前状态用 get_object_info / search_capabilities。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "worker": {"type": "string", "description": "可选：按 worker 过滤（r9000p / 10600）"},
+                "instance": {"type": "string", "description": "可选：按实例过滤（4060 / 4070 / 5060ti）"},
+                "limit": {"type": "integer", "description": "可选：返回条数（默认 50，最多 500）"},
+            },
+        },
+    },
+    {
         "name": "get_rules",
         "description": "获取 ComfyFleet MCP 现行规约文档（含独立版本号；serv 实时提供，更新规约无需升级 MCP）。提交任务/建工作流/派卡/步数/LoRA/显存等规则一律以本文档最新版为准。",
         "inputSchema": {"type": "object", "properties": {}},
@@ -794,23 +806,20 @@ TOOLS = [
         },
     },
     {
-        "name": "get_task_feedback",
-        "description": "查询任务执行反馈（**任何状态，含已完成**）：队列时间线（排队/执行/校验/总耗时）、worker 落盘 record 的阶段耗时（phase_durations/phases）、每步耗时（step_durations/step_times，若有）或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake 状态；运行中任务会附带实时 ETA/进度。**查已完成任务的耗时明细用本工具**（不要用 get_task_eta 查已完成任务，也不要 ssh/翻 serv 日志或数据库）。",
+        "name": "get_task_status",
+        "description": "查询任务状态与执行详情（**一个工具覆盖两种场景**，按参数切换）：\n"
+                       "· **运行中**（默认）：给预计完成时间（ETA）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。\n"
+                       "· **已结束**：传 status=\"finished\" 或指定一个已完成/失败的任务号，自动返回队列时间线（排队/执行/校验/总耗时）、"
+                       "阶段耗时（phase_durations/phases）、每步耗时或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物与错误。\n"
+                       "不传 task_no 时返回当前所有运行中任务的 ETA；传 status=\"all\" 可一次拿到运行中 + 已结束两类。\n"
+                       "查已完成任务的耗时明细不用翻 serv 日志或数据库，用本工具。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "task_no": {"type": "string", "description": "队列编号 task_no（如 138 / '138' / '#138'）"},
-            },
-            "required": ["task_no"],
-        },
-    },
-    {
-        "name": "get_task_eta",
-        "description": "查询**运行中**任务的预计完成时间（ETA）与进度。传 task_no 查单个，不传则返回当前所有运行中任务的 ETA。返回预计完成时刻（eta_end 毫秒 + eta_end_text 本地时间）、剩余秒数、进度（第几次采样/第几步/总进度%）、置信度与计算依据。**查已完成/失败任务的耗时明细、阶段耗时、平均步耗、GPU 用量，请用 get_task_feedback**（本工具对已结束任务只附带一份兼容性的 completed_feedback，内容与 get_task_feedback 重复）。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "task_no": {"type": "string", "description": "队列显示的三位编号（推荐，如 95 / #095）"},
+                "status": {"type": "string", "enum": ["running", "finished", "all"],
+                           "description": "查哪一类：running=只运行中（默认，有 task_no 时按该任务实际状态查）"
+                                         " / finished=只已结束（附耗时与阶段明细） / all=两类都查"},
                 "id": {"type": "integer", "description": "旧版数据库 id（仅兼容用）"},
                 "worker": {"type": "string", "description": "可选：按 worker 过滤（如 10600 / r9000p）"},
                 "instance": {"type": "string", "description": "可选：按 ComfyUI 实例过滤（4060 / 4070 / 5060ti）"},
@@ -1030,11 +1039,22 @@ def save_object_info(payload):
         "gpu_model": payload.get("gpu_model") or "", "vram_gb": float(payload.get("vram_gb") or 0),
         "sha256": payload.get("sha256") or "", "fetched_at": int(payload.get("fetched_at") or 0),
         "updated_at": int(payload.get("updated_at") or 0), "node_count": len(obj),
+        "recorded_at": int(payload.get("updated_at") or payload.get("fetched_at") or 0),
         "file": f"{_obj_safe_name(worker)}__{_obj_safe_name(instance)}.json",
     }
     with _object_info_lock:
         os.makedirs(OBJECT_INFO_DIR, exist_ok=True)
         fp = os.path.join(OBJECT_INFO_DIR, meta["file"])
+        # 本地历史：每次收到推送都留一条，不覆盖 —— 可追溯清单何时变化
+        try:
+            hist_dir = os.path.join(OBJECT_INFO_DIR, "history")
+            os.makedirs(hist_dir, exist_ok=True)
+            hfp = os.path.join(hist_dir, f"{_obj_safe_name(worker)}__{_obj_safe_name(instance)}.jsonl")
+            with open(hfp, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({k: v for k, v in meta.items() if k != "file"},
+                                    ensure_ascii=False) + "\n")
+        except Exception:
+            pass
         tmp = fp + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({**meta, "object_info": obj}, fh, ensure_ascii=False)
@@ -1046,6 +1066,39 @@ def save_object_info(payload):
             json.dump(idx, fh, ensure_ascii=False, indent=1)
         os.replace(tmp2, _obj_index_path())
     return meta
+
+
+def list_object_info_history(worker=None, instance=None, limit=50):
+    """MCP 本地保存的 object_info 推送历史（新→旧）。"""
+    out = []
+    try:
+        hist_dir = os.path.join(OBJECT_INFO_DIR, "history")
+        if not os.path.isdir(hist_dir):
+            return out
+        lim = max(1, min(500, int(limit or 50)))
+        for fn in sorted(os.listdir(hist_dir)):
+            if not fn.endswith(".jsonl"):
+                continue
+            if worker and _obj_safe_name(worker) not in fn:
+                continue
+            if instance and _obj_safe_name(instance) not in fn:
+                continue
+            try:
+                with open(os.path.join(hist_dir, fn), encoding="utf-8") as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            out.append(json.loads(line))
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+    except Exception:
+        return out
+    out.sort(key=lambda x: int(x.get("recorded_at") or x.get("updated_at") or 0), reverse=True)
+    return out[:max(1, min(500, int(limit or 50)))]
 
 
 def sync_object_info_from_serv(worker=None, instance=None):
@@ -1501,6 +1554,25 @@ def _call_tool(name, args):
                          "diff 里是「只有部分主机才有」的节点/模型 —— 提交前请确认目标实例具备所需节点与模型。"
                          "要某节点的完整输入 schema，用 get_object_info(class_type=...)。"),
             }, ensure_ascii=False))
+        if name == "get_object_info_history":
+            try:
+                serv_hist = _serv("GET", "/api/object-info/history?" + urllib.parse.urlencode({
+                    "worker": args.get("worker") or "", "instance": args.get("instance") or "",
+                    "limit": args.get("limit") or 50}), timeout=25)
+            except Exception as exc:
+                serv_hist = {"items": [], "error": str(exc)}
+            try:
+                sync_object_info_from_serv(args.get("worker"), args.get("instance"))
+            except Exception:
+                pass
+            local = list_object_info_history(args.get("worker"), args.get("instance"), args.get("limit") or 50)
+            return _tool_result(json.dumps({
+                "ok": True,
+                "serv": serv_hist.get("items") or [],
+                "mcp_local": local,
+                "note": "serv 侧是权威历史（数据库）；mcp_local 是 MCP 收到的推送记录。"
+                        "两者按 recorded_at 对齐。",
+            }, ensure_ascii=False))
         if name == "get_rules":
             return _tool_result(json.dumps(_serv("GET", "/api/rules"), ensure_ascii=False))
         if name == "list_tasks":
@@ -1522,60 +1594,92 @@ def _call_tool(name, args):
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
             return _tool_result(json.dumps(_sanitize_queue_task(t), ensure_ascii=False))
-        if name == "get_task_feedback":
+        if name == "get_task_status":
+            # 原来有 get_task_eta（只查运行中 ETA）与 get_task_feedback（查执行明细）两个
+            # 职责重叠的工具 → 合并成一个，按 status 参数区分：
+            #   running（默认）查 ETA/进度，finished 查耗时明细，all 两类都查。
+            want = str(args.get("status") or "").strip().lower()
+            if want not in ("running", "finished", "all"):
+                want = "running"
+
             raw = args.get("task_no")
-            if raw in (None, ""):
-                raise ValueError("task_no is required")
-            no = _parse_task_no(raw)
-            try:
-                out = _serv("GET", f"/api/queue-tasks/by-no/{no}/feedback")
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace") or "{}"
-                return _tool_result(body, True)
-            st = str((out.get("task") or {}).get("status") or "")
-            if st in ("pending", "locked", "running", "produced"):
+            no = None
+            if raw not in (None, ""):
                 try:
-                    out["eta"] = _serv("GET", f"/api/task-eta?task_no={no}")
+                    no = _parse_task_no(raw)
                 except Exception as exc:
-                    out["eta_error"] = str(exc)
-            return _tool_result(json.dumps(out, ensure_ascii=False))
-        if name == "get_task_eta":
-            q = {}
-            task_no_val = None
-            if args.get("task_no") not in (None, ""):
-                no = _parse_task_no(args.get("task_no"))
+                    return _tool_result(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), True)
+
+            def _eta_of(task_no):
+                q = {"task_no": task_no}
+                for k in ("id", "worker", "instance", "prompt_id"):
+                    if args.get(k) not in (None, ""):
+                        q[k] = args.get(k)
                 try:
-                    tt = _serv("GET", f"/api/queue-tasks/by-no/{no}")
-                    q["task_no"] = no
-                    task_no_val = no
-                    _ = tt
-                except Exception:
-                    return _tool_result(json.dumps({"ok": False, "error": f"任务编号不存在：{no}"}, ensure_ascii=False), True)
-            for k in ("id", "worker", "instance", "prompt_id"):
-                if args.get(k) not in (None, ""):
-                    q[k] = args.get(k)
-            path = "/api/task-eta" + (("?" + urllib.parse.urlencode(q)) if q else "")
-            try:
-                out = _serv("GET", path)
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace") or "{}"
-                return _tool_result(body, True)
-            # 已结束任务：get_task_eta 只有「暂无预计完成时间」，直接附上执行反馈
-            # （耗时/阶段/平均步耗/GPU）。旧会话工具列表未刷新、看不到新工具 get_task_feedback
-            # 时，用本工具同样能查到；返回结构保持向后兼容（原字段全保留，只加 completed_feedback）。
-            st = str(((out or {}).get("task") or {}).get("status") or "")
-            if task_no_val and st in ("verified", "failed", "error", "cancelled", "withdrawn", "deleted", "produced"):
-                try:
-                    fb = _serv("GET", f"/api/queue-tasks/by-no/{task_no_val}/feedback")
-                    merged = dict(out or {})
-                    merged["completed_feedback"] = fb
-                    merged["hint"] = ("任务已结束，无预计完成时间；completed_feedback 为执行反馈"
-                                      "（timings 耗时 / feedback.phase_durations 阶段 / avg_step_seconds 平均步耗 / gpu）。"
-                                      "也可用新工具 get_task_feedback(task_no)（需重连 MCP 刷新工具列表后可见）。")
-                    return _tool_result(json.dumps(merged, ensure_ascii=False))
+                    return _serv("GET", "/api/task-eta?" + urllib.parse.urlencode(q))
                 except Exception as exc:
-                    out = dict(out or {})
-                    out["feedback_error"] = str(exc)
+                    return {"ok": False, "error": str(exc)}
+
+            def _fb_of(task_no):
+                try:
+                    return _serv("GET", f"/api/queue-tasks/by-no/{task_no}/feedback")
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+
+            RUNNING = ("pending", "locked", "running", "produced")
+            ENDED = ("verified", "failed", "error", "cancelled", "withdrawn", "deleted")
+
+            # ---- 指定了单个任务 ----
+            if no is not None:
+                try:
+                    t = _serv("GET", f"/api/queue-tasks/by-no/{no}")
+                except urllib.error.HTTPError as exc:
+                    body = exc.read().decode("utf-8", "replace") or "{}"
+                    return _tool_result(body, True)
+                st = str((t.get("status") or "")).lower()
+                is_running = st in RUNNING
+                out = {"ok": True, "task": _sanitize_queue_task(t), "status": st,
+                       "state": "running" if is_running else "finished"}
+                # 按请求的状态给内容：running 给 ETA，finished 给耗时明细，all 都给
+                if want in ("running", "all") and is_running:
+                    out["eta"] = _eta_of(no)
+                if want in ("finished", "all") or (want == "running" and not is_running):
+                    fb = _fb_of(no)
+                    if fb.get("ok"):
+                        out["feedback"] = fb.get("feedback")
+                        out["timings"] = fb.get("timings")
+                        out["wake"] = fb.get("wake")
+                    else:
+                        out["feedback_error"] = fb.get("error")
+                if is_running and want == "finished":
+                    out["hint"] = "该任务还在运行中，finished 明细要等它结束；想看进度用 status=running。"
+                return _tool_result(json.dumps(out, ensure_ascii=False))
+
+            # ---- 没指定任务：按状态查一批 ----
+            if want == "running":
+                try:
+                    out = _serv("GET", "/api/task-eta")
+                except urllib.error.HTTPError as exc:
+                    body = exc.read().decode("utf-8", "replace") or "{}"
+                    return _tool_result(body, True)
+                return _tool_result(json.dumps(out, ensure_ascii=False))
+            # finished / all 且没指定任务号 → 列最近已结束的任务（带反馈）
+            try:
+                lst = _serv("GET", "/api/queue-tasks?limit=20&status=verified")
+            except Exception:
+                lst = {"tasks": []}
+            items = []
+            for t in (lst.get("tasks") or [])[:20]:
+                if want == "finished" and str(t.get("status") or "") not in ENDED:
+                    continue
+                fb = _fb_of(t.get("task_no"))
+                items.append({
+                    "task": _sanitize_queue_task(t),
+                    "feedback": fb.get("feedback") if fb.get("ok") else None,
+                    "timings": fb.get("timings") if fb.get("ok") else None,
+                })
+            out = {"ok": True, "count": len(items), "items": items,
+                   "hint": "未指定 task_no 时返回最近任务；要精确查某个任务请传 task_no。"}
             return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "upload_reference":
             src = str(args.get("path") or "").strip()

@@ -2428,6 +2428,25 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
 let _objInfoTableReady = null;
 async function _ensureObjectInfoTable() {
   if (_objInfoTableReady) return _objInfoTableReady;
+  // 历史表：每次 worker 上报都留一条记录，不覆盖 —— 可追溯「节点/模型清单什么时候变的、变了什么」
+  pool.query(`CREATE TABLE IF NOT EXISTS comfy_object_info_history (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    worker VARCHAR(64) NOT NULL,
+    instance VARCHAR(48) NOT NULL,
+    host VARCHAR(128) NULL,
+    port INT NULL,
+    cuda VARCHAR(16) NULL,
+    gpu_model VARCHAR(160) NULL,
+    vram_gb DECIMAL(6,1) NULL,
+    sha256 VARCHAR(64) NULL,
+    node_count INT NULL,
+    fetched_at BIGINT NULL,
+    changed TINYINT NULL,
+    recorded_at BIGINT NULL,
+    PRIMARY KEY (id),
+    KEY idx_oi_hist (worker, instance, recorded_at),
+    KEY idx_oi_hist_sha (sha256)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   _objInfoTableReady = pool.query(`CREATE TABLE IF NOT EXISTS comfy_object_info (
     worker VARCHAR(64) NOT NULL,
     instance VARCHAR(48) NOT NULL,
@@ -2463,6 +2482,18 @@ export async function saveComfyObjectInfo(p) {
   const fetchedAt = Number(p?.fetched_at) || now;
   const [oldRows] = await pool.query('SELECT sha256 FROM comfy_object_info WHERE worker=? AND instance=?', [worker, instance]);
   const changed = !oldRows.length || String(oldRows[0].sha256 || '') !== sha;
+  // 每次上报都留历史（不覆盖）：changed 只表示「与上一条是否不同」，
+  // 但历史记录本身必须每次都追加 —— 否则无法追溯清单何时变化。
+  try {
+    await pool.query(
+      `INSERT INTO comfy_object_info_history
+        (worker,instance,host,port,cuda,gpu_model,vram_gb,sha256,node_count,fetched_at,changed,recorded_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [worker, instance, host, port, cuda, gpuModel, vramGb, sha,
+        Object.keys(obj || {}).length, fetchedAt, changed ? 1 : 0, now]);
+  } catch (err) {
+    console.log('[object_info] 写历史失败:', String(err?.message || err));
+  }
   if (changed) {
     await pool.query(
       `INSERT INTO comfy_object_info (worker,instance,host,port,cuda,gpu_model,vram_gb,sha256,fetched_at,updated_at,object_info)
@@ -2479,6 +2510,25 @@ export async function saveComfyObjectInfo(p) {
   }
   return { changed, worker, instance, sha256: sha, fetched_at: fetchedAt, updated_at: now,
     host, port, cuda, gpu_model: gpuModel, vram_gb: vramGb };
+}
+
+/** 某个实例的 object_info 上报历史（新→旧），可选限量。 */
+export async function listComfyObjectInfoHistory(worker, instance, limit = 50) {
+  await _ensureObjectInfoTable();
+  const lim = Math.max(1, Math.min(500, Number(limit) || 50));
+  const where = [];
+  const args = [];
+  if (worker) { where.push('worker=?'); args.push(String(worker)); }
+  if (instance) { where.push('instance=?'); args.push(String(instance)); }
+  const sql = `SELECT id, worker, instance, host, port, cuda, gpu_model, vram_gb, sha256, node_count,
+      fetched_at, changed, recorded_at FROM comfy_object_info_history
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY recorded_at DESC, id DESC LIMIT ${lim}`;
+  const [rows] = await pool.query(sql, args);
+  return rows.map((r) => ({ id: Number(r.id), worker: r.worker, instance: r.instance,
+    host: r.host || '', port: Number(r.port) || 0, cuda: r.cuda || '', gpu_model: r.gpu_model || '',
+    vram_gb: Number(r.vram_gb) || 0, sha256: r.sha256 || '', node_count: Number(r.node_count) || 0,
+    fetched_at: Number(r.fetched_at) || 0, changed: !!r.changed, recorded_at: Number(r.recorded_at) || 0 }));
 }
 
 export async function listComfyObjectInfoIndex() {

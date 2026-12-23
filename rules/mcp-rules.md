@@ -1,6 +1,6 @@
 ---
-version: 2026.12.23-19
-updated_at: 2026-12-23T13:31:07+08:00
+version: 2026.12.23-22
+updated_at: 2026-12-23T16:10:16+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -29,7 +29,7 @@ updated_at: 2026-12-23T13:31:07+08:00
   - 单张图 / 单段任务也要说明内容（如「狐入瓶 狐妖特写」「城市峡谷全景·黄金时刻」）。
   - 这是 agent 提交时的硬要求，不是建议：MCP 兜底只能从 prompt 猜出项目名（如「黄昏雨后城市峡谷·FPV视频」），拿不到画布里的段号（S01/S02/S03），多个任务会重名。
   - 若 `title` 缺失 / 是 UUID / 是占位，MCP/serv 会**从工作流 prompt 内容自动提取**可读名称（如 `subject_definitions`/场景描述 →「黄昏雨后城市峡谷·FPV视频」；音乐 caption →「南拳训练打击乐（纯器乐）」），并自动加 ` #队列号` 后缀区分同名任务，不会用对话名或 UUID。名称给人看，`task_id`/`task_uid` 给机器追踪，`task_no` 是队列编号。
-- **队列编号 `task_no` 为单调递增整数（不循环；最小 3 位显示：`095` → `999` → `1000` → `10000` → …）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_eta`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
+- **队列编号 `task_no` 为单调递增整数（不循环；最小 3 位显示：`095` → `999` → `1000` → `10000` → …）**：`submit_task` 返回 `task_no`/`number`/`label`，`get_task`、`get_task_status`、列表及所有通知/汇报一律用 `task_no`；**不要使用数据库自增 id（如 9083）**。
 - 新任务产物对外路径同样不暴露数据库 id：serv URL 为 `/api/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`，t430 路径 `/var/comfyfleet/artifacts/tasks/<三位编号>-<task_uid>/<文件名>`（旧任务历史链接 `/api/artifacts/<旧id>/<文件名>` 仍兼容）。
 
 ## 2. 派卡规则
@@ -71,8 +71,12 @@ updated_at: 2026-12-23T13:31:07+08:00
 - **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
 
 ## 8. 任务执行反馈（含已完成任务）
-- 需要任务耗时/每步数据/阶段/GPU 等执行反馈时，调用 MCP 工具 `get_task_feedback(task_no)`（任何状态都可查）：返回队列时间线（排队/执行/校验/总耗时）、`phase_durations`/`phases`、`step_durations`/`step_times`（有则给明细，无则给 `avg_step_seconds`）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake；运行中任务附带实时 ETA/进度。
-- **不要**用 `get_task_eta` 查已完成任务（它只管运行中任务的预计完成时间），也**不要**为此 ssh 翻 serv 日志/数据库。
+- 查某台主机/实例有哪些节点与模型：MCP 工具 `search_capabilities(query, kind?, instance?)`（按主机分组返回 + 主机间差异）、`get_object_info(instance, class_type)`（某节点的完整输入 schema 与可选模型枚举）。**不要手动 ssh 去翻模型目录**。节点/模型清单由 worker 在 ComfyUI 启动或重连后上报 serv（serv 存表并保留每次上报的历史），serv 更新后主动推送给 MCP；上报历史用 `get_object_info_history(worker?, instance?)` 查。
+- 查任务状态用**一个**工具 `get_task_status`（原来的 `get_task_eta` 与 `get_task_feedback` 已合并，按参数区分场景）：
+  - 默认 / `status="running"` → 运行中任务的预计完成时间、剩余秒数、进度、置信度；不传 task_no 则返回所有运行中任务的 ETA。
+  - `status="finished"` 或查一个已结束的任务号 → 队列时间线（排队/执行/校验/总耗时）、`phase_durations`/`phases`、`step_durations`/`step_times`（有则给明细，无则给 `avg_step_seconds`）、GPU 平均利用率、模型/步数/尺寸、产物/错误/wake。
+  - `status="all"` → 两类一起给。
+- **不要**为此 ssh 翻 serv 日志/数据库。
 
 ## 9. 更新方式（规约版本控制）
 - 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。

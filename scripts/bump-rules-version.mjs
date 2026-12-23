@@ -14,9 +14,9 @@ import { execFileSync } from 'node:child_process';
 const FILE = path.join(process.cwd(), 'rules', 'mcp-rules.md');
 const NOW = new Date();
 const pad = (n) => String(n).padStart(2, '0');
-// 本地时区的日期（北京时间）
-const d = new Date(NOW.getTime() + 8 * 3600 * 1000);
-const date = `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
+// 日期用**运行机器的本地时区**（dev 是 Asia/Shanghai）。
+// 早先硬编码 +8 小时偏移，在 UTC+8 机器上会把 00:00~08:00 的日期算成第二天。
+const date = `${NOW.getFullYear()}.${pad(NOW.getMonth() + 1)}.${pad(NOW.getDate())}`;
 
 // 扫全部历史版本号，取全局最大序号
 let maxN = 0;
@@ -40,7 +40,10 @@ if (process.argv.includes('--check')) {
   process.exit(0);
 }
 
-const stamp = `${NOW.getFullYear()}-${pad(NOW.getMonth() + 1)}-${pad(NOW.getDate())}T${pad(NOW.getHours())}:${pad(NOW.getMinutes())}:${pad(NOW.getSeconds())}+08:00`;
+const tz = -NOW.getTimezoneOffset();
+const tzSign = tz >= 0 ? '+' : '-';
+const tzStr = `${tzSign}${pad(Math.floor(Math.abs(tz) / 60))}:${pad(Math.abs(tz) % 60)}`;
+const stamp = `${NOW.getFullYear()}-${pad(NOW.getMonth() + 1)}-${pad(NOW.getDate())}T${pad(NOW.getHours())}:${pad(NOW.getMinutes())}:${pad(NOW.getSeconds())}${tzStr}`;
 let text = fs.readFileSync(FILE, 'utf8');
 text = text.replace(/^version:\s*\S+\s*$/m, `version: ${next}`);
 text = text.replace(/^updated_at:\s*\S+\s*$/m, `updated_at: ${stamp}`);
