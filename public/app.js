@@ -1973,6 +1973,13 @@ async function loadProducts() {
   } catch { /* ignore */ }
 }
 
+/** 产物卡片左上角的任务编号徽标（队列产物有 task_no，历史成品按 prompt_id 反查）。 */
+function taskNoBadge(it) {
+  const label = it.task_label || (it.task_no ? '#' + String(it.task_no).padStart(3, '0') : '');
+  if (!label) return '';
+  return `<span class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">${esc(label)}</span>`;
+}
+
 function renderProducts() {
   const grid = $('#product-grid');
   const sum = $('#products-summary');
@@ -2003,7 +2010,7 @@ function renderProducts() {
     // 卡片只放预览本体（点击打开原文件），信息能省就省
     if (url && isImg) { const src = withToken(it.thumb || url);
       // 点击图片 → 页内弹窗预览（带「关闭」按钮和「下载」），不再开新标签裸图
-      return `<button type="button" ${pidAttr} data-action="product-image" title="${esc(fn)}" class="block w-full overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" /></button>`; }
+      return `<button type="button" ${pidAttr} data-action="product-image" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black/5"><img src="${esc(src)}" loading="lazy" alt="${esc(fn)}" class="w-full object-cover" style="max-height:240px" onerror="if(this.dataset.f!==\'1\'){this.dataset.f=\'1\';this.src=\'${esc(url)}\';}" />${taskNoBadge(it)}</button>`; }
     if (url && isVid) {
       const thumb = withToken(it.thumb || '');
       const poster = thumb
@@ -2011,6 +2018,7 @@ function renderProducts() {
         : `<video src="${esc(url)}" preload="metadata" muted playsinline class="pointer-events-none w-full object-contain" style="max-height:240px"></video>`;
       return `<button type="button" ${pidAttr} data-action="product-play" data-url="${esc(url)}" data-name="${esc(fn)}" title="${esc(fn)}" class="relative block w-full overflow-hidden rounded-xl bg-black">
         ${poster}
+        ${taskNoBadge(it)}
         <span class="pointer-events-none absolute inset-0 flex items-center justify-center"><span class="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-[18px] text-white">▶</span></span>
         ${Number(it.duration) > 0
           ? `<span class="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">${esc(fmtVideoDur(it.duration))}</span>`
@@ -2416,7 +2424,12 @@ async function boot() {
     }
     if (action === 'product-play') {
       const btn = event.target.closest('[data-action="product-play"]');
-      if (btn) openPlayModal(btn.dataset.url, btn.dataset.name);
+      if (btn) {
+        const pidx = Number(btn.dataset.productIdx);
+        const pit = state.products?.[pidx];
+        const pno = pit ? (pit.task_label || (pit.task_no ? '#' + String(pit.task_no).padStart(3, '0') : '')) : '';
+        openPlayModal(btn.dataset.url, (pno ? pno + ' ' : '') + (btn.dataset.name || ''));
+      }
       return;
     }
     if (action === 'product-text') {
@@ -2432,7 +2445,8 @@ async function boot() {
       const it = state.products?.[idx];
       if (!it) return;
       const url = productUrl(it);
-      openArtifactModal({ id: it.task_id || '', title: it.filename || it.name || '图片预览',
+      const noLabel = it.task_label || (it.task_no ? '#' + String(it.task_no).padStart(3, '0') : '');
+      openArtifactModal({ id: it.task_id || '', title: (noLabel ? noLabel + ' ' : '') + (it.filename || it.name || '图片预览'),
         artifacts: [{ filename: it.filename || it.name || '', url }] });
       return;
     }

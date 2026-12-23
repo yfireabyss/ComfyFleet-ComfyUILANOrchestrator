@@ -1773,7 +1773,9 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         if (deletedSet.has(`queue:${r.id}/${nm}`)) continue;
         // 新产物路径 tasks/<task_no>-<task_uid>/<file>（a.rel）；旧产物按数据库 id 目录
         const rel = String(a.rel || `${r.id}/${nm}`);
-        items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id), filename: a.filename || a.name || '',
+        items.push({ source: 'queue', key: `${r.id}/${nm}`, task_id: Number(r.id),
+          task_no: Number(r.task_no) || 0, task_label: r.task_no ? `#${String(r.task_no).padStart(3, '0')}` : '',
+          filename: a.filename || a.name || '',
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
           thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${rel}.jpg`) : '',
@@ -1789,7 +1791,18 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
     const args = [];
     if (start !== undefined) { conds.push('finished_at >= ?'); args.push(start); }
     if (end !== undefined) { conds.push('finished_at < ?'); args.push(end); }
-    const [rows] = await pool.query(`SELECT worker, instance, finished_at, outputs FROM tasks WHERE ${conds.join(' AND ')} ORDER BY finished_at DESC`, args);
+    const [rows] = await pool.query(`SELECT prompt_id, worker, instance, finished_at, outputs FROM tasks WHERE ${conds.join(' AND ')} ORDER BY finished_at DESC`, args);
+    // 历史成品的任务编号：用 tasks.prompt_id 反查 queue_tasks.comfy_prompt_id
+    const noMap = new Map();
+    try {
+      const pids = rows.map((r) => r.prompt_id).filter(Boolean);
+      if (pids.length) {
+        const [qr] = await pool.query(
+          `SELECT comfy_prompt_id, task_no FROM queue_tasks
+            WHERE comfy_prompt_id IS NOT NULL AND comfy_prompt_id <> '' AND comfy_prompt_id IN (?)`, [pids]);
+        for (const q of qr) noMap.set(String(q.comfy_prompt_id), Number(q.task_no) || 0);
+      }
+    } catch { /* 反查失败就不显示编号 */ }
     for (const r of rows) {
       let outs = [];
       try { outs = JSON.parse(r.outputs || '[]'); } catch { outs = []; }
@@ -1800,8 +1813,10 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
         if (queueFileNames.has(o.filename || '')) continue;   // 与队列产物重复的跳过
         // 只列 t430 上真实存在的 legacy 副本（新产物走 queue artifacts，不再重复出现 404 的 legacy 项）
         try { if (!fs.existsSync(`${ARTIFACT_DIR}/legacy/${rel}`)) continue; } catch { continue; }
+        const legacyNo = noMap.get(String(r.prompt_id || '')) || 0;
         items.push({ source: 'legacy', key: `legacy:${rel}`, rel, filename: o.filename || '', subfolder: o.subfolder || '',
           type: o.type || 'output', kind: o.kind || '', worker: r.worker || '',
+          task_no: legacyNo, task_label: legacyNo ? `#${String(legacyNo).padStart(3, '0')}` : '',
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
           url: '/api/artifacts/legacy/' + encodeURI(rel),
           thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '',
