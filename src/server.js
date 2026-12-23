@@ -406,6 +406,27 @@ function notifyMcpProductReady(task) {
 }
 
 /** /object_info 变动 → 推送 job-mcp（MCP 落盘到本地，agent 通过 get_object_info 获取最新版）。 */
+/**
+ * 让 worker 对已知故障做确定性修复（不经过 LLM）。
+ * 找不到 worker / worker 不支持 / 修不了 → 返回 null（调用方退回 LLM 兜底）。
+ */
+async function callWorkerDeterministicFix(worker, instance, errorText) {
+  const mc = (monitor.machines || []).find((m) => m.name === worker);
+  if (!mc) return null;
+  const port = Number(mc.port || 9760);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/deterministic-fix`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instance, error: errorText }),
+      signal: AbortSignal.timeout(180_000),   // pip 装模型可能要几分钟
+    });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
 function notifyMcpObjectInfo(rec) {
   if (!rec || !rec.object_info) return;
   const base = process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799';
@@ -2391,6 +2412,27 @@ async function handleApi(req, res, url) {
         });
         if (inc.isNew) {
           try { await taskStore.setIncidentStatus(inc.id, 'fixing'); } catch { /* ignore */ }
+          // ⚡ 确定性修复快路径：已知故障（缺 Python 模块这类）直接在 worker 上修，
+          // 不经过 LLM —— provider 限流/认证失败时 LLM 修不了，但 pip 装个模块不受影响。
+          let det = null;
+          try {
+            det = await callWorkerDeterministicFix(worker, rec.instance || '', errText);
+          } catch (err) {
+            console.log('[det-fix] 确定性修复调用异常:', String(err?.message || err));
+          }
+          if (det && det.handled && det.ok) {
+            // 修好了：记 fixed，不再建 LLM job
+            await taskStore.setIncidentStatus(inc.id, 'fixed', {
+              summary: `确定性修复成功：${det.action || ''} ${String(det.detail || '').slice(0, 300)}` });
+            console.log(`[det-fix] ${worker}/${rec.instance} 确定性修复成功：${det.action}`);
+            return sendJson(res, 200, { ok: true, prompt_id: rec.prompt_id, deterministic_fix: det });
+          }
+          if (det && det.handled && !det.ok) {
+            // 试过但没成 → 记下，继续走 LLM 兜底
+            console.log(`[det-fix] ${worker}/${rec.instance} 确定性修复未成功：${String(det.detail || '').slice(0, 200)}`);
+            await taskStore.setIncidentStatus(inc.id, 'fixing', {
+              summary: `确定性修复未成功（${det.action || ''}）：${String(det.detail || '').slice(0, 300)}` });
+          }
           const job = await taskStore.createJob({
             kind: 'comfy-fix',
             title: `ComfyUI 报错修复（${rec.instance || ''}）`,

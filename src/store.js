@@ -1762,6 +1762,12 @@ export async function listConversationMap(limit = 50) {
 
 /** job 唤醒抢占：只有 wake_status 为空时才能抢到（防止重复唤醒）。 */
 export async function claimJobWake(id) {
+  // 终态保护：已取消/删除的 job 不再唤醒对话。
+  // 迟到的结果上报会让 job-mcp 走一遍 wake 流程，向**已经结束的对话**推通知 ——
+  // 实测 2026-12-23 的 #9014 就因此在取消后仍 wake 了一次。
+  const [cur] = await pool.query('SELECT status FROM jobs WHERE id=?', [Number(id)]);
+  const st = String((cur || [])[0]?.status || '');
+  if (['cancelled', 'deleted'].includes(st)) return false;
   const [res] = await pool.query(
     "UPDATE jobs SET wake_status='waking' WHERE id=? AND (wake_status IS NULL OR wake_status='')",
     [Number(id)]);

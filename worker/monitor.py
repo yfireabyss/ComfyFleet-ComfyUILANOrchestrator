@@ -38,7 +38,8 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import collectors  # noqa: E402
-import comfy_restart  # noqa: E402
+import comfy_restart
+import deterministic_fix  # noqa: E402
 import comfy_watch  # noqa: E402
 import task_queue  # noqa: E402
 import host_history  # noqa: E402
@@ -693,6 +694,38 @@ def health():
         "comfy": len(TRACKERS),
         "input": INPUT_DIR_STATUS,
     }
+
+
+@app.post("/deterministic-fix")
+async def deterministic_fix_endpoint(req: Request):
+    """serv 调 worker：对已知故障做**确定性修复**（不经过 LLM）。
+
+    典型场景：ComfyUI 报「No module named 'rembg'」→ 直接用 ComfyUI 自己的
+    pip 把 rembg 装上。provider 限流导致 LLM 修不了时，这条路仍然能修。
+
+    请求体：{instance, error}
+    返回：{ok, handled, action, detail}
+    """
+    body = {}
+    try:
+        raw = await req.body()
+        body = json.loads(raw.decode("utf-8", "replace") or "{}") if raw else {}
+    except Exception:
+        body = {}
+    inst = str(body.get("instance") or "").strip()
+    err = str(body.get("error") or "")
+    if not inst or not err:
+        return {"ok": False, "handled": False, "detail": "缺少 instance / error"}
+    try:
+        cfg = (comfy_restart._instances() or {}).get(inst) or {}
+        py = cfg.get("python") or os.environ.get("CF_WIN_PYTHON") or ""
+        res = deterministic_fix.try_fix(err, py, cfg.get("dir") or "")
+        print(f"[det-fix] {inst} 确定性修复：handled={res.get('handled')} ok={res.get('ok')} "
+              f"action={res.get('action')} detail={str(res.get('detail'))[:200]}", flush=True)
+        return {"ok": True, "instance": inst, **res}
+    except Exception as exc:
+        print(f"[det-fix] {inst} 确定性修复异常: {exc}", flush=True)
+        return {"ok": False, "handled": False, "detail": str(exc)}
 
 
 @app.post("/refresh-object-info")
