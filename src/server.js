@@ -313,6 +313,41 @@ function _inputStoreFileMd5(file) {
 }
 
 // ── API Token 鉴权（防任意对话/进程直接 curl serv 取消/操作他人任务）──
+/**
+ * MCP 提交签名：HMAC-SHA256(共享密钥, 请求体)。
+ *
+ * 目的：只允许 job-mcp 提交队列任务 —— agent 直接 curl/urllib 打 serv 的
+ * /api/queue-tasks 会被拒（那类提交绕过了 MCP 的预检与规约，
+ * 实测 2026-12-23 有一批工作流因为格式错、附件没登记而白白失败 8 次）。
+ *
+ * 共享密钥来自 CF_MCP_SIGN_KEY 环境变量或 config/mcp-sign-key 文件；
+ * 未配置时本机制不启用（保持兼容），配置后强制校验。
+ */
+function mcpSignKey() {
+  const env = String(process.env.CF_MCP_SIGN_KEY || '').trim();
+  if (env) return env;
+  try {
+    const f = path.join(APP_ROOT, 'config', 'mcp-sign-key');
+    if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
+  } catch { /* 忽略 */ }
+  return '';
+}
+
+/** 校验 MCP 提交签名；返回 true 表示放行。 */
+function mcpSignOk(req, rawBody) {
+  const key = mcpSignKey();
+  if (!key) return true;                       // 未配置 → 不启用
+  const sig = String(req.headers['x-cf-mcp-sign'] || '').trim();
+  if (!sig) return false;
+  try {
+    const want = crypto.createHmac('sha256', key).update(String(rawBody || ''), 'utf8').digest('hex');
+    const a = Buffer.from(want, 'utf8');
+    const b = Buffer.from(sig.toLowerCase(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch { return false; }
+}
+
 function getApiToken() {
   if (process.env.CF_DISABLE_AUTH === '1') return '';   // 仅测试/本地调试用
   if (process.env.CF_API_TOKEN) return String(process.env.CF_API_TOKEN).trim();
@@ -451,6 +486,18 @@ async function buildQueueTaskFeedback(task) {
     feedback,
     wake: { wake_status: t.wake_status || '', wake_detail: t.wake_detail || '', woken_at: Number(t.woken_at) || 0 },
   };
+}
+
+/** 读取原始请求体（字节），用于 HMAC 签名校验。 */
+async function readRaw(req, limit = 64 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error('request body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 async function readBody(req, limit = 32 * 1024 * 1024) {
@@ -1475,7 +1522,16 @@ async function handleApi(req, res, url) {
     } catch (err) { return sendJson(res, 500, { ok: false, error: String(err) }); }
   }
   if (route === '/api/queue-tasks' && req.method === 'POST') {
-    const b = await readBody(req, 64 * 1024 * 1024);
+    // MCP 提交签名校验：只允许 job-mcp 提交（agent 直提 serv 一律拒绝）。
+    // 直提会绕过 MCP 的预检与规约（实测 2026-12-23 有 8 个任务因此白跑）。
+    const raw = await readRaw(req, 64 * 1024 * 1024);
+    if (!mcpSignOk(req, raw)) {
+      return sendJson(res, 403, { error: '拒绝非 MCP 提交：队列任务只能通过 job-mcp 的 submit_task 提交',
+        hint: '直提 serv 会绕过提交前预检（模型/节点/连线类型/槽位/输出节点/参考素材）与 H3 规约；请改用 MCP submit_task' });
+    }
+    let b;
+    try { b = JSON.parse(raw.toString('utf-8') || '{}'); }
+    catch { return sendJson(res, 400, { error: 'request body is not valid JSON' }); }
     try {
       if (!b?.prompt) return sendJson(res, 400, { error: '缺少 prompt（ComfyUI API 格式 workflow 对象）' });
       // 预校验：用 worker 上报的 /object_info 检查模型/节点在目标实例是否存在（绕过 MCP 直接提交也拦得住）

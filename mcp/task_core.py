@@ -15,6 +15,7 @@
 三、启动登记/心跳 serv；自动更新走签名清单（CF_UPDATE_BASE=/api/mcp）
 """
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -77,12 +78,48 @@ def _version():
         return "?"
 
 
-def _serv(method, path, payload=None, timeout=20):
+def _mcp_sign_key():
+    """MCP 提交签名密钥（与 serv 共享）。配置了才签名；没配置则 serv 也不校验。"""
+    for p in (os.environ.get("CF_MCP_SIGN_KEY") or "").strip(), \
+             os.path.join(os.path.dirname(os.path.dirname(HERE)), "mcp-sign-key"), \
+             "/home/fireabyss/job-mcp/mcp-sign-key":
+        if not p:
+            continue
+        try:
+            if os.path.isfile(p):
+                v = open(p, encoding="utf-8").read().strip()
+                if v:
+                    return v
+            else:
+                return str(p).strip()
+        except Exception:
+            continue
+    return ""
+
+
+def _mcp_sign(data):
+    """HMAC-SHA256(共享密钥, 请求体字节) → 十六进制签名。"""
+    key = _mcp_sign_key()
+    if not key or not data:
+        return ""
+    try:
+        return hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest()
+    except Exception:
+        return ""
+
+
+def _serv(method, path, payload=None, timeout=20, extra_headers=None):
     url = SERV.rstrip("/") + path
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"} if data else {},
-                                 method=method)
+    headers = {"Content-Type": "application/json"} if data else {}
+    # 队列任务提交：加 MCP 签名（serv 拒绝无签名的直提）
+    if data and path.rstrip("/").endswith("/api/queue-tasks"):
+        sig = _mcp_sign(data)
+        if sig:
+            headers["X-CF-MCP-Sign"] = sig
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
         return json.loads(body.decode("utf-8", "replace") or "{}") if body else {}
