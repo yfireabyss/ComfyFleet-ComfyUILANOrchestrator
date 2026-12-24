@@ -303,6 +303,38 @@ tar cf - src/ public/ scripts/ package.json | ssh t430 'tar xf - -C /home/fireab
 
 ---
 
+## 五之三、job-mcp 执行对话的独立 DSH_HOME（2026-12-25 定，实测）
+
+**job-mcp 固定复用三个执行对话**（`11-serv任务1` / `12-serv任务2` / `13-serv任务3`，
+`--session-id` 复用，`mcp/monitor.py` 的 `_dsh_cmd`）。但它们**必须**跑在独立的
+`DSH_HOME`（默认 `~/.dsh-headless`）里，不能与 DSH web 实例（3080）共用 `~/.dsh`。
+
+**为什么**：DSH web 服务会对它见过的会话长期持有 flock 写锁（`session.lock`），
+job-mcp 复用这些会话时报 `session ... is already owned by an active write handle`
+（实测 slot 11/12/13 全中）。根因是两者共用同一份 `~/.dsh/sessions` 存储。
+
+**隔离方式**：把 `~/.dsh` 下除会话/存储类目录外的条目全部**软链**到 `~/.dsh-headless`
+（凭据、账号池、插件配置照常可用），`sessions/` 与 `storages/` 保持真实独立目录。
+副作用正好是我们要的：执行对话不再出现在用户的会话列表里 → **不再产生垃圾对话**。
+
+```sh
+# 一次性初始化（属主必须是运行 job-mcp 的账号，否则 dsh 报 EACCES: session_projcache）
+sudo bash scripts/setup-headless-home.sh
+
+# systemd 单元已带 Environment=CF_DSH_HOME=/home/fireabyss/.dsh-headless
+sudo systemctl daemon-reload && sudo systemctl restart job-mcp
+```
+
+**两条容易踩的坑**：
+
+1. **属主**：用 root 建的目录会让 job-mcp（fireabyss）报
+   `EACCES: permission denied, scandir .../storages/session_projcache`，dsh 起不来 →
+   slot 会话创建失败。初始化脚本已自动 `chown`。
+2. **provider 故障时也要能建出执行对话**：dsh 撞 401 会立刻退出，stdout 里可能没有
+   session 事件（但会话目录已写好）→ `_dsh_new_session` 用「调用前后会话目录差集」兜底。
+
+---
+
 ## 六、已知环境事实
 
 - ComfyUI **只把执行事件推给提交该 prompt 的 client_id**，排队中的不推。
