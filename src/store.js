@@ -1281,6 +1281,23 @@ export function parseVideoFrames(promptObj) {
   };
 }
 
+/**
+ * 工作流里有没有 ControlNet 节点（视频任务不派 4060）。
+ *
+ * 依据（2026-12-24 实测）：
+ *   · 4060 跑同类任务（124 帧 / 20 步）要 47~72 分钟，5060ti 只要 15 分钟、4070 27 分钟
+ *     → 4060 慢 3~4.7 倍；再叠加 ControlNet 的额外模型与推理，只会更慢
+ *   · 真正带 ControlNet 节点的任务（MiniMaxH3FunControlNetApply）实测在 4070 上跑（#70）
+ *   · 三台卡都装了 26 个 ControlNet 节点，所以是「慢」而不是「跑不了」
+ */
+export function hasControlNetNode(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return false;
+  for (const n of Object.values(promptObj)) {
+    if (n && typeof n === 'object' && /controlnet/i.test(String(n.class_type || ''))) return true;
+  }
+  return false;
+}
+
 export function roleTargetInstance(taskKind) {
   if (['image', 'tts', 'asr'].includes(String(taskKind || ''))) return '4060';
   return '';
@@ -1479,9 +1496,7 @@ export async function claimQueueTask(worker, instance, opts = {}) {
     // 4070（12G）帧数硬约束（与 dispatchTaskToIdle 同规则）：
     // 含 >=277 帧的 MiniMaxH3ReferenceToVideo 段的任务只能发 5060ti（16G），
     // **哪怕提交时指定了 4070 也不派 4070** —— 否则会显存换页死锁假死（实测 #329）。
-    const r = String(instance || '') === '4070'
-      ? rows.find((row) => !_hasOverlongH3Segment(row)) || null
-      : rows[0];
+    const r = _pickDispatchCandidate(rows, String(instance || ''));
     if (!r) {
       await conn.commit();
       return null;
@@ -2635,6 +2650,19 @@ export function overlongH3Detail(promptObj) {
   return { steps, limit, max: Math.max(...over.map((x) => x.length)), nodes: over.slice(0, 8) };
 }
 
+/** 判断任务行里是否含 ControlNet 节点（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
+function _rowHasControlNet(row) {
+  for (const key of ['prompt_json', 'prompt']) {
+    const raw = row && row[key];
+    if (!raw) continue;
+    try {
+      const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (hasControlNetNode(p)) return true;
+    } catch { /* 不是合法 JSON 就跳过这个字段 */ }
+  }
+  return false;
+}
+
 /** 判断任务行里是否有超限 H3 段（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
 function _hasOverlongH3Segment(row) {
   for (const key of ['prompt_json', 'prompt']) {   // ⚠ 必须是数组：写成 ('a','b') 是逗号运算符，只会遍历最后一个字符串的字符
@@ -2660,6 +2688,14 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
   const kind = String(taskKind || '').trim();
   const isVideo = kind === 'video_long' || kind === 'video_short' || !kind;
   if (!isVideo) return { instance: want, auto_corrected: null };   // image/tts/asr → 4060，不动
+  // ControlNet 视频不派 4060（实测 4060 慢 3~4.7 倍，见 hasControlNetNode 注释）
+  if (hasControlNetNode(promptObj) && (want === '4060' || want === '')) {
+    return { instance: '', auto_corrected: {
+      field: 'target_instance', from: want || '(未指定)', to: '(留空，由大卡接)',
+      reason: '工作流含 ControlNet 节点：4060（8G）跑同类任务比 5060ti 慢 3~4.7 倍'
+            + '（实测 124 帧/20 步：4060 47~72 分钟 vs 5060ti 15 分钟），叠加 ControlNet 只会更慢，已不派 4060',
+    } };
+  }
   if (hasOverlongH3Segment(promptObj)) {
     if (want === '5060ti') return { instance: want, auto_corrected: null };
     const d = overlongH3Detail(promptObj) || { steps: 0, limit: H3_4070_MAX_SEGMENT, max: 0 };
@@ -2711,6 +2747,21 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
     };
   }
   return { instance: want, auto_corrected: null };
+}
+
+/**
+ * 从候选行里挑一条本实例能做的任务（派发/领取共用）。
+ *   · 4070：跳过单段帧数超该步数档上限的（会显存换页死锁假死，实测 #329/#351）
+ *   · 4060：跳过含 ControlNet 节点的（实测比 5060ti 慢 3~4.7 倍）
+ */
+function _pickDispatchCandidate(rows, instance) {
+  if (instance === '4070') {
+    return rows.find((row) => !_hasOverlongH3Segment(row)) || null;
+  }
+  if (instance === '4060') {
+    return rows.find((row) => !_rowHasControlNet(row)) || null;
+  }
+  return rows[0];
 }
 
 export async function dispatchTaskToIdle(worker, instance, info = {}) {
@@ -2771,9 +2822,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     // 4070 帧数硬约束（规约第 43 行）：12G 显存装不下 >=277 帧的 H3 段，
     // 会进入 dynamic VRAM loading 换页死锁（实测 #329 假死）。
     // 精确解析工作流过滤，超限的留给 5060ti（16G）接。
-    const r = String(instance || '') === '4070'
-      ? rows.find((row) => !_hasOverlongH3Segment(row)) || null
-      : rows[0];
+    const r = _pickDispatchCandidate(rows, String(instance || ''));
     if (!r) {
       await conn.commit();
       return null;
