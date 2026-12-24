@@ -278,9 +278,28 @@ scp worker/*.py dsh-host:/mnt/e/06-Python/worker/
 # 重启前**必须先问主人**（见零、红线）
 
 # serv（t430）—— 绝不能带 config/
-tar cf - src/ public/ scripts/ | ssh t430 'tar xf - -C /home/fireabyss/comfyfleet-dev'
+node scripts/bump-serv-version.mjs          # 先自增 serv 版本号（package.json）
+tar cf - src/ public/ scripts/ package.json | ssh t430 'tar xf - -C /home/fireabyss/comfyfleet-dev'
 # docker restart comfyfleet-dev 之前**必须先问主人**
 ```
+
+---
+
+## 五之二、版本号规约（2026-12-24 定）
+
+**serv / job-mcp / worker 的发布版本号统一为 `YYYY.MM.DD-N`**：
+`YYYY.MM.DD` = 发布当天（本机时区），`N` = 当天第几个版本（**各自独立计数**，每天从 1 重新开始）。
+
+| 发布物 | 版本号位置 | 取号方式 |
+|---|---|---|
+| serv | `package.json` 的 `version`（`/api/state.version` 读它） | `node scripts/bump-serv-version.mjs`（同时改 package-lock.json） |
+| job-mcp 发布包 | `mcp-releases/mcp-<ver>.tar.gz` + manifest | `node scripts/build-mcp-release.js "说明"`，不传版本号自动取号 |
+| worker 发布包 | `worker-releases/worker-<ver>.tar.gz` + manifest | `node scripts/build-worker-release.js "说明"`，不传版本号自动取号 |
+
+- 禁止手写过期日期前缀（历史遗留的 `2026.12.20-N` 不再使用）；显式传版本号时必须是**当天**的 `YYYY.MM.DD-N`，否则脚本直接拒绝。
+- 发 serv 时把 `package.json` 一并同步到 t430，否则线上 `/api/state.version` 还是旧号（`appVersion()` 首次读取后缓存，改完要重启容器才显示新号——重启仍必须先问主人）。
+- 自动更新比较（`mcp/updater.py`、`worker/updater.py` 的 `_ver_tuple`）按数字元组 `(YYYY,MM,DD,N)` 比较：日期优先 → 跨天自然递增，同一天内 N 递增。
+- 与 `rules/mcp-rules.md` 的规约版本号（`scripts/bump-rules-version.mjs`）是独立编号，互不相干。
 
 ---
 

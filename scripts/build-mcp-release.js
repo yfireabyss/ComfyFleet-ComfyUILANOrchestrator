@@ -1,11 +1,14 @@
 /**
  * 构建 MCP 修复服务发布包 + 签名清单（在 serv 所在主机/容器里跑）。
  *
- *   node scripts/build-worker-release.js <version> [notes]
- * 例：node scripts/build-worker-release.js 2026.12.20-4 "修了 XX"
+ * 版本号规约：`YYYY.MM.DD-N`（发布当天 + 当天第几个版本，N 每天从 1 开始）。
+ *   node scripts/build-mcp-release.js [version] [notes]
+ *   不传 version 时自动取今天下一个号（推荐）；传了必须是今天的日期+原有编号。
+ * 例：node scripts/build-mcp-release.js "修了 XX"          → 自动取号
+ *     node scripts/build-mcp-release.js 2026.12.24-2 "说明" → 显式指定（必须是今天的号）
  *
- * 产物（/<repo>/worker-releases/）：
- *   mcp-<version>.tar.gz   worker/*.py（不含 launcher.py；version.py 改成该版本）
+ * 产物（/<repo>/mcp-releases/）：
+ *   mcp-<version>.tar.gz   mcp/*.py（不含 launcher.py；version.py 改成该版本）
  *   manifest.json            {version, file, sha256, released_at, expires, notes}
  *   manifest.sig             Ed25519 签名（base64，对 manifest.json 原文）
  * 密钥：config/worker-signing-key.json（不存在则生成；公钥要钉进 worker/launcher_pubkey.pem）
@@ -16,17 +19,39 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDailyVersion, nextDailyVersion, parseVersion, ymdFromDate } from './version-util.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const version = process.argv[2];
-if (!version) {
-  console.error('用法: node scripts/build-worker-release.js <version> [notes]');
-  process.exit(2);
-}
-const notes = process.argv[3] || '';
 const relDir = path.join(ROOT, 'mcp-releases');
 const workerDir = path.join(ROOT, 'mcp');
 fs.mkdirSync(relDir, { recursive: true });
+
+// 版本号：不传就自动取今天下一个号；传了必须符合日期+当日编号规约
+const rest = process.argv.slice(2);
+let version = '';
+if (rest[0] && isDailyVersion(rest[0])) version = rest.shift();
+const notes = rest.join(' ');
+if (version) {
+  const p = parseVersion(version);
+  if (p.date !== ymdFromDate()) {
+    console.error(`版本号必须是今天的日期+当日编号（${ymdFromDate()}-N），收到 ${version}`);
+    process.exit(2);
+  }
+  if (fs.existsSync(path.join(relDir, `mcp-${version}.tar.gz`))) {
+    console.error(`mcp-${version}.tar.gz 已存在；去掉 version 参数会自动取下一个号`);
+    process.exit(2);
+  }
+} else {
+  const existing = fs.readdirSync(relDir)
+    .map((n) => /^mcp-(\d{4}\.\d{2}\.\d{2}-\d+)\.tar\.gz$/.exec(n))
+    .filter(Boolean).map((m) => m[1]);
+  try {
+    const mf = JSON.parse(fs.readFileSync(path.join(relDir, 'manifest.json'), 'utf8'));
+    if (mf?.version) existing.push(String(mf.version));
+  } catch { /* 没有旧清单也没关系 */ }
+  version = nextDailyVersion(existing, ymdFromDate());
+}
+console.log(`本次发布版本：${version}`);
 
 // 1) 暂存目录：worker/*.py（不含 launcher.py），version.py 改写
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-rel-'));

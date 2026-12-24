@@ -1,6 +1,6 @@
 ---
-version: 2026.12.24-10
-updated_at: 2026-12-24T19:33:34+08:00
+version: 2026.12.24-11
+updated_at: 2026-12-24T23:23:26+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -9,6 +9,7 @@ updated_at: 2026-12-24T19:33:34+08:00
 >   - 例：`2026.12.24-1` = 12-24 当天的第 1 版
 > - 历史上曾有「全局序号」口径（`-18`…`-28` 跨天不重置）；**从 2026-12-24 起改为当日序号**，旧号不再使用
 > - **改规约必须用 `node scripts/bump-rules-version.mjs` 自动递增**，不要手写数字
+> - 同一格式也用于 **serv / job-mcp / worker 的发布版本号**（各自独立计数、每天从 1 重新开始）：serv 用 `scripts/bump-serv-version.mjs`，job-mcp / worker 发布包构建脚本不传版本号时自动取当日下一个号
 
 # ComfyFleet MCP 规约（对外暴露版）
 
@@ -124,7 +125,7 @@ updated_at: 2026-12-24T19:33:34+08:00
 ## 9. 更新方式（规约版本控制）
 - 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
 - 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
-- MCP 代码版本与规约文档版本分别独立控制。
+- MCP 代码版本与规约文档版本分别独立控制；两者都采用 `YYYY.MM.DD-N` 日期+当日编号制（serv / worker 版本号同样适用）。
 
 ## 10. Blender 渲染任务（`task_kind="blender"`，白模渲染）
 
