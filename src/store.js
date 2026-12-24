@@ -1199,6 +1199,7 @@ export function parseVideoSteps(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return 0;
   const valOf = (v) => {
     if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v.trim(), 10);   // 数字字符串也认
     if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
       const src = promptObj[v[0]];
       const sv = src && src.inputs
@@ -1240,6 +1241,9 @@ export function parseVideoFrames(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return empty;
   const valOf = (v) => {
     if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    // 数字字符串也认：工作流里 length 常写成 '141'（实测 #342 就是字符串），
+    // 不认的话帧数解析成 0 → 帧数上限判定与详情页帧数全部失效
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
     if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
       const src = promptObj[v[0]];
       const sv = src && src.inputs
