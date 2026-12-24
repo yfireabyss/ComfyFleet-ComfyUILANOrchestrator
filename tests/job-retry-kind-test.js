@@ -30,5 +30,11 @@ console.log('\n【三】前端标签：卡 provider 的 job 不再显示「待�
   check('渲染处已改用 jobStatusBadge', /jobStatusBadge\(/.test(app), '');
 }
 
+console.log('\n【四】provider 限流重试要有耐心（账号恢复窗口以小时计）');
+{
+  const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  check('默认重试上限提到 20', /CF_JOB_RETRY_MAX \|\| 20/.test(srv), '');
+}
+
 console.log(`\n═══ 结果：${passed} 通过，${failed} 失败 ═══`);
 if (failed) { console.log(failures.join('\n')); process.exit(1); }

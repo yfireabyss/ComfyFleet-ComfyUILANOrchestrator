@@ -3055,7 +3055,11 @@ export function createServer() {
   // （实测 2026-12-23：job#9009 撞 401 access_rejected、job#9010 撞 429 RATE_LIMIT）。
   const retryJob = async () => {
     try {
-      const MAX_ATTEMPTS = Number(process.env.CF_JOB_RETRY_MAX || 5);
+      // 重试上限：撞的是 provider 限流/认证，账号恢复窗口常以「小时」计
+      // （实测 2026-12-25 workbuddy 8 个账号全部 429，重置时间在 09:17~18:15，
+      //  默认 5 次机会只有 ~31 分钟，账号还没恢复就把机会耗光了 → job 永远挂着）。
+      // 20 次 × 指数退避（封顶 30 分钟）≈ 覆盖 9 小时，够账号恢复。
+      const MAX_ATTEMPTS = Number(process.env.CF_JOB_RETRY_MAX || 20);
       const jobs = await taskStore.listRetryableJobs(10);
       for (const j of jobs || []) {
         const attempts = Number(j.attempts) || 0;
