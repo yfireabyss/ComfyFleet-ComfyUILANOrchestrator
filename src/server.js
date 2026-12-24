@@ -241,6 +241,22 @@ async function enrichMachineWithServEta(data) {
   return data;
 }
 
+/** 大卡（4070/5060ti）是否在线（派发 ETA 比较用；离线的大卡不作为候选）。 */
+function _bigGpuOnlineMap() {
+  const out = {};
+  const BIG = ['4070', '5060ti'];
+  for (const m of monitor.machines || []) {
+    const d = monitor.latest?.get?.(m.name);
+    const workerOnline = monitor.online.get(m.name) !== false;
+    for (const c of (d && d.comfy) || []) {
+      const nm = String((c && c.name) || '');
+      if (!BIG.includes(nm)) continue;
+      out[nm] = workerOnline && c.online !== false;
+    }
+  }
+  return out;
+}
+
 /** 4060 空闲/在线时，大卡不接它的短任务；4060 忙或离线时才允许溢出。 */
 function _allowOverflow4060(instNow) {
   if (!instNow || instNow === '4060') return 0;
@@ -1884,9 +1900,10 @@ async function handleApi(req, res, url) {
         allowOverflow4060 = (!online4060 || busy4060) ? 1 : 0;
       }
       const inst = String(b?.instance || '');
-      // 4060 只在大卡都占用时才接视频任务；大卡还闲着的，本轮先不领视频（图片/TTS/ASR 照常）
-      const excludeVideoKinds = (inst === '4060') && _hasIdleBigGpu();
-      const task = await taskStore.claimQueueTask(b?.worker || '', inst, { allowOverflow4060, excludeVideoKinds });
+      // 视频派不派给 4060 改由「交付时间优先」的 ETA 比较决定（见 store._pickDispatchCandidate）
+      const excludeVideoKinds = false;
+      const bigGpuOnline = _bigGpuOnlineMap();
+      const task = await taskStore.claimQueueTask(b?.worker || '', inst, { allowOverflow4060, excludeVideoKinds, bigGpuOnline });
       if (!task) return sendJson(res, 200, { task: null });
       // 参考素材附件：直接取任务记录里的 attachments（上传时已登记），worker 领到后拉取到本机 input 目录
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
@@ -1910,11 +1927,14 @@ async function handleApi(req, res, url) {
     } catch { /* 上报记录失败不挡派发 */ }
     let task = null;
     try {
-      const excludeVideoKinds = (inst === '4060') && _hasIdleBigGpu();
+      // 视频派不派给 4060 改由「交付时间优先」的 ETA 比较决定（见 store._pickDispatchCandidate）
+      const excludeVideoKinds = false;
+      const bigGpuOnline = _bigGpuOnlineMap();
       task = await taskStore.dispatchTaskToIdle(worker, inst, {
         gpu_model: gpuModel, vram_gb: vramGb,
         allowOverflow4060: _allowOverflow4060(inst),
         excludeVideoKinds,
+        bigGpuOnline,
       });
     } catch (err) { return sendJson(res, 500, { ok: false, error: `派发失败：${String(err)}` }); }
     if (!task) return sendJson(res, 200, { ok: true, task: null });

@@ -1165,6 +1165,7 @@ export function parseVideoSize(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return { width: 0, height: 0 };
   const valOf = (v) => {
     if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v.trim(), 10);  // 数字字符串也认
     if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
       const src = promptObj[v[0]];
       // PrimitiveInt 的值在 inputs.value（输出槽 0 只是引用），其他节点按槽位取值
@@ -1463,14 +1464,12 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
+         -- 视频能否派给本实例：4060 放宽到「小视频/低分辨率/显式指定」，具体是否派由 JS（_pickDispatchCandidate）判断
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
               OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                   AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
-              OR target_instance = '4060')
-         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
-              AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
-              AND NOT (target_instance = '4060'))
+              OR target_instance = '4060'
+              OR ? = '4060')
          -- 4060 的任务分工（2026-12-24 定）：
          --   · 视频任务（video_short/video_long）：4060 忙/离线时**允许** 4070/5060ti 溢出接走
          --     （走 allowOverflow4060=1 那条 OR；4060 空闲时只有 4060 领）
@@ -1496,12 +1495,18 @@ export async function claimQueueTask(worker, instance, opts = {}) {
     // 4070（12G）帧数硬约束（与 dispatchTaskToIdle 同规则）：
     // 含 >=277 帧的 MiniMaxH3ReferenceToVideo 段的任务只能发 5060ti（16G），
     // **哪怕提交时指定了 4070 也不派 4070** —— 否则会显存换页死锁假死（实测 #329）。
-    const r = _pickDispatchCandidate(rows, String(instance || ''));
+    const nowMs = Date.now();
+    let ctx = { now: nowMs };
+    if (String(instance || '') === '4060') {
+      try { ctx.bigFreeAtMs = await _bigGpuFreeAtMs(conn, nowMs); } catch { /* 查不到按 now */ }
+      ctx.bigGpuOnline = opts && opts.bigGpuOnline ? opts.bigGpuOnline : {};
+    }
+    const r = _pickDispatchCandidate(rows, String(instance || ''), ctx);
     if (!r) {
       await conn.commit();
       return null;
     }
-    const now = Date.now();
+    const now = nowMs;
     const attempts = (Number(r.attempts) || 0) + 1;
     // 领取 = 已锁定（标注锁定的 worker/显卡），提交 ComfyUI 后再由 progress 改为 running 正在执行
     await conn.query(
@@ -2610,6 +2615,28 @@ export async function workerIdleReport(worker, info) {
  */
 export const H3_4070_MAX_SEGMENT = 277;                 // 4 步 turbo 档上限（默认基准）
 
+/** 4060 能跑的视频：单段≤141 帧（1344×768 实测已过），或低分辨率≤832×480（158 帧已过）。 */
+export const H3_4060_MAX_SEGMENT = 141;
+
+/**
+ * H3 耗时估算系数：秒 /（总帧数 × 步数 × 百万像素），2026-12-24 由 verified 样本标定。
+ *   4060 中位 1.109（n=6）、4070 中位 0.407（n=56）、5060ti 中位 0.438（n=49）
+ * 用途：派发时比较「4060 立刻做」vs「等大卡空出来再做」谁先交付（交付时间优先）。
+ */
+export const H3_ESTIMATE_K = { '4060': 1.109, '4070': 0.407, '5060ti': 0.438 };
+
+/** 估算某 H3 视频任务在指定实例上的总耗时（秒）；缺信息返回 null。 */
+export function estimateH3Seconds(promptObj, instance) {
+  if (!promptObj || typeof promptObj !== 'object') return null;
+  const fr = parseVideoFrames(promptObj);
+  const steps = parseVideoSteps(promptObj);
+  const sz = parseVideoSize(promptObj);
+  if (!fr.total || !steps || !sz.width || !sz.height) return null;
+  const mp = (sz.width * sz.height) / 1e6;
+  const k = H3_ESTIMATE_K[String(instance || '')] || 0.438;
+  return k * fr.total * steps * mp;
+}
+
 /** 按采样步数取 4070 单段帧数上限（实测分档）。 */
 export function h3MaxSegmentForSteps(steps) {
   const n = Number(steps) || 0;
@@ -2648,6 +2675,60 @@ export function overlongH3Detail(promptObj) {
   }
   if (!over.length) return null;
   return { steps, limit, max: Math.max(...over.map((x) => x.length)), nodes: over.slice(0, 8) };
+}
+
+/** 解析任务行的 prompt（兼容 prompt_json / prompt 两种字段）。 */
+function _rowPromptObj(row) {
+  for (const key of ['prompt_json', 'prompt']) {
+    const raw = row && row[key];
+    if (!raw) continue;
+    try {
+      const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (p && typeof p === 'object') return p;
+    } catch { /* 跳过非法 JSON */ }
+  }
+  return null;
+}
+
+/** 任务行是不是视频类任务（看 task_kind，缺省时看 prompt 结构）。 */
+function _rowIsVideo(row) {
+  const k = String((row && row.task_kind) || '');
+  if (k === 'video_short' || k === 'video_long') return true;
+  if (k === 'image' || k === 'tts' || k === 'asr') return false;
+  const p = _rowPromptObj(row);
+  return !!(p && parseVideoFrames(p).total > 0);
+}
+
+/** 4060 能不能跑这条视频（小视频：单段≤141 帧 或 低分辨率≤832×480；不含 ControlNet）。 */
+function _videoEligibleFor4060(row) {
+  if (_rowHasControlNet(row)) return false;
+  if (String((row && row.target_instance) || '') === '4060') return true;  // 显式指定（测试通道）
+  const p = _rowPromptObj(row);
+  if (!p) return false;
+  const sz = parseVideoSize(p);
+  const lowRes = sz.width > 0 && sz.height > 0 && sz.width <= 832 && sz.height <= 480;
+  const fr = parseVideoFrames(p);
+  const small = fr.frames > 0 && fr.frames <= H3_4060_MAX_SEGMENT;
+  return lowRes || small;
+}
+
+/** 大卡（4070/5060ti）预计空闲时刻（ms）：在跑任务按估算剩余，空闲=now。 */
+async function _bigGpuFreeAtMs(conn, now) {
+  const out = { '4070': now, '5060ti': now };
+  try {
+    const [rows] = await conn.query(
+      "SELECT instance, prompt_json, claimed_at FROM queue_tasks WHERE status IN ('running','locked') AND instance IN ('4070','5060ti')");
+    for (const r of rows) {
+      const inst = String(r.instance || '');
+      if (!(inst in out)) continue;
+      const p = _rowPromptObj(r);
+      const est = p ? estimateH3Seconds(p, inst) : null;
+      if (est == null) continue;
+      const elapsed = Math.max(0, (now - Number(r.claimed_at || now)) / 1000);
+      out[inst] = Math.max(out[inst], now + Math.max(0, est - elapsed) * 1000);
+    }
+  } catch { /* 查不到按空闲算 */ }
+  return out;
 }
 
 /** 判断任务行里是否含 ControlNet 节点（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
@@ -2709,17 +2790,21 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
       },
     };
   }
-  // 低分辨率（宽 ≤832 且 高 ≤480）→ target 留空：规约允许这类任务在两张大卡都占用时派 4060
-  // （4060 实测能跑 832×480 的 8 段 158 帧一镜到底，见 #255/#258）。
-  // 这里若把 target 钉成 4070，4060 就领不到了（SQL 里只有 5060ti 能接 4070 的任务）。
+  // 4060 能跑的小视频（单段 ≤141 帧，或低分辨率 ≤832×480）→ target 留空：
+  // 由派发时按「交付时间优先」比较 4060 与大卡谁的完成时间更早（见 _pickDispatchCandidate）。
+  // 不能钉成 4070 —— 钉了 4060 就领不到（SQL 里 4060 只匹配 ''/NULL/4060）。
   {
     const sz = parseVideoSize(promptObj);
-    if (sz.width && sz.height && sz.width <= 832 && sz.height <= 480) {
+    const fr = parseVideoFrames(promptObj);
+    const lowRes = sz.width > 0 && sz.height > 0 && sz.width <= 832 && sz.height <= 480;
+    const small = fr.frames > 0 && fr.frames <= H3_4060_MAX_SEGMENT;
+    if (lowRes || small) {
+      if (want === '4060') return { instance: '4060', auto_corrected: null };
       if (want === '4070' || want === '5060ti') {
         return { instance: '', auto_corrected: {
-          field: 'target_instance', from: want, to: '(留空，由派卡按空闲顺序)',
-          reason: `低分辨率任务（${sz.width}×${sz.height}）：target 留空才能在两张大卡都占用时派给 4060`
-                + `（4060 实测可跑 832×480 的多段接续链），钉到 4070 会堵死 4060 的接单路径`,
+          field: 'target_instance', from: want, to: '(留空，按交付时间在 4060/大卡之间选)',
+          reason: `${lowRes ? `低分辨率（${sz.width}×${sz.height}）` : `小视频（单段 ${fr.frames} 帧 ≤ ${H3_4060_MAX_SEGMENT}）`}：`
+                + 'target 留空，由派发比较「4060 立刻做」和「等大卡空出来做」谁更早完成再决定',
         } };
       }
       return { instance: want, auto_corrected: null };
@@ -2754,12 +2839,37 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
  *   · 4070：跳过单段帧数超该步数档上限的（会显存换页死锁假死，实测 #329/#351）
  *   · 4060：跳过含 ControlNet 节点的（实测比 5060ti 慢 3~4.7 倍）
  */
-function _pickDispatchCandidate(rows, instance) {
+function _pickDispatchCandidate(rows, instance, ctx = {}) {
   if (instance === '4070') {
     return rows.find((row) => !_hasOverlongH3Segment(row)) || null;
   }
   if (instance === '4060') {
-    return rows.find((row) => !_rowHasControlNet(row)) || null;
+    const now = ctx.now || Date.now();
+    const bigFree = ctx.bigFreeAtMs || {};
+    const bigOnline = ctx.bigGpuOnline || {};
+    for (const row of rows) {
+      if (_rowHasControlNet(row)) continue;
+      if (!_rowIsVideo(row)) return row;           // 图片/TTS/ASR 照常归 4060
+      if (!_videoEligibleFor4060(row)) continue;   // 大视频不归 4060 判断
+      if (String(row.target_instance || '') === '4060') return row;  // 显式指定（测试）
+      // 交付时间优先：4060 立刻做 vs 等大卡空出来再做，谁更早交付
+      const p = _rowPromptObj(row);
+      const est4060 = p ? estimateH3Seconds(p, '4060') : null;
+      if (est4060 == null) continue;
+      const finish4060 = now + est4060 * 1000;
+      let bestBigFinish = Infinity;
+      for (const bi of ['4070', '5060ti']) {
+        if (bigOnline[bi] !== true) continue;           // 离线/未知的大卡不算候选（否则会挡住 4060 接单）
+        const free = Number(bigFree[bi]) || now;
+        const estB = p ? estimateH3Seconds(p, bi) : null;
+        if (estB == null) continue;
+        const fin = free + estB * 1000;
+        if (fin < bestBigFinish) bestBigFinish = fin;
+      }
+      if (bestBigFinish === Infinity || finish4060 < bestBigFinish) return row;
+      // 4060 不会更早 → 不派给它，留给大卡
+    }
+    return null;
   }
   return rows[0];
 }
@@ -2790,14 +2900,12 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
+         -- 视频能否派给本实例：4060 放宽到「小视频/低分辨率/显式指定」，具体是否派由 JS（_pickDispatchCandidate）判断
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
               OR (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
                   AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
-              OR target_instance = '4060')
-         AND NOT (task_kind IN ('video_short','video_long') AND ? = '4060'
-              AND NOT (COALESCE(video_width,0)>0 AND COALESCE(video_width,0)<=832
-                      AND COALESCE(video_height,0)>0 AND COALESCE(video_height,0)<=480)
-              AND NOT (target_instance = '4060'))
+              OR target_instance = '4060'
+              OR ? = '4060')
          -- 4060 的任务分工（2026-12-24 定）：
          --   · 视频任务（video_short/video_long）：4060 忙/离线时**允许** 4070/5060ti 溢出接走
          --     （走 allowOverflow4060=1 那条 OR；4060 空闲时只有 4060 领）
@@ -2822,12 +2930,18 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     // 4070 帧数硬约束（规约第 43 行）：12G 显存装不下 >=277 帧的 H3 段，
     // 会进入 dynamic VRAM loading 换页死锁（实测 #329 假死）。
     // 精确解析工作流过滤，超限的留给 5060ti（16G）接。
-    const r = _pickDispatchCandidate(rows, String(instance || ''));
+    const nowMs = Date.now();
+    let ctx = { now: nowMs };
+    if (String(instance || '') === '4060') {
+      try { ctx.bigFreeAtMs = await _bigGpuFreeAtMs(conn, nowMs); } catch { /* 查不到按 now */ }
+      ctx.bigGpuOnline = info && info.bigGpuOnline ? info.bigGpuOnline : {};
+    }
+    const r = _pickDispatchCandidate(rows, String(instance || ''), ctx);
     if (!r) {
       await conn.commit();
       return null;
     }
-    const now = Date.now();
+    const now = nowMs;
     const attempts = (Number(r.attempts) || 0) + 1;
     await conn.query(
       "UPDATE queue_tasks SET status='locked', worker=?, instance=?, attempts=?, claimed_at=?, updated_at=? WHERE id=?",
