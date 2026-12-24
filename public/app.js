@@ -699,6 +699,10 @@ function gpuBlock(gpu, index) {
   const memPct = gpu.mem_total_mb
     ? Math.min(100, Math.max(0, (gpu.mem_used_mb / gpu.mem_total_mb) * 100))
     : (gpu.mem_pct ?? 0);
+  // 外部渲染进程（Blender）占卡：ComfyUI 队列是空的，但显卡被人用了 —— 不能派活
+  const extBusy = gpu.external_busy
+    ? `<div class="mt-1 text-[11px] text-ios-orange">Blender 渲染占用 · 不派活${(gpu.external_busy_pids || []).length ? ' · PID ' + gpu.external_busy_pids.join(', ') : ''}</div>`
+    : '';
   return `<div class="rounded-xl bg-black/3 dark:bg-white/6 p-2.5">
     <div class="flex items-baseline justify-between gap-2">
       <span class="flex min-w-0 items-baseline gap-1.5 text-[12px] font-medium">
@@ -707,6 +711,7 @@ function gpuBlock(gpu, index) {
       </span>
       <span class="font-mono text-[13px] font-semibold ${tempTone}">${temp}°C</span>
     </div>
+    ${extBusy}
     <div class="mt-1.5 space-y-1.5">
       ${metricRow('利用率', `${gpu.util_pct ?? 0}%`, bar(gpu.util_pct, 'bg-ios-green'))}
       ${metricRow('显存', `${memPct.toFixed(1)}%`,
@@ -768,6 +773,15 @@ function hostCard(machine) {
             : '<p class="text-[12px] text-ios-gray">当前没有正在执行的任务。</p>';
         })()}
       </div>
+
+      <!-- 显卡被外部渲染进程（Blender）占用 → 该实例暂停派活 -->
+      ${(() => {
+        const busyInsts = (machine.comfy || []).filter((c) => c.gpu_busy);
+        if (!busyInsts.length) return '';
+        return `<div class="rounded-lg bg-ios-orange/10 px-2.5 py-1.5 text-[12px] text-ios-orange">
+          ${busyInsts.map((c) => `${esc(shortGpuName(c.name))} 显卡被 Blender 渲染占用，暂停派活`).join(' · ')}
+        </div>`;
+      })()}
 
       <!-- GPU -->
       ${machine.gpus?.length ? `<div>
@@ -941,6 +955,7 @@ function comfyProgressBlock(machine, comfy) {
     <div class="task-top">
       <span class="shrink-0 text-[16px] font-bold" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
       ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
+      ${comfy.gpu_busy ? '<span class="task-meta text-ios-orange">Blender 占用 · 暂停派活</span>' : ''}
       <span class="min-w-0 flex-1 truncate text-[13px] font-medium">${esc(cur?.task_title || '')}</span>
     </div>
     <div class="task-bar"><div style="width:${pct}%"></div></div>

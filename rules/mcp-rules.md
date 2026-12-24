@@ -1,6 +1,6 @@
 ---
-version: 2026.12.24-6
-updated_at: 2026-12-24T11:19:39+08:00
+version: 2026.12.24-7
+updated_at: 2026-12-24T12:26:34+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -50,6 +50,20 @@ updated_at: 2026-12-24T11:19:39+08:00
 - 4060（8G）图片 / TTS / ASR 固定派 4060；8G 跑单张图片（FLUX 等）没问题。
 - image/TTS/ASR serv 固定派 4060，**即使提交方带了 `target_worker` 也会被忽略**（避免旧插件把图片钉到 10600 但 10600 没有 4060 实例而永远卡 pending）；视频任务 `target_instance` 留空由 4070/5060ti 自动接；一般提交不要指定 target_worker / target_instance。
 - **4060 忙/离线时的分工**：**视频任务**（video_short/video_long）允许 4070/5060ti 溢出接走；**图片/TTS/ASR 只能由 4060 完成**（4060 忙时在队列里等，大卡不接）。显式指定 `target_instance=4060` 的视频任务（能力边界测试）在 4060 空闲时只由 4060 领，4060 忙时才可溢出。
+- **显卡被外部渲染进程（Blender）占用 → 该实例不派活**（2026-12-24 定，实测）：
+  - ComfyUI 的队列只看得到自己的任务 —— 同卡上 Blender 在渲染时，ComfyUI 队列是空的，
+    worker 会误判「显卡空闲」→ 两个渲染抢同一张卡显存（4060 8G 尤其容易直接 OOM/假死）。
+  - worker 检测方式（`worker/gpu_busy.py`）：
+    · Windows/WSL：`nvidia-smi.exe --query-compute-apps=gpu_uuid,pid,process_name` 列出进程，
+      按进程名找 blender.exe（**WSL 下 NVML 看不到 Windows 进程，必须走 nvidia-smi.exe**）；
+    · Linux：NVML `nvmlDeviceGetComputeRunningProcesses` / `GraphicsRunningProcesses`（带每进程显存）。
+  - 「在卡上」≠「在渲染」：Blender 只开着 UI 也会留上下文。判定 = 有 Blender 进程 **且**
+    （该卡利用率 ≥30% **或** 每进程显存 ≥512MB **或** 比无 Blender 时的显存基线多占 ≥1GB），
+    再加迟滞（连续命中 2 次才判忙、连续回落 3 次才判空闲）。
+  - 判忙后：worker **不上报闲置**（serv 因此不派活）→ 同时上报 serv（`POST /api/worker/gpu-state`），
+    serv 侧再兜一层拒绝派发；看板显示「Blender 占用」。
+  - 被占用的大卡**不参与**「交付时间优先」比较（它现在接不了，也不排它）→
+    大卡都被 Blender 占着时，小视频可以落到 4060（前提是 4060 自己没被占）。
 - **含 ControlNet 节点的视频不派 4060**：三台卡都装有 26 个 ControlNet 节点，但 4060（8G）跑同类任务比 5060ti 慢 **3~4.7 倍**（实测 124 帧/20 步：4060 47~72 分钟 vs 5060ti 15 分钟、4070 27 分钟），叠加 ControlNet 只会更慢。提交时 serv 会自动把这类任务的 `target_instance` 置空（由 4070/5060ti 接），dispatch/claim 两侧也会在 4060 侧跳过它。
 - 长视频单段帧数硬约束（**帧数 × 步数**联合口径，实测）：**4070 单段上限按采样步数档取**：
 

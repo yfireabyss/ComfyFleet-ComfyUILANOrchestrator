@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 import comfy_restart
+import gpu_busy  # noqa: E402  （Blender 渲染进程占卡检测）
 import inputfiles
 
 _ACTIVE = {}       # instance → {task_id, comfy_prompt_id, port, worker}
@@ -26,6 +27,7 @@ _ACTIVE_AT = {}    # instance → 设置 _ACTIVE 的时刻（残留自愈用）
 _PROMPT_MAP = {}
 _INTERRUPT_AT = {}   # prompt_id → 上次发中断的时间（给重复中断加退避）   # comfy_prompt_id → {task_id, port, instance, worker}
 _CLAIMING = set()
+_SKIP_REASON = {}      # inst -> 最近一次「为什么不派活」的原因（看板/日志用）
 _LOCK = threading.Lock()
 # 重启恢复：comfy_prompt_id → 队列任务的 claimed_at（毫秒）。
 # worker 重启时 task_start 若从 0 重来，ETA 的「全过程平均步速」会严重偏小；
@@ -312,6 +314,20 @@ def claim_and_submit(serv, worker_name, trackers, gpu_info_by_inst=None):
                 continue
         if _tracker_busy(tracker):
             continue
+        # ⚠ ComfyUI 队列空 ≠ 显卡空闲：同一张卡上可能有 Blender 在渲染。
+        # 这种情况**不上报闲置**（serv 收到闲置就会派活过来，两个渲染抢显存，
+        # 8G 的 4060 尤其容易直接 OOM/假死）。
+        try:
+            _busy = gpu_busy.instance_busy(inst, tracker)
+        except Exception:
+            _busy = {"busy": False}
+        if _busy.get("busy"):
+            with _LOCK:
+                _SKIP_REASON[inst] = ("Blender 渲染占用（GPU%s，利用率 %s%%）"
+                                      % (_busy.get("gpu_index"), _busy.get("util_pct")))
+            continue
+        with _LOCK:
+            _SKIP_REASON.pop(inst, None)
         if comfy_restart.is_restarting(inst) or comfy_restart.is_restarting(inst):
             continue
         port = int(cfg.get("port") or 8188)

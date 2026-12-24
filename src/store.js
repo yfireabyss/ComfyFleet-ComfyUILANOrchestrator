@@ -238,6 +238,17 @@ export async function ensureSchema() {
     snapshot LONGTEXT NULL,
     at BIGINT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
+  // 显卡被外部渲染进程（Blender）占用 → worker 上报，serv 据此不派活给这张卡
+  await pool.query(`CREATE TABLE IF NOT EXISTS worker_gpu_state (
+    worker VARCHAR(64) NOT NULL,
+    instance VARCHAR(64) NOT NULL,
+    gpu_index INT NULL,
+    busy TINYINT NOT NULL DEFAULT 0,
+    reason VARCHAR(64) NULL,
+    detail LONGTEXT NULL,
+    at BIGINT NULL,
+    PRIMARY KEY (worker, instance)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(() => {});
   await pool.query(`CREATE TABLE IF NOT EXISTS job_sessions (
     name VARCHAR(64) NOT NULL PRIMARY KEY,
     session_id VARCHAR(128) NOT NULL,
@@ -1500,6 +1511,7 @@ export async function claimQueueTask(worker, instance, opts = {}) {
     if (String(instance || '') === '4060') {
       try { ctx.bigFreeAtMs = await _bigGpuFreeAtMs(conn, nowMs); } catch { /* 查不到按 now */ }
       ctx.bigGpuOnline = opts && opts.bigGpuOnline ? opts.bigGpuOnline : {};
+      ctx.bigGpuBusy = opts && opts.bigGpuBusy ? opts.bigGpuBusy : {};
     }
     const r = _pickDispatchCandidate(rows, String(instance || ''), ctx);
     if (!r) {
@@ -2591,6 +2603,67 @@ export async function workerIdleReport(worker, info) {
 }
 
 /**
+ * 记录 worker 上报的「某实例对应显卡是否被外部渲染进程（Blender）占用」。
+ * @param {string} worker
+ * @param {Array<{instance,gpu_index,busy,reason,pids,names,util_pct}>} items
+ */
+export async function recordWorkerGpuStates(worker, items) {
+  const wk = String(worker || '');
+  if (!wk || !Array.isArray(items)) return [];
+  const at = Date.now();
+  const out = [];
+  for (const it of items) {
+    const inst = String(it?.instance || '');
+    if (!inst) continue;
+    const busy = it?.busy ? 1 : 0;
+    const reason = String(it?.reason || '').slice(0, 64);
+    const detail = JSON.stringify({
+      pids: it?.pids || [], names: it?.names || [], util_pct: it?.util_pct ?? null,
+    });
+    try {
+      await pool.query(
+        `INSERT INTO worker_gpu_state (worker, instance, gpu_index, busy, reason, detail, at)
+         VALUES (?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE gpu_index=VALUES(gpu_index), busy=VALUES(busy),
+           reason=VALUES(reason), detail=VALUES(detail), at=VALUES(at)`,
+        [wk, inst, it?.gpu_index != null ? Number(it.gpu_index) : null, busy, reason, detail, at]);
+      out.push({ instance: inst, busy: !!busy, reason });
+    } catch { /* 单条失败不挡其他 */ }
+  }
+  return out;
+}
+
+/** 读某 worker 各实例的显卡占用状态：{instance: {busy, reason, ...}}。 */
+export async function workerGpuStates(worker) {
+  try {
+    const [rows] = await pool.query(
+      'SELECT instance, gpu_index, busy, reason, detail, at FROM worker_gpu_state WHERE worker=?',
+      [String(worker || '')]);
+    const out = {};
+    for (const r of rows || []) {
+      let detail = {};
+      try { detail = JSON.parse(r.detail || '{}'); } catch { detail = {}; }
+      out[String(r.instance)] = {
+        busy: !!r.busy, reason: r.reason || '', gpu_index: r.gpu_index,
+        at: Number(r.at || 0), ...detail,
+      };
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/** 某 worker 的某实例，显卡是否被外部渲染进程占用（忙）。 */
+export async function workerGpuBusy(worker, instance) {
+  const states = await workerGpuStates(worker);
+  const st = states[String(instance || '')];
+  if (!st || !st.busy) return false;
+  // 状态过期（worker 崩了/网络断了没更新）→ 不当作忙，避免整台机器卡死
+  const age = Date.now() - (Number(st.at) || 0);
+  if (age > 120000) return false;
+  return true;
+}
+
+/**
  * 服务端为「上报了闲置 GPU 的 worker/实例」匹配并锁定一个任务（推送式，不再由 worker 主动 claim）。
  * 匹配依据：worker 声明的 capabilities.kinds + 本次上报的显存规格（vram_gb）+ 任务派卡规则：
  *   · task_kind 必须在 worker 能力范围内
@@ -2872,6 +2945,7 @@ function _pickDispatchCandidate(rows, instance, ctx = {}) {
       let bestBigFinish = Infinity;
       for (const bi of ['4070', '5060ti']) {
         if (bigOnline[bi] !== true) continue;           // 离线/未知的大卡不算候选（否则会挡住 4060 接单）
+        if (ctx.bigGpuBusy && ctx.bigGpuBusy[bi]) continue;  // 被 Blender 等外部渲染占着 → 现在接不了，也不排它
         const free = Number(bigFree[bi]) || now;
         const estB = p ? estimateH3Seconds(p, bi) : null;
         if (estB == null) continue;
@@ -2947,6 +3021,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
     if (String(instance || '') === '4060') {
       try { ctx.bigFreeAtMs = await _bigGpuFreeAtMs(conn, nowMs); } catch { /* 查不到按 now */ }
       ctx.bigGpuOnline = info && info.bigGpuOnline ? info.bigGpuOnline : {};
+      ctx.bigGpuBusy = info && info.bigGpuBusy ? info.bigGpuBusy : {};
     }
     const r = _pickDispatchCandidate(rows, String(instance || ''), ctx);
     if (!r) {

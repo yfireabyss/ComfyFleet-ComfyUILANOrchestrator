@@ -257,6 +257,21 @@ function _bigGpuOnlineMap() {
   return out;
 }
 
+/** 大卡是否被外部渲染进程（Blender）占用：{4070: bool, 5060ti: bool}。 */
+function _bigGpuBusyMap() {
+  const out = {};
+  const BIG = ['4070', '5060ti'];
+  for (const m of monitor.machines || []) {
+    const d = monitor.latest?.get?.(m.name);
+    for (const c of (d && d.comfy) || []) {
+      const nm = String((c && c.name) || '');
+      if (!BIG.includes(nm)) continue;
+      out[nm] = !!c.gpu_busy;
+    }
+  }
+  return out;
+}
+
 /** 4060 空闲/在线时，大卡不接它的短任务；4060 忙或离线时才允许溢出。 */
 function _allowOverflow4060(instNow) {
   if (!instNow || instNow === '4060') return 0;
@@ -285,6 +300,7 @@ function _hasIdleBigGpu() {
     for (const c of (d && d.comfy) || []) {
       if (!c || !BIG.includes(String(c.name || ''))) continue;
       if (c.online === false) continue;                     // 离线的大卡不算空闲
+      if (c.gpu_busy) continue;                            // 显卡被 Blender 等外部渲染占着 → 不算空闲
       const busy = (c.queue_running?.length || 0) + (c.queue_pending?.length || 0) > 0;
       if (!busy) return true;                               // 有一张大卡空闲
     }
@@ -1880,6 +1896,20 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, results: out,
       hint: '已触发各 worker 重新探测 /object_info；稍候再查 get_object_info 看 sha256 是否变化' });
   }
+  // worker 上报「某实例的显卡被 Blender 等外部渲染进程占用」→ 记录下来，派单时避开这张卡
+  if (route === '/api/worker/gpu-state' && req.method === 'POST') {
+    const b = await readBody(req);
+    const worker = String(b?.worker || '').trim();
+    const items = Array.isArray(b?.items) ? b.items : [];
+    if (!worker) return sendJson(res, 400, { ok: false, error: '缺少 worker' });
+    try {
+      const saved = await taskStore.recordWorkerGpuStates(worker, items);
+      const busyList = saved.filter((x) => x.busy).map((x) => `${x.instance}(${x.reason || 'busy'})`);
+      return sendJson(res, 200, { ok: true, saved: saved.length, busy: busyList });
+    } catch (err) {
+      return sendJson(res, 500, { error: `记录显卡占用状态失败：${String(err)}` });
+    }
+  }
   if (route === '/api/worker/queue-claim' && req.method === 'POST') {
     const b = await readBody(req);
     try {
@@ -1900,10 +1930,15 @@ async function handleApi(req, res, url) {
         allowOverflow4060 = (!online4060 || busy4060) ? 1 : 0;
       }
       const inst = String(b?.instance || '');
+      // 显卡被外部渲染进程（Blender）占用 → 不派活（worker 侧也会拦，这里是兜底）
+      if (await taskStore.workerGpuBusy(b?.worker || '', inst)) {
+        return sendJson(res, 200, { task: null, gpu_busy: true, reason: '显卡被外部渲染进程占用' });
+      }
       // 视频派不派给 4060 改由「交付时间优先」的 ETA 比较决定（见 store._pickDispatchCandidate）
       const excludeVideoKinds = false;
       const bigGpuOnline = _bigGpuOnlineMap();
-      const task = await taskStore.claimQueueTask(b?.worker || '', inst, { allowOverflow4060, excludeVideoKinds, bigGpuOnline });
+      const bigGpuBusy = _bigGpuBusyMap();
+      const task = await taskStore.claimQueueTask(b?.worker || '', inst, { allowOverflow4060, excludeVideoKinds, bigGpuOnline, bigGpuBusy });
       if (!task) return sendJson(res, 200, { task: null });
       // 参考素材附件：直接取任务记录里的 attachments（上传时已登记），worker 领到后拉取到本机 input 目录
       return sendJson(res, 200, { task: { id: task.id, prompt: task.prompt, prompt_json: task.prompt_json,
@@ -1927,14 +1962,20 @@ async function handleApi(req, res, url) {
     } catch { /* 上报记录失败不挡派发 */ }
     let task = null;
     try {
+      // 显卡被外部渲染进程（Blender）占用 → 不派活（worker 侧也会拦，这里是兜底）
+      if (await taskStore.workerGpuBusy(worker, inst)) {
+        return sendJson(res, 200, { ok: true, task: null, gpu_busy: true, reason: '显卡被外部渲染进程占用' });
+      }
       // 视频派不派给 4060 改由「交付时间优先」的 ETA 比较决定（见 store._pickDispatchCandidate）
       const excludeVideoKinds = false;
       const bigGpuOnline = _bigGpuOnlineMap();
+      const bigGpuBusy = _bigGpuBusyMap();
       task = await taskStore.dispatchTaskToIdle(worker, inst, {
         gpu_model: gpuModel, vram_gb: vramGb,
         allowOverflow4060: _allowOverflow4060(inst),
         excludeVideoKinds,
         bigGpuOnline,
+        bigGpuBusy,
       });
     } catch (err) { return sendJson(res, 500, { ok: false, error: `派发失败：${String(err)}` }); }
     if (!task) return sendJson(res, 200, { ok: true, task: null });

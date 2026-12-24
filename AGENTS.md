@@ -200,6 +200,32 @@ GPU 利用率 100% 但功耗只有 **44W**（200W 上限的 22%）、ComfyUI 日
 **改阈值前先跑数据**：`SELECT status, prompt_json FROM queue_tasks WHERE instance='4070'`，
 按 `parseVideoSteps()` 档位统计 verified 的最大段长（别凭一次实测就定全局阈值 —— 12 步档就是这么漏掉的）。
 
+### 外部渲染进程（Blender）占卡 → 该实例不派活（2026-12-24 定，实测）
+
+**问题**：ComfyUI 队列只看得到自己的任务。同卡上 Blender 在渲染时 ComfyUI 队列是空的，
+worker 会误判「显卡空闲」→ 派活过来 → 两个渲染抢显存（4060 8G 容易直接 OOM/假死）。
+
+**代码落点**：
+
+| 内容 | 位置 |
+|---|---|
+| 占卡检测（进程表 + 判定 + 迟滞） | `worker/gpu_busy.py` |
+| 采集循环里挂进程表/占卡状态 | `worker/monitor.py`（`_attach_gpu_processes` / `report_gpu_busy_state`） |
+| 派单前判忙（不上报闲置） | `worker/task_queue.py`（`claim_and_submit`） |
+| serv 记录 + 拒绝派发 | `src/store.js`（`recordWorkerGpuStates` / `workerGpuBusy`）+ `src/server.js`（`/api/worker/gpu-state`） |
+| ETA 比较里排除被占用的大卡 | `src/store.js`（`_pickDispatchCandidate` 的 `bigGpuBusy`） |
+| 单元测试 | `tests/gpu-busy-test.py` |
+
+**三条容易踩的坑**：
+
+1. **WSL 下 NVML 看不到 Windows 进程** —— dsh-host 实测 NVML 只列出 1 个 WSL 进程，
+   而 `nvidia-smi.exe --query-compute-apps=gpu_uuid,pid,process_name` 能列出全部 Windows 进程。
+   WSL 必须走 nvidia-smi.exe（`worker/gpu_busy.py` 的 `_is_wsl()`）。
+2. **Windows/WDDM 不给每进程显存**（`used_gpu_memory` 显示 `[N/A]`）——
+   只能靠「该卡利用率」+「比无 Blender 时的显存基线多占多少」两个信号。
+3. **Blender 只开着 UI 也会在卡上留上下文** —— 看到 blender.exe 就判忙会把整张卡闲置掉，
+   必须叠加利用率/显存判据，并且加迟滞（连续命中 2 次才判忙、连续回落 3 次才判空闲）。
+
 ---
 
 ## 四、测试要求

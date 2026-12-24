@@ -42,6 +42,7 @@ import collectors  # noqa: E402
 import comfy_restart
 import deterministic_fix  # noqa: E402
 import comfy_watch  # noqa: E402
+import gpu_busy  # noqa: E402  （Blender 渲染进程占卡检测）
 import task_queue  # noqa: E402
 import host_history  # noqa: E402
 import updater  # noqa: E402
@@ -332,6 +333,61 @@ def report_comfy_queues():
         _LAST_QUEUE_SIG["sig"] = sig
     except Exception as exc:
         print(f"[worker] 上报显卡队列失败: {exc}", flush=True)
+
+
+_LAST_GPU_BUSY_SIG = {"sig": ""}
+
+
+def report_gpu_busy_state():
+    """把「本机哪张卡被 Blender 渲染进程占着」上报 serv。
+
+    serv 收到后：
+      · 不给这张卡派活（ComfyUI 队列是空的也不能派 —— 显存会被抢）
+      · 看板显示「Blender 占用」
+
+    只在状态变化时上报（避免每 3 秒重复发同一份）。
+    """
+    url = (STATE.get("serv_url") or "").rstrip("/")
+    if not url:
+        return
+    items = []
+    for t in TRACKERS:
+        inst = getattr(t, "name", "")
+        if not inst:
+            continue
+        try:
+            idx = t._gpu_index_for_instance()
+        except Exception:
+            idx = None
+        if idx is None:
+            items.append({"instance": inst, "gpu_index": None, "busy": False, "reason": ""})
+            continue
+        hit = (gpu_busy.busy_map() or {}).get(idx)
+        items.append({
+            "instance": inst,
+            "gpu_index": idx,
+            "busy": bool(hit and hit.get("busy")),
+            "reason": (hit or {}).get("reason") or "",
+            "pids": (hit or {}).get("pids") or [],
+            "names": (hit or {}).get("names") or [],
+            "util_pct": (hit or {}).get("util_pct"),
+        })
+    sig = json.dumps(items, sort_keys=True, ensure_ascii=False)
+    if sig == _LAST_GPU_BUSY_SIG["sig"]:
+        return
+    try:
+        body = json.dumps({"worker": STATE.get("name", ""), "items": items},
+                          ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url + "/api/worker/gpu-state", data=body,
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
+        _LAST_GPU_BUSY_SIG["sig"] = sig
+    except Exception as exc:
+        print(f"[worker] 上报显卡占用状态失败: {exc}", flush=True)
+
+
 TRACKERS = []
 
 # ── ComfyUI 输入目录与参考素材（复用 inputfiles 模块，worker 启动时做可写检查）──
@@ -425,6 +481,44 @@ def _host_snapshot():
 
 def _gpu_snapshot():
     return GPU_CACHE["value"] or []
+
+
+def _comfy_snapshots():
+    """各 ComfyUI 实例的快照 + 该实例对应显卡的外部占用情况（Blender 渲染等）。"""
+    busy = gpu_busy.busy_map()
+    out = []
+    for t in TRACKERS:
+        snap = t.snapshot()
+        idx = None
+        try:
+            idx = t._gpu_index_for_instance()
+        except Exception:
+            idx = None
+        hit = (busy or {}).get(idx) if idx is not None else None
+        snap["gpu_index"] = idx
+        snap["gpu_busy"] = bool(hit and hit.get("busy"))
+        if hit:
+            snap["gpu_busy_reason"] = hit.get("reason") or ""
+            snap["gpu_busy_pids"] = hit.get("pids") or []
+            snap["gpu_busy_names"] = hit.get("names") or []
+        out.append(snap)
+    return out
+
+
+def _attach_gpu_processes(gpus):
+    """把进程表挂到每张卡的快照上（看板能看出「这张卡上有 Blender 在跑」）。"""
+    procs = gpu_busy.processes_snapshot()
+    busy = gpu_busy.busy_map()
+    for i, g in enumerate(gpus or []):
+        if not isinstance(g, dict):
+            continue
+        g["procs"] = procs.get(i) or []
+        hit = busy.get(i)
+        g["external_busy"] = bool(hit and hit.get("busy"))
+        if hit:
+            g["external_busy_reason"] = hit.get("reason") or ""
+            g["external_busy_pids"] = hit.get("pids") or []
+    return gpus
 
 
 
@@ -597,6 +691,13 @@ def _refresh_loop():
             GPU_CACHE["at"] = time.time()
         except Exception as exc:
             print(f"[worker] GPU 采集失败: {exc}", flush=True)
+        # 显卡上有没有别的渲染进程（Blender）在占卡 —— ComfyUI 队列看不出来，
+        # 不检测就会在两张渲染抢同一张卡时继续派活（8G 的 4060 尤其容易爆显存）。
+        try:
+            gpu_busy.collect(GPU_CACHE.get("value") or [])
+            _attach_gpu_processes(GPU_CACHE.get("value") or [])
+        except Exception as exc:
+            print(f"[worker] Blender 占卡检测失败: {exc}", flush=True)
 
         # 主机状态写进当前小时的日志文件（每小时一个文件，7 天循环）
         try:
@@ -632,6 +733,8 @@ def _refresh_loop():
                       f"{traceback.format_exc()[:500]}", flush=True)
         # 把显卡 ComfyUI 的任务队列上报 serv（去重，已存在丢弃）
         report_comfy_queues()
+        # 显卡被外部渲染进程（Blender）占用 → 上报 serv（serv 据此不派活给这张卡）
+        report_gpu_busy_state()
         # 领取并执行 serv 下发的 ComfyUI 重启指令（web 提交的申请）
         comfy_restart.poll_commands(STATE.get("serv_url") or "", STATE.get("name") or "")
         # 端口守护：ComfyUI 端口没在监听 → 上报 serv → 自动拉起（最多 3 次）→ 失败发修复请求
@@ -783,7 +886,7 @@ def metrics():
         "name": STATE["name"],
         "host": _host_snapshot(),
         "gpus": _gpu_snapshot(),
-        "comfy": [t.snapshot() for t in TRACKERS],
+        "comfy": _comfy_snapshots(),
     }
 
 

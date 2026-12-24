@@ -263,12 +263,21 @@ export class MonitorStore {
         mem_used_mb: g.mem_used_mb, mem_total_mb: g.mem_total_mb,
         power_w: g.power_w, power_limit_w: g.power_limit_w,
         clock_sm_mhz: g.clock_sm_mhz, fan_pct: g.fan_pct,
+        // 外部渲染进程（Blender）占卡的情况：进程表 + 是否在渲染
+        procs: g.procs || [],
+        external_busy: !!g.external_busy,
+        external_busy_reason: g.external_busy_reason || '',
+        external_busy_pids: g.external_busy_pids || [],
       })),
       // 字段名要和完整快照（/api/machines/:name）保持一致 ——
       // 前端会把摘要与完整快照合并，如果两边字段名不同，
       // 完整快照请求失败时会静默退化成读不到队列数（显示 0）。
       comfy: comfy.map((c) => ({
         name: c.name, online: c.online,
+        // 显卡被外部渲染进程（Blender）占用 → 队列空着也不能派活
+        gpu_busy: !!c.gpu_busy,
+        gpu_busy_reason: c.gpu_busy_reason || '',
+        gpu_busy_pids: c.gpu_busy_pids || [],
         queue_running: c.queue_running || [],
         queue_pending: c.queue_pending || [],
         // 兼容旧字段
