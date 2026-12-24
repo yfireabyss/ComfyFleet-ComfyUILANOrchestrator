@@ -1419,7 +1419,14 @@ export async function createQueueTask(p) {
     target_instance: targetInst, blender_dir: blenderDir, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
 }
 
-export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
+/** 列表查询的轻量列集：不含 prompt_json（工作流 JSON，单条约 30~70KB）。 */
+const QUEUE_LIST_COLS = `id, worker, instance, target_worker, target_instance, status, attempts, max_attempts,
+  comfy_prompt_id, conversation_id, source, message, error, artifacts, created_at, claimed_at, produced_at,
+  verified_at, finished_at, updated_at, wake_status, wake_detail, woken_at, cancelled_at, title,
+  linked_job_id, task_uid, task_no, task_kind, attachments, conversation_title, video_width, video_height,
+  blender_dir`;
+
+export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '', includePrompt = false) {
   // 上限 300：前端固定请求 limit=200，而队列条数已 291 —— 原来的 100 上限
   // 会把排序靠后的 withdrawn（已撤回）任务整个挤出页面，用户永远看不到「已撤回」标记。
   const lim = Math.min(300, Math.max(1, Number(limit) || 20));
@@ -1444,8 +1451,11 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
   const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM queue_tasks ${where}`, args);
   // 排序：进行中 → 排队（待领取）→ 已产出待校验 → 失败 → 已完成 → 已取消；同状态内新任务在前
+  // 默认不查 prompt_json：列表页每 3 秒轮询一次，200 条 × ~35KB 工作流 = 7.4MB/次（实测 4 秒/次），
+  // 前端队列页完全不使用 prompt；只有显式 include_prompt=1（如 MCP list_tasks(include_prompt=true)）才带。
+  const cols = includePrompt ? '*' : QUEUE_LIST_COLS + ', NULL AS prompt_json';
   const [rows] = await pool.query(
-    `SELECT * FROM queue_tasks ${where}
+    `SELECT ${cols} FROM queue_tasks ${where}
      ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed',
                     'withdrawn', 'cancelled', 'verified', 'deleted'), id DESC
      LIMIT ? OFFSET ?`, [...args, lim, off]);

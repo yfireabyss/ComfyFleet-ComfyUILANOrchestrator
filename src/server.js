@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { exec } from 'node:child_process';
 
 import { clientFor, ComfyClient } from './client.js';
@@ -323,7 +324,18 @@ function artifactDirName(t) {
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  // 队列列表等服务端 JSON 可能很大（几百 KB~MB）：浏览器声明支持 gzip 时压缩后再发。
+  // 实测 /api/queue-tasks?limit=200 原文 7.4MB → gzip 后约 0.97MB；配合列表瘦身降到几十 KB。
+  const head = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (text.length > 1024 && /\bgzip\b/i.test(String((res.req && res.req.headers && res.req.headers['accept-encoding']) || ''))) {
+    const gz = zlib.gzipSync(Buffer.from(text, 'utf8'), { level: 6 });
+    head['Content-Encoding'] = 'gzip';
+    head['Vary'] = 'Accept-Encoding';
+    res.writeHead(status, head);
+    res.end(gz);
+    return;
+  }
+  res.writeHead(status, head);
   res.end(text);
 }
 
@@ -1545,12 +1557,14 @@ async function handleApi(req, res, url) {
   if (route === '/api/queue-tasks' && req.method === 'GET') {
     const u = new URL(req.url, 'http://x');
     try {
+      const _incP = u.searchParams.get('include_prompt') === '1' || u.searchParams.get('include_prompt') === 'true';
       const r = await taskStore.listQueueTasks(
         u.searchParams.get('limit') || 20, u.searchParams.get('status') || '',
         u.searchParams.get('offset') || 0,
         u.searchParams.get('date_from') || '', u.searchParams.get('date_to') || '',
-        u.searchParams.get('date') || '');
-      return sendJson(res, 200, { tasks: r.tasks, total: r.total });
+        u.searchParams.get('date') || '', _incP);
+      // 列表默认不带 prompt（工作流 JSON 单条几十 KB）；需要时显式 include_prompt=1
+      return sendJson(res, 200, { tasks: r.tasks, total: r.total, prompt_included: _incP });
     } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }
   }
   // 独立预检：只检测不入库（MCP validate_workflow 用）。agent 构建/改完工作流后先调用，修好再提交。

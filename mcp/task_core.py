@@ -1629,9 +1629,13 @@ def _call_tool(name, args):
             rd["cached"] = True
             return _tool_result(json.dumps(rd, ensure_ascii=False))
         if name == "list_tasks":
-            q = urllib.parse.urlencode({"limit": args.get("limit") or 20, "status": args.get("status") or ""})
-            data = _serv("GET", f"/api/queue-tasks?{q}")
             inc = args.get("include_prompt") is True
+            _q = {"limit": args.get("limit") or 20, "status": args.get("status") or ""}
+            # serv 列表默认不带 prompt（工作流 JSON）——真正需要时显式要
+            if inc:
+                _q["include_prompt"] = "1"
+            q = urllib.parse.urlencode(_q)
+            data = _serv("GET", f"/api/queue-tasks?{q}")
             data["tasks"] = [_sanitize_queue_task(t, inc) for t in (data.get("tasks") or [])]
             if not inc:
                 data["hint"] = ("默认不含 prompt（工作流 JSON）—— 单条 prompt 几十 KB，"

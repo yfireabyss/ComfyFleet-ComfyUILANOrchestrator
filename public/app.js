@@ -1630,6 +1630,14 @@ async function loadQueueTasks() {
     ]);
     state.queueTasks = (qd.tasks || []).filter((t) => inRange(t.created_at));
     state.queueJobs = (jd.jobs || []).filter((j) => inRange(j.created_at));
+    // 数据没变就不重绘：3 秒心跳每次都替换 innerHTML 会让页面闪一下、滚动位置和按钮焦点丢失。
+    const sig = JSON.stringify([
+      (state.queueTasks || []).map((t) => [t.id, t.status, t.attempts, t.message, t.error, t.updated_at, (t.artifacts || []).length]),
+      (state.queueJobs || []).map((j) => [j.id, j.status, j.updated_at, j.result]),
+      state.queuePage, state.expandedQueue.size, state.queueLimit, state.queueDateFrom, state.queueDateTo,
+    ]);
+    if (sig === state._queueRenderSig) return;
+    state._queueRenderSig = sig;
     renderQueueTasks();
   } catch { /* ignore */ }
 }
