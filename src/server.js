@@ -224,6 +224,9 @@ async function enrichMachineWithServEta(data) {
         cur.task_title = wn ? `未走队列 · ${wn}` : '未走队列';
       }
     }
+    // 进度停滞（疑似显存换页假死）：不再按假进度算 ETA，
+    // 否则界面会显示「预计完成 18:11」而任务其实一小时没动。
+    if (cur && cur.progress_stalled) { c.eta = null; continue; }
     const raw = c && c.eta_raw;
     if (!raw) continue;
     try {

@@ -110,6 +110,9 @@ DEFAULT_PHASE_SECONDS = {
 # 没有专门先验的阶段（控制项、参数处理等）按每个节点 1 秒粗算。
 # 宁可给个粗略的数，也不要漏算 —— 漏掉几十个节点会让 ETA 严重偏小。
 DEFAULT_OTHER_SECONDS = 1.0
+# 进度多久没动就标「停滞」：正常采样时每步最多 1~3 分钟（H3 12 步实测 86~132 秒/步），
+# 模型加载最多两三分钟；超过 10 分钟毫无进展基本就是显存换页死锁。
+STALL_SECONDS = int(os.environ.get("CF_STALL_SECONDS") or 600)
 
 SAMPLER_CLASSES = ("KSampler", "SamplerCustom", "KSamplerAdvanced", "KSamplerSelect",
                    "SamplerCustomAdvanced")
@@ -216,6 +219,12 @@ class ComfyTracker:
         # 活跃任务起点落盘文件（跨版本重启恢复用；monitor 启动时设置）
         self.active_task_state_path = None
         self._poll_per_step = 0.0      # 轮询模式下估算出的每步耗时
+        # 最近一次「看到进展」的时刻（节点切换 / 采样步前进 / tqdm 进度行变化）。
+        # 用来识别「任务还挂在队列里，但进度早就停住了」的假死：
+        # 实测 2026-12-24 #380 在 4070 上 GPU 100%、功耗 44W，日志停在
+        # 「0/4 Model Initializing」一小时，看板却只显示「执行中 · 已用 1h+」。
+        self._progress_at = 0
+        self._live_done = None
         # 从 /internal/logs 的 tqdm 行解析出的**当前任务实测采样进度与步速**
         # （外部提交的任务收不到 WS progress，这是唯一的实测入口）
         self._live_sampling = None
@@ -342,6 +351,8 @@ class ComfyTracker:
             self._poll_sampling_start = 0
             self._tracked_prompt_id = ""
             self._live_sampling = None
+            self._progress_at = 0
+            self._live_done = None
 
         # 运行中的任务，队列里带着完整的 prompt 图 —— 靠它知道总共多少节点、
         # 哪些是采样节点，才能预测还要多久。
@@ -407,6 +418,8 @@ class ComfyTracker:
                 self._poll_node_index = 0
                 self._poll_phase_start = 0
                 self._live_sampling = None
+                self._progress_at = 0
+                self._live_done = None
                 # ⚠ 采样进度**不清零** ——
                 # H3 这类分段生成会连续提交好几个 prompt，
                 # 每个 prompt 是一个独立任务但属于同一件作品。
@@ -420,12 +433,29 @@ class ComfyTracker:
                         # （实测：4070 新任务显示 160/160 步 99%，其实是 5060ti 的进度）
                         self.current = None
                         self._poll_phase_start = 0
+                        self._progress_at = 0
+                        self._live_done = None
                 if recover_from:
                     # 重启恢复：起点接回落盘日志里的开工时刻（不能从 0 重来）
                     self._poll_phase_start = recover_from
                     self._poll_sampling_start = recover_from
+                    self._progress_at = int(time.time() * 1000)
                     self._recovered = True
                     _log(f"已恢复对运行中任务的追踪（起点 {int((time.time() * 1000 - recover_from) / 1000)} 秒前）", self.name)
+
+        # WS 的 executing 事件可能早于本轮 /queue 拉到 prompt 图 ——
+        # 那时 _class_of() 查不到节点，class_type 会留空、阶段退化成「执行中」。
+        # 之后任务不再发事件（卡死时尤其如此），这个空值就一直补不回来。
+        # 每轮用队列里的图兜底回填，保证阶段名与采样标注是对的。
+        if self.current is not None:
+            with self.lock:
+                _ct = str(self.current.get("class_type") or "")
+                if not _ct and self.current.get("node") is not None:
+                    _ct2 = self._class_of(self.current.get("node"))
+                    if _ct2:
+                        self.current["class_type"] = _ct2
+                        self.current["phase"] = phase_for(_ct2)
+                        self._mark_sampler()
 
         self._refresh_live_sampling()
         self._boot_pending = False
@@ -537,6 +567,9 @@ class ComfyTracker:
                     rate = value if rm.group(2) == "s/it" else (1.0 / value)
 
         done_steps, at_ms = samples[-1]
+        if done_steps != self._live_done:
+            self._live_done = done_steps
+            self._mark_progress()
         self._live_sampling = {
             "at": at_ms,
             "done": done_steps,
@@ -805,6 +838,8 @@ class ComfyTracker:
                 self.task_graph = dict(self.graph)
                 self.task_fingerprint = self.fingerprint
                 self._last_prompt_id = prompt_id or ""
+                self._mark_progress()
+                self._live_done = None
                 self.current = {
                     "prompt_id": prompt_id,
                     "node": None,
@@ -866,6 +901,8 @@ class ComfyTracker:
                     self.current["node"] = node
                     self.current["class_type"] = class_type
                     self.current["phase"] = phase_for(class_type)
+                    if class_type:
+                        self._mark_progress()
                     self._mark_sampler()
                     # 第一次进入采样节点，记下采样开始的时刻
                     if not self.sampling_start and any(
@@ -905,6 +942,7 @@ class ComfyTracker:
                     # 这是 ETA 精确估算的关键
                     if not self.step_times or self.step_times[-1]["step"] != _step_for_times:
                         self.step_times.append({"step": _step_for_times, "at": int(time.time() * 1000)})
+                        self._mark_progress()
                 if node is not None:
                     class_type = self._class_of(node)
                     if class_type:
@@ -1151,8 +1189,11 @@ class ComfyTracker:
 
         精度不如 WS 事件，但比什么都不显示强，而且随着历史积累会越来越准。
         """
-        if self.current is not None and not self.current.get("estimated"):
+        if (self.current is not None and not self.current.get("estimated")
+                and str(self.current.get("class_type") or "")):
             return  # WS 在精确跟踪，不插手
+        # 注意：class_type 为空说明 WS 事件来得比图早（或图没拉到），
+        # 这种「挂着但阶段不明」的状态不算精确跟踪，必须让兜底逻辑接手。
         # estimated 模式下要**继续更新**当前阶段 ——
         # 第一次判定时 GPU 可能还没忙，之后就再也不更新了，
         # 阶段会一直停在「加载模型」，ETA 也就不递减。
@@ -1221,6 +1262,8 @@ class ComfyTracker:
             percent = probe.get("percent")
 
         if self.current is None or self.current.get("phase") != shown_phase:
+            # 阶段变了 = 任务在往前走，记一次进展
+            self._mark_progress(now)
             self.current = {
                 "prompt_id": self._last_prompt_id,
                 "node": current_id,
@@ -1441,9 +1484,17 @@ class ComfyTracker:
         self._poll_sampling_start = start
         self._poll_phase_start = start
         self._live_sampling = None
+        # 恢复时从「现在」开始计停滞：重启前有没有进展我们并不知道，
+        # 用任务起点会一上来就报停滞（实际只是 worker 刚重启）
+        self._progress_at = now
+        self._live_done = None
         self._recovered = True
         _log(f"已恢复对运行中任务的追踪（起点 {int((now - start) / 1000)} 秒前）", self.name)
         return True
+
+    def _mark_progress(self, at=None):
+        """记一次「观察到进展」的时刻（调用方持锁或不需要锁时都可调用）。"""
+        self._progress_at = int(at if at is not None else time.time() * 1000)
 
     def _close_last_node(self, at):
         """闭合时间线里最后一个还没结束的节点。"""
@@ -1897,8 +1948,17 @@ class ComfyTracker:
         with self.lock:
             current = dict(self.current) if self.current else None
         if current:
-            current["elapsed_s"] = int((time.time() * 1000 - current["since"]) / 1000)
+            _now_ms = int(time.time() * 1000)
+            current["elapsed_s"] = int((_now_ms - current["since"]) / 1000)
             current["class_type"] = current.get("class_type") or ""
+            # 进度停滞检测：距上次观察到进展（节点切换 / 采样步前进 / tqdm 行变化）
+            # 已过去多久。长时间不动 + 任务仍在队列 = 疑似显存换页假死
+            # （实测 #380：GPU 100%/功耗 44W，日志停一小时，界面只显示「执行中」）。
+            _stall_s = 0
+            if self._progress_at:
+                _stall_s = max(0, int((_now_ms - self._progress_at) / 1000))
+            current["no_progress_s"] = _stall_s
+            current["progress_stalled"] = _stall_s >= STALL_SECONDS
 
         # ⚠ ComfyUI 连不上时，current / queue 是**上次连上时缓存的旧数据**。
         # 不能对外报成「正在执行」—— 实测 4070 的 ComfyUI 进程挂了

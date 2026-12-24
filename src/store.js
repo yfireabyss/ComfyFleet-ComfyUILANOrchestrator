@@ -2776,18 +2776,83 @@ export function h3MaxSegmentForSteps(steps) {
   return 243;                    // 25 步以上：保守用 243（实测 verified 只到 124）
 }
 
+/**
+ * 4070 单段上限还要看**工作流形态**：`ref_videos`（参考视频输入）+ 多段掩码续接链
+ * 比「纯参考图/单段」多驻留一份参考视频 latent 与续接上下文，安全线明显更低。
+ *
+ * 实测（serv 库 4070 全量 H3 任务）：
+ *   · #379 5 段 × 141 帧、4 步 turbo、带 ref_videos → verified（约 44 分钟）
+ *   · #380 同结构 5 段 × 192 帧、4 步 turbo、带 ref_videos → 假死
+ *     （GPU 100%/功耗 44W，日志停在 0/4 Model Initializing 近 3 小时）
+ *   · #338 3 段、单段 209 帧、4 步 turbo、无 ref_videos → verified
+ *   · #254/#257/#259/#260 12 段 × 277 帧 → 低分辨率 832×480 且无 turbo，不是同档位样本
+ * 所以「277 帧」那条只适用于低分辨率 / 无参考视频的档位，不能套到参考视频链上。
+ */
+export const H3_4070_MAX_SEGMENT_REFVIDEO = 158;   // 带参考视频（ref_videos）的 H3 工作流
+
+/** 工作流里有没有参考视频输入（ref_videos 系列键）。 */
+export function hasRefVideoInput(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return false;
+  for (const n of Object.values(promptObj)) {
+    const ins = (n && n.inputs) || {};
+    if (Object.keys(ins).some((k) => k.startsWith('ref_videos'))) return true;
+  }
+  return false;
+}
+
+/** 工作流是不是多段掩码续接链（≥3 段 + 有 GeneratedAVMaskedContext）。 */
+export function isMaskedContinuationChain(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return false;
+  let segs = 0;
+  let masks = 0;
+  for (const n of Object.values(promptObj)) {
+    if (!n || typeof n !== 'object') continue;
+    if (n.class_type === 'MiniMaxH3ReferenceToVideo') segs += 1;
+    if (String(n.class_type || '').includes('GeneratedAVMaskedContext')) masks += 1;
+  }
+  return segs >= 3 && masks >= 1;
+}
+
 /** 工作流里有没有「单段帧数 > 该步数档上限」的 H3 段（4070 装不下，会假死）。 */
 export function hasOverlongH3Segment(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return false;
   let steps = 0;
   try { steps = parseVideoSteps(promptObj); } catch { steps = 0; }
-  const limit = h3MaxSegmentForSteps(steps);
+  const limit = h3MaxSegmentForPrompt(promptObj, steps);
   for (const n of Object.values(promptObj)) {
-    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) > limit) {
-      return true;
-    }
+    if (!n || n.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
+    // length 可能是数字，也可能是指向 PrimitiveInt 的连线 ["节点id", 0]（实测 #380 是数字，
+    // 但别的工作流会写成连线 —— 只认数字会漏判）
+    if (resolveIntInput(promptObj, n.inputs?.length) > limit) return true;
   }
   return false;
+}
+
+/** 解析一个输入值（数字 / 数字字符串 / ["节点id", 槽位] 连线）。 */
+function resolveIntInput(promptObj, v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+  if (typeof v === 'string' && /^\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
+  if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'number') {
+    const src = promptObj[v[0]];
+    const sv = src && src.inputs
+      ? (src.inputs[v[1]] !== undefined ? src.inputs[v[1]] : src.inputs.value)
+      : undefined;
+    if (typeof sv === 'number' && Number.isFinite(sv)) return Math.round(sv);
+    if (typeof sv === 'string' && /^\d+$/.test(sv)) return parseInt(sv, 10);
+  }
+  return 0;
+}
+
+/**
+ * 4070 单段上限（步数档 + 工作流形态）。
+ * 带参考视频（ref_videos）时按更严的 158 帧；其余按步数档。
+ */
+export function h3MaxSegmentForPrompt(promptObj, steps) {
+  let n = Number(steps) || 0;
+  if (!n) { try { n = parseVideoSteps(promptObj); } catch { n = 0; } }
+  const base = h3MaxSegmentForSteps(n);
+  if (hasRefVideoInput(promptObj)) return Math.min(base, H3_4070_MAX_SEGMENT_REFVIDEO);
+  return base;
 }
 
 /** 返回 4070 违规的具体信息（哪个节点、超了多少、步数档上限多少）；无违规返回 null。 */
@@ -2795,12 +2860,12 @@ export function overlongH3Detail(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return null;
   let steps = 0;
   try { steps = parseVideoSteps(promptObj); } catch { steps = 0; }
-  const limit = h3MaxSegmentForSteps(steps);
+  const limit = h3MaxSegmentForPrompt(promptObj, steps);
   const over = [];
   for (const [nid, n] of Object.entries(promptObj)) {
     if (!n || n.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
-    const v = Number(n.inputs?.length);
-    if (Number.isFinite(v) && v > limit) over.push({ node: nid, length: v });
+    const v = resolveIntInput(promptObj, n.inputs?.length);
+    if (v > limit) over.push({ node: nid, length: v });
   }
   if (!over.length) return null;
   return { steps, limit, max: Math.max(...over.map((x) => x.length)), nodes: over.slice(0, 8) };
@@ -2913,9 +2978,10 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
       instance: '5060ti',
       auto_corrected: {
         field: 'target_instance', from: want || '(未指定)', to: '5060ti',
-        reason: `工作流 ${d.steps || '?'} 步档下，单段必须 ≤${d.limit} 帧才能上 4070（12G），`
-              + `本工作流有 ${d.max} 帧的 MiniMaxH3ReferenceToVideo 段：`
-              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329、#351 假死），已自动改派 5060ti（16G）',
+        reason: `工作流 ${d.steps || '?'} 步档下，单段必须 ≤${d.limit} 帧才能上 4070（12G）`
+              + (hasRefVideoInput(promptObj) ? `（带参考视频 ref_videos，安全线收紧到 ${H3_4070_MAX_SEGMENT_REFVIDEO} 帧）` : '')
+              + `，本工作流有 ${d.max} 帧的 MiniMaxH3ReferenceToVideo 段：`
+              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329、#351、#380 假死），已自动改派 5060ti（16G）',
       },
     };
   }
@@ -3542,7 +3608,7 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
     // 4070 的单段帧数上限按**采样步数档**取（实测：4/8步→277；12步→260；20步→243）
     let videoSteps = 0;
     try { videoSteps = parseVideoSteps(promptObj); } catch { videoSteps = 0; }
-    const limit = h3MaxSegmentForSteps(videoSteps);
+    const limit = h3MaxSegmentForPrompt(promptObj, videoSteps);
     const over = [];
     for (const [nid, node] of Object.entries(promptObj)) {
       if (!node || typeof node !== 'object') continue;

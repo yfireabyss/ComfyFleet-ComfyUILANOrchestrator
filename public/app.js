@@ -951,11 +951,17 @@ function comfyProgressBlock(machine, comfy) {
   if (cur && Number(cur.sampler_total) > 1) {
     progressText = `第 ${cur.sampler_index || 1}/${cur.sampler_total} 次采样 · ${progressText}`;
   }
-  return `<div class="task-row">
+  // 进度停滞（疑似显存换页假死）：ComfyUI 还在队列里但长时间没有任何进展
+  // （实测 #380 在 4070 上 GPU 100%/功耗 44W，日志停 1 小时，界面只显示「执行中」）。
+  // 这时不能继续给「预计完成」—— 那个时刻是拿假进度算出来的。
+  const stalled = cur?.progress_stalled === true;
+  const stalledS = Number(cur?.no_progress_s) || 0;
+  return `<div class="task-row${stalled ? ' stalled' : ''}">
     <div class="task-top">
       <span class="shrink-0 text-[16px] font-bold" style="color:${gpuColorByName(comfy.name)}">${esc(shortGpuName(comfy.name))}</span>
       ${comfy.online === false ? '<span class="task-meta text-ios-red">ComfyUI 离线</span>' : ''}
       ${comfy.gpu_busy ? '<span class="task-meta text-ios-orange">Blender 占用 · 暂停派活</span>' : ''}
+      ${stalled ? `<span class="task-meta text-ios-red">疑似假死 · ${esc(fmtDuration(stalledS))}无进展</span>` : ''}
       <span class="min-w-0 flex-1 truncate text-[13px] font-medium">${esc(cur?.task_title || '')}</span>
     </div>
     <div class="task-bar"><div style="width:${pct}%"></div></div>
@@ -963,7 +969,9 @@ function comfyProgressBlock(machine, comfy) {
     ${cur && (cur.phase || cur.class_type) ? `<div class="mt-0.5 text-[11px] text-ios-gray">${esc(cur.phase || '运行中')}${cur.class_type ? ' · ' + esc(cur.class_type) : ''}</div>` : ''}
     <div class="task-eta">
       <span class="task-eta-label whitespace-nowrap">已运行 ${esc(fmtDuration(cur?.task_elapsed_s ?? cur?.elapsed_s))}</span>
-      <span class="whitespace-nowrap font-mono font-semibold">预计完成 ${esc(etaText)}${confidenceTag(eta.confidence)}</span>
+      ${stalled
+        ? `<span class="whitespace-nowrap font-semibold text-ios-red">进度已停滞，预计完成不可用</span>`
+        : `<span class="whitespace-nowrap font-mono font-semibold">预计完成 ${esc(etaText)}${confidenceTag(eta.confidence)}</span>`}
     </div>
   </div>`;
 }
