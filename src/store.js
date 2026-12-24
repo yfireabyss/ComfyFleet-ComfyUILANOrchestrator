@@ -275,6 +275,8 @@ export async function ensureSchema() {
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN attachments LONGTEXT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN video_width INT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN video_height INT NULL'); } catch { /* 已有 */ }
+  // Blender 渲染任务：产物目录名 <YYYYMMDD>-<NNNN>（每日从 0001 开始），artifact 存到 blender/<该值>/
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN blender_dir VARCHAR(32) NULL'); } catch { /* 已有 */ }
   // 参考素材注册表：上传的参考图/视频记录在这里（名字/md5/大小），任务提交或上传时自动按文件名匹配并登记到
   // queue_tasks.attachments，worker 领取任务时按任务记录里的附件清单一并拉取。
   await pool.query(`CREATE TABLE IF NOT EXISTS inputs (
@@ -1016,6 +1018,8 @@ function queueRow(r) {
     video_total_frames: fr.total,
     attachments: (() => { try { const a = JSON.parse(r.attachments || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })(),
     linked_job_id: Number(r.linked_job_id) || 0,
+    // Blender 渲染任务的产物目录名（<YYYYMMDD>-<NNNN>，每日从 0001 开始）
+    blender_dir: r.blender_dir || '',
   };
 }
 
@@ -1038,6 +1042,15 @@ export function looksLikePlaceholderTitle(t, convTitle = '') {
 }
 function deriveContentTitle(promptObj, taskKind = '') {
   // 从工作流 prompt 内容提取可读任务名（旧客户端/UUID/占位/缺标题时兜底；不用 UUID/对话名/类型占位）
+  // Blender 渲染任务：用 blend 文件名（或 prompt.title）当任务名
+  if (promptObj && typeof promptObj === 'object' && (String(taskKind || '') === 'blender' || promptObj.kind === 'blender' || typeof promptObj.blend === 'string')) {
+    const t0 = String(promptObj.title || '').trim();
+    if (t0) return t0.slice(0, 60);
+    const f = String(promptObj.blend || '').split(/[\\/]/).pop() || '';
+    const base = f.replace(/\.blend$/i, '').trim();
+    if (base) return ('Blender·' + base).slice(0, 60);
+    return 'Blender 渲染';
+  }
   const classes = []; const texts = [];
   try {
     for (const node of Object.values(promptObj || {})) {
@@ -1124,6 +1137,10 @@ const VIDEO_CLASS_HINTS = ['minimaxh3', 'videogeneration', 'animatediff', 'hunyu
 export function inferTaskKind(prompt) {
   try {
     if (!prompt || typeof prompt !== 'object') return '';
+    // Blender 渲染任务（白模渲染）：prompt 不是 ComfyUI 工作流，而是花括号里的作业单
+    // （含 blend 字段 / kind==='blender' / task==='blender' 任一即可识别）
+    if (String(prompt.kind || '') === 'blender' || String(prompt.task || '') === 'blender'
+        || typeof prompt.blend === 'string' || prompt.blender === true) return 'blender';
     const nodes = Object.values(prompt).filter((n) => n && typeof n === 'object');
     const classes = nodes.map((n) => String(n.class_type || ''));
     if (classes.some((c) => /ASR|SenseVoice|Whisper|SpeechRecognition/i.test(c))) return 'asr';
@@ -1318,7 +1335,7 @@ export function roleTargetInstance(taskKind) {
 export async function createQueueTask(p) {
   const promptObj = typeof p.prompt === 'string' ? JSON.parse(p.prompt) : p.prompt;
   if (!promptObj || typeof promptObj !== 'object' || Array.isArray(promptObj)) {
-    throw new Error('prompt 必须是 ComfyUI API 格式的 workflow 对象');
+    throw new Error('prompt 必须是对象（ComfyUI API 格式的 workflow 或 Blender 渲染作业单）');
   }
   const now = Date.now();
   let title = String(p.title || '').trim();
@@ -1335,7 +1352,8 @@ export async function createQueueTask(p) {
   // 显卡任务分配：image/TTS/ASR → 4060；所有视频（video_short/video_long）→ 4070/5060ti（4060 不接视频）
   let targetInst = String(p.target_instance || '').trim();
   const roleInst = roleTargetInstance(taskKind);
-  if (roleInst) targetInst = roleInst;                        // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
+  if (taskKind === 'blender') targetInst = 'blender';         // Blender 渲染任务固定派给 worker 的 blender 实例
+  else if (roleInst) targetInst = roleInst;                   // image/TTS/ASR 固定 4060（即使提交方写错成 4070）
   // 视频默认不派 4060；但**显式指定** target_instance=4060 时保留（测试/运维通道，
   // 如「4060 能不能跑 1344×768」这类能力边界测试）。
   else if ((taskKind === 'video_long' || taskKind === 'video_short') && targetInst === '4060') targetInst = '4060';
@@ -1348,14 +1366,20 @@ export async function createQueueTask(p) {
   // 任务名称应说明内容；UUID/编号/对话名/类型占位/缺失时从 prompt 内容提取（旧插件也能自动得到内容名）
   if (looksLikePlaceholderTitle(title, p.conversation_title)) title = deriveContentTitle(promptObj, taskKind) || '';
   if (!title || looksLikePlaceholderTitle(title, p.conversation_title)) {
-    title = ({ image: '图片生成', tts: '语音生成', asr: '语音识别', video_short: '短视频生成', video_long: '视频生成' })[String(taskKind || '')] || '生成内容';
+    title = ({ image: '图片生成', tts: '语音生成', asr: '语音识别', video_short: '短视频生成', video_long: '视频生成', blender: 'Blender 渲染' })[String(taskKind || '')] || '生成内容';
   }
   title = title.slice(0, 180);
   // 自动从 prompt 提取的标题常重名（如多个「黄昏雨后城市峡谷·FPV视频」）——加队列号后缀区分
   if (p.title_auto && taskNo) title = `${title} #${taskNo}`.slice(0, 180);
   // 短任务已按规约固定 4060：若调用方同时钉了 target_worker（如旧插件钉 10600 × 4060 实例不存在），
   // 两者会自相矛盾导致任务永远匹配不到；此时以规约为准，忽略 target_worker。
-  const targetWorker = roleInst ? '' : String(p.target_worker || '').trim();
+  const targetWorker = (roleInst && taskKind !== 'blender') ? '' : String(p.target_worker || '').trim();
+  // Blender 渲染任务：产物目录名 <YYYYMMDD>-<NNNN>（每日从 0001 开始；存 serv artifacts/blender/<该值>/）
+  let blenderDir = '';
+  if (taskKind === 'blender') {
+    const _seq = await _allocSeq('blender_no_' + _ymd);
+    blenderDir = `${_ymd}-${String(_seq).padStart(4, '0')}`;
+  }
   // 附件：自动匹配 serv 素材注册表里被这个工作流引用的文件名；也支持调用方直接传 attachments
   let attachments = _mergeAttachments([], Array.isArray(p.attachments) ? p.attachments : []);
   try {
@@ -1385,14 +1409,14 @@ export async function createQueueTask(p) {
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
        conversation_id, conversation_title, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments,
-       video_width, video_height)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       video_width, video_height, blender_dir)
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
      String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
-     JSON.stringify(attachments), vsize.width || null, vsize.height || null]);
+     JSON.stringify(attachments), vsize.width || null, vsize.height || null, blenderDir || null]);
   return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
-    target_instance: targetInst, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
+    target_instance: targetInst, blender_dir: blenderDir, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
 }
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '') {
@@ -1454,6 +1478,13 @@ export async function claimQueueTask(worker, instance, opts = {}) {
       ? `AND (task_kind IS NULL OR task_kind='' OR task_kind IN (${kinds.map(() => '?').join(',')}))`
       : '';
     const kindArgs = kinds ? kinds : [];
+    // Blender 渲染任务与 ComfyUI 的卡实例严格隔离：
+    //   · instance='blender' 只领 task_kind='blender'
+    //   · 其它实例（4060/4070/5060ti）绝不领 task_kind='blender'
+    const isBlenderInst = String(instance || '') === 'blender';
+    const blenderCond = isBlenderInst
+      ? "AND task_kind = 'blender'"
+      : "AND (task_kind IS NULL OR task_kind='' OR task_kind <> 'blender')";
     // 三卡角色规则：
     //   · 任务按类型派卡——image/tts/asr 固定 target=4060；video_short/video_long 交给 4070/5060ti（target 留空；4060 不接视频）
     //   · 本卡任务优先；空 target 的任务谁空闲谁领
@@ -1474,6 +1505,7 @@ export async function claimQueueTask(worker, instance, opts = {}) {
               OR (?='5060ti' AND target_instance='4070')
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
+         ${blenderCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
          -- 视频能否派给本实例：4060 放宽到「小视频/低分辨率/显式指定」，具体是否派由 JS（_pickDispatchCandidate）判断
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12
@@ -2971,6 +3003,11 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
       : '';
     const kindArgs = kinds ? kinds : [];
     const vram = Number(info.vram_gb) || Number(caps?.vram_gb) || 0;
+    // 与 claimQueueTask 同规则：blender 实例只领 blender 任务，卡实例不领 blender 任务
+    const isBlenderInst = String(instance || '') === 'blender';
+    const blenderCond = isBlenderInst
+      ? "AND task_kind = 'blender'"
+      : "AND (task_kind IS NULL OR task_kind='' OR task_kind <> 'blender')";
     const allowOverflow = info && info.allowOverflow4060 ? 1 : 0;
     // 同 claim：4060 在大卡还空闲时不领视频任务
     // 4060 在大卡空闲时不抢视频任务；但**显式指定 4060** 的任务（能力边界测试）不在此限
@@ -2985,6 +3022,7 @@ export async function dispatchTaskToIdle(worker, instance, info = {}) {
               OR (?='5060ti' AND target_instance='4070')
               OR (?=1 AND target_instance='4060'))
          ${kindCond}
+         ${blenderCond}
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('image','tts','asr')) OR ? >= 6)
          -- 视频能否派给本实例：4060 放宽到「小视频/低分辨率/显式指定」，具体是否派由 JS（_pickDispatchCandidate）判断
          AND ((task_kind IS NULL OR task_kind='' OR task_kind NOT IN ('video_short','video_long')) OR ? >= 12

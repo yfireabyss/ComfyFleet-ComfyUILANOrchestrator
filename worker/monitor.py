@@ -44,6 +44,7 @@ import deterministic_fix  # noqa: E402
 import comfy_watch  # noqa: E402
 import gpu_busy  # noqa: E402  （Blender 渲染进程占卡检测）
 import task_queue  # noqa: E402
+import blender_jobs  # noqa: E402  （Blender 渲染任务：计划任务拉起/监控/编码/上传）
 import host_history  # noqa: E402
 import updater  # noqa: E402
 from comfy_tracker import ComfyTracker  # noqa: E402
@@ -770,6 +771,11 @@ def _refresh_loop():
                                         TRACKERS, _gpu_info_map())
         except Exception as exc:
             print(f"[worker] claim_and_submit 异常: {exc}", flush=True)
+        # Blender 渲染任务：本机装了 Blender 且空闲 → 以 instance='blender' 上报闲置 → 领任务
+        try:
+            blender_jobs.claim_and_submit(STATE.get("serv_url") or "", STATE.get("name") or "")
+        except Exception as exc:
+            print(f"[worker] blender claim 异常: {exc}", flush=True)
         # 环境部署指令：serv 下发 → 本机执行（pip/git/apt/下载，走 serv 代理）→ 回传日志
         try:
             _dj = deployer.poll_once(STATE.get("serv_url") or "", STATE.get("name") or "")
@@ -909,6 +915,7 @@ def metrics():
         "host": _host_snapshot(),
         "gpus": _gpu_snapshot(),
         "comfy": _comfy_snapshots(),
+        "blender": blender_jobs.snapshot(),
     }
 
 

@@ -1,6 +1,6 @@
 ---
-version: 2026.12.24-8
-updated_at: 2026-12-24T12:40:16+08:00
+version: 2026.12.24-9
+updated_at: 2026-12-24T16:39:49+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -123,3 +123,26 @@ updated_at: 2026-12-24T12:40:16+08:00
 - 修改 `rules/mcp-rules.md` 的 `version` / `updated_at` 与正文，或 `PUT /api/rules` `{version, updated_at?, content}`。
 - 无需重启 serv、无需重新发布/升级 MCP：`get_rules` 每次实时读取，新建 job 的提示自动嵌入当前规约（带版本号）。
 - MCP 代码版本与规约文档版本分别独立控制。
+
+## 10. Blender 渲染任务（`task_kind="blender"`，白模渲染）
+
+- **提交方式**：`submit_task(prompt=<Blender 作业单 JSON>, task_kind="blender", title=…, conversation_id=…)`。
+  `prompt` **不是** ComfyUI 工作流（不跑 object_info 预检）；serv 从 `blend` / `kind:"blender"` / `task:"blender"` 自动识别任务类型。
+- **作业单字段**：
+  - `blend`（必需）：`.blend` 场景文件路径（**目标主机上的路径**：Windows 主机写 `D:\…` 或 `/mnt/d/…` 均可，worker 自动换算）
+  - `script`（可选）：Blender `--python` 脚本（渲染前执行；`outdir` 请与脚本输出目录一致）
+  - `outdir`（可选）：帧输出目录；**缺省 = 自动识别的主机 Blender 默认产物目录**（`bpy.context.scene.render.filepath`）下的 `comfyfleet-blender-<任务号>/`
+  - `frames`（可选）：`[start, end]` 或 `"1-120"`
+  - `resolution`（可选）：`[w, h]`（无 script 时经 `--python-expr` 生效）
+  - `fps`（可选）：编码 mp4 帧率，默认 24
+  - `engine`（可选）：渲染引擎（如 `BLENDER_WORKBENCH`）
+  - `white_model`（可选）：白模标记（无 script 时强制 Workbench 灰模 shading：STUDIO / SINGLE / 0.72）
+  - `args`（可选）：额外 blender 参数数组；`timeout_s`（可选，默认 12 小时）
+- **派发**：worker 能力 `kinds` 含 `blender` 才接单（自动检测本机装了 Blender 即声明）。serv 把 blender 任务的 `target_instance` 固定为虚拟实例 `blender`（提交时不要自己填 `target_instance`）：
+  - `dev`（本机 7840hs）worker 用 `CF_KINDS=blender` 只声明 blender 能力（只接白模渲染任务），Linux 原生 Blender；
+  - `10600` / `r9000p` worker 在 WSL 里，用 **Windows 计划任务**（`schtasks /Create` + `/Run`）拉起 Windows 侧 `blender.exe`（批处理按 GBK+CRLF 写）。
+- **监控**：worker 的 `/metrics` 含 `blender` 段——已安装的 Blender 路径/版本/默认产物目录、正在运行的 Blender 进程、当前作业；渲染期间按输出帧数上报任务进度。
+- **产物**：渲染结束自动编码成 mp4（有 `ffmpeg` 用 ffmpeg；10600 WSL 没有 ffmpeg 时回退 Blender 自带 VSE 编码），经队列链路 `PUT /api/queue-tasks/<id>/artifact` 上传 →
+  serv 存 `artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>`（**年月日-任务编号，每日由 0001 开始**），URL `/api/artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>`。
+- 之后与 ComfyUI 任务同一条链路：MCP 校验通过 → 缓存产物 → 唤醒提交对话。任务提交后按常规轮询到 `verified` / `failed`。
+- 白模渲染一律走本机 dev 的 Blender（CPU Workbench 灰模）：提交 blender 任务时用 `target_worker: "dev"` 可指定本机（也可留空按派发规则）。

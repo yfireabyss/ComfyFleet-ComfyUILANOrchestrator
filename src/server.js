@@ -1559,6 +1559,12 @@ async function handleApi(req, res, url) {
     try {
       if (!b?.prompt) return sendJson(res, 400, { ok: false, error: '缺少 prompt' });
       const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
+      // Blender 渲染任务不是 ComfyUI 工作流：跳过 object_info 工作流预检，直接放行
+      if (kind === 'blender') {
+        return sendJson(res, 200, { ok: true, task_kind: 'blender', instance: 'blender', detail: '',
+          auto_corrected: null, checked_at: Date.now(),
+          hint: 'Blender 渲染任务：无需 ComfyUI 工作流预检，可直接 submit_task 提交' });
+      }
       let inst = String(b.instance || b.target_instance || '').trim();
       if (!inst) {
         if (['image', 'tts', 'asr'].includes(kind)) inst = '4060';
@@ -1615,11 +1621,13 @@ async function handleApi(req, res, url) {
           console.log(`[auto-correct] ${autoCorrected.reason}`);
         }
       }
+      const _kind0b = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
       // 预校验：用 worker 上报的 /object_info 检查模型/节点在目标实例是否存在（绕过 MCP 直接提交也拦得住）
-      if (b.validate !== false) {
+      // Blender 渲染任务不是 ComfyUI 工作流 → 跳过
+      if (b.validate !== false && _kind0b !== 'blender') {
         let targetInst = String(b.target_instance || '').trim();
         // 与 createQueueTask 的 roleTargetInstance 一致：image/tts/asr → 4060；视频留空由大卡接
-        const kind = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
+        const kind = _kind0b;
         if (['image', 'tts', 'asr'].includes(kind)) targetInst = '4060';
         // 视频任务 targetInst 留空（由大卡接），但连线类型/模型校验与具体卡无关，
         // 选任意一个已上报 object_info 的实例做校验，避免视频任务跳过预校验（#203/#209 就是这么漏过去的）。
@@ -1808,9 +1816,14 @@ async function handleApi(req, res, url) {
         if (!name) return sendJson(res, 400, { error: '缺少 name' });
         const raw = await readRawBody(req, 512 * 1024 * 1024);
         const task = await taskStore.getQueueTask(qid);
-        const dirName = artifactDirName(task || {});
-        const rel = path.posix.join('tasks', dirName, name);
-        const dir = path.join(ARTIFACT_ROOT, 'tasks', dirName);
+        // Blender 渲染任务的产物统一落在 artifacts/blender/<YYYYMMDD>-<NNNN>/（每日从 0001 开始）
+        const isBlenderTask = String(task?.task_kind || '') === 'blender';
+        const dirName = isBlenderTask
+          ? (String(task?.blender_dir || '').trim() || artifactDirName(task || {}))
+          : artifactDirName(task || {});
+        const relBase = isBlenderTask ? 'blender' : 'tasks';
+        const rel = path.posix.join(relBase, dirName, name);
+        const dir = path.join(ARTIFACT_ROOT, relBase, dirName);
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, name), raw);
         const list = await taskStore.addQueueArtifact(qid, {
@@ -1819,7 +1832,7 @@ async function handleApi(req, res, url) {
           subfolder: String(u.searchParams.get('subfolder') || ''),
           type: String(u.searchParams.get('type') || 'output'),
           rel,
-          url: `/api/artifacts/tasks/${encodeURIComponent(dirName)}/${encodeURIComponent(name)}`,
+          url: `/api/artifacts/${relBase}/${encodeURIComponent(dirName)}/${encodeURIComponent(name)}`,
         });
         return sendJson(res, 200, { ok: true, artifacts: list });
       }
@@ -1858,6 +1871,24 @@ async function handleApi(req, res, url) {
     if (!/^[\w.\-]+$/.test(dirName)) return sendJson(res, 400, { error: '非法产物路径' });
     name = path.basename(name);
     const base = path.join(ARTIFACT_ROOT, 'tasks', dirName);
+    const file = path.join(base, name);
+    if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法产物路径' });
+    if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在' });
+    return;
+  }
+  // Blender 渲染任务产物：/api/artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>
+  if (route.startsWith('/api/artifacts/blender/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    const rest = route.slice('/api/artifacts/blender/'.length);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return sendJson(res, 400, { error: '非法产物路径' });
+    let dirName = '', name = '';
+    try {
+      dirName = decodeURIComponent(rest.slice(0, slash));
+      name = decodeURIComponent(rest.slice(slash + 1));
+    } catch { return sendJson(res, 400, { error: '非法产物路径' }); }
+    if (!/^[\w.\-]+$/.test(dirName)) return sendJson(res, 400, { error: '非法产物路径' });
+    name = path.basename(name);
+    const base = path.join(ARTIFACT_ROOT, 'blender', dirName);
     const file = path.join(base, name);
     if (!file.startsWith(base + path.sep)) return sendJson(res, 400, { error: '非法产物路径' });
     if (!serveArtifactFile(req, res, file)) return sendJson(res, 404, { error: '产物不存在' });

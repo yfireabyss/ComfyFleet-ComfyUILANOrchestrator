@@ -30,7 +30,7 @@ KIND_RULES = {
     "video_short": {"min_vram": 12, "min_vram_lowres": 8, "models": ["minimax_h3"]},
     "video_long": {"min_vram": 12, "min_vram_lowres": 8, "models": ["minimax_h3"]},
 }
-ALL_KINDS = list(KIND_RULES)
+ALL_KINDS = list(KIND_RULES) + ["blender"]
 
 
 def _platform():
@@ -135,6 +135,23 @@ def detect():
     for k in ("tts", "asr"):
         if k not in kinds:
             kinds.append(k)
+    # Blender 渲染能力：本机装了 Blender 才声明（task_kind='blender' 的 worker 侧执行通道）
+    blender_info = {}
+    try:
+        import blender_jobs
+        _bd = blender_jobs.detect()
+        if _bd.get("installed"):
+            if "blender" not in kinds:
+                kinds.append("blender")
+            blender_info = {
+                "installed": True,
+                "mode": _bd.get("mode") or "",
+                "exe": _bd.get("exe") or "",
+                "version": _bd.get("version") or "",
+                "default_outdir": _bd.get("default_outdir") or "",
+            }
+    except Exception:
+        pass
     caps = {
         "platform": plat,
         "vram_gb": vram,
@@ -142,6 +159,7 @@ def detect():
         "models": sorted(models)[:200],  # 只上报前 200 个，避免 DB 过大
         "disk_free_gb": _disk_free_gb("/"),
         "can_deploy": plat in ("linux", "wsl"),
+        "blender": blender_info,
     }
     override = os.environ.get("CF_KINDS", "").strip()
     if override:

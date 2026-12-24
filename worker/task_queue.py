@@ -606,6 +606,10 @@ def recover_on_start(serv, worker_name):
     for t in data.get("tasks") or []:
         tid = int(t.get("id") or 0)
         inst = str(t.get("instance") or "")
+        # Blender 渲染任务（instance='blender'）不归 ComfyUI 恢复逻辑管：
+        # worker/blender_jobs.py 自己会把活动作业落盘 blender-active.json 并接回收尾。
+        if inst == "blender":
+            continue
         pid = str(t.get("comfy_prompt_id") or "")
         if tid:
             try:
