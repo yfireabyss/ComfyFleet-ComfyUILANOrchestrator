@@ -1812,6 +1812,15 @@ const JOB_STATUS = {
   cancelled: { label: '已撤回', bg: '#af52de' },
 };
 
+/** job 状态标签：pending 且带 provider 故障的其实是「等 provider 恢复」，不是排队等执行。 */
+function jobStatusBadge(j) {
+  const st = String(j?.status || '');
+  if (st === 'pending' && /provider 临时故障|credential-rejected|RATE_LIMIT/i.test(String(j?.error || ''))) {
+    return { label: '等 provider 恢复', bg: '#ff9f0a' };
+  }
+  return JOB_STATUS[st] || { label: st, bg: '#8e8e93' };
+}
+
 function renderQueueTasks() {
   const box = $('#queue-task-list');
   const sum = $('#queue-summary');
@@ -1851,7 +1860,7 @@ function renderQueueTasks() {
       })
       .map((k) => {
         const [kind, st] = k.split(':');
-        const c = kind === 'job' ? (JOB_STATUS[st] || { label: st, bg: '#8e8e93' }) : (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' });
+        const c = kind === 'job' ? jobStatusBadge(r.j) : (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' });
         return `<span class="font-semibold" style="color:${c.bg}">${esc(c.label)} ${counts[k]}</span>`;
       }).join('');
   }
@@ -1860,7 +1869,7 @@ function renderQueueTasks() {
     const isQ = row.kind === 'queue';
     const it = isQ ? row.t : row.j;
     const st = row.status;
-    const c = isQ ? (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' }) : (JOB_STATUS[st] || { label: st, bg: '#8e8e93' });
+    const c = isQ ? (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' }) : jobStatusBadge(it);
     const noLabel = String(isQ ? (it.task_no || it.id) : (it.job_no || it.id)).padStart(3, '0');
     const idLabel = isQ ? `#${noLabel}` : `job#${noLabel}`;
     const live = ['pending', 'locked', 'running', 'produced'].includes(st);

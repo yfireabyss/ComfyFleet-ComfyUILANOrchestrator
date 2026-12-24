@@ -3326,15 +3326,20 @@ export async function listComfyObjectInfoHistory(worker, instance, limit = 50) {
 export async function listRetryableJobs(limit = 10) {
   await ensureSchema();
   const lim = Math.max(1, Math.min(50, Number(limit) || 10));
+  // 可重试的 job 类型：
+  //   · comfy-fix / comfy-repair / repair / fix —— 自动修复类，一直都在名单里；
+  //   · goal / task —— 普通 agent 任务：撞 provider 限流/认证后也要能自动恢复，
+  //     否则它会永远挂在 pending（实测 2026-12-25 job #9026 挂着「待执行」永不重跑）。
+  //     重试次数与退避由调用方的 CF_JOB_RETRY_MAX / 指数退避控制，不会无限烧配额。
+  const kinds = (process.env.CF_JOB_RETRY_KINDS || 'goal,task,comfy-fix,comfy-repair,repair,fix')
+    .split(',').map((s) => s.trim()).filter(Boolean);
   const [rows] = await pool.query(
     `SELECT id, job_no, kind, title, description, payload, worker, instance, prompt_id,
             attempts, error, created_at, started_at, finished_at, conversation_id
        FROM jobs
       WHERE status='pending' AND error IS NOT NULL AND error LIKE '%provider 临时故障%'
-        -- 只重试**自动修复类** job：普通 task job 是人/agent 主动提交的，
-        -- 撞了 provider 限流就让它等人处理，不要机器无限重试烧配额。
-        AND kind IN ('comfy-fix','comfy-repair','repair','fix')
-      ORDER BY created_at ASC LIMIT ${lim}`);
+        AND kind IN (${kinds.map(() => '?').join(',')})
+      ORDER BY created_at ASC LIMIT ${lim}`, kinds);
   return (rows || []).map((r) => ({
     id: Number(r.id), job_no: Number(r.job_no) || 0, kind: r.kind || '', title: r.title || '',
     description: r.description || '', payload: r.payload || {}, worker: r.worker || '',
