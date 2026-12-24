@@ -44,6 +44,12 @@ class TestDshHomeIsolation(unittest.TestCase):
             src = inspect.getsource(fn)
             self.assertIn("DSH_HOME", src)
 
+    def test_new_session_has_directory_fallback(self):
+        """provider 挂时也要能建出会话：_dsh_new_session 有目录兜底。"""
+        import inspect
+        src = inspect.getsource(jm._dsh_new_session)
+        self.assertIn("_session_dir_names", src)
+
     def test_dsh_cmd_keeps_session_id(self):
         """仍然固定复用 slot 会话（带 --session-id）。"""
         cmd = jm._dsh_cmd("p", "session-abc")

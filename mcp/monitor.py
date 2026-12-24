@@ -289,8 +289,24 @@ def _set_session_title(sid, title):
         return False
 
 
+def _session_dir_names():
+    """当前 DSH_HOME 下已存在的会话目录名集合（用于识别本次新建的会话）。"""
+    try:
+        return {os.path.basename(d) for d in glob.glob(os.path.join(DSH_HOME, "sessions", "*", "session-*"))
+                if os.path.isdir(d)}
+    except Exception:
+        return set()
+
+
 def _dsh_new_session(prompt, timeout=180):
-    """新建一个 DSH 会话（headless 跑一轮），返回 session id。"""
+    """新建一个 DSH 会话（headless 跑一轮），返回 session id。
+
+    provider 限流/认证故障时 dsh 会在建会话后立刻 401 退出，stdout 里可能没有
+    session 事件 —— 但**会话目录与日志已经写好了**（第一帧就是 header）。
+    所以这里再兜一层：比对调用前后的会话目录，取新增的那个作为结果。
+    否则 provider 一挂，三个 slot 执行对话就永远建不出来（实测 2026-12-25）。
+    """
+    before = _session_dir_names()
     try:
         env = _dsh_env()
         r = subprocess.run(_dsh_cmd(prompt, ""), cwd=PROJECT_DIR, env=env,
@@ -308,6 +324,22 @@ def _dsh_new_session(prompt, timeout=180):
                     continue
     except Exception as exc:
         print(f"[job-mcp] 新建 DSH 会话失败: {exc}", flush=True)
+    # 兜底：本次调用新建出来的会话目录
+    try:
+        new_dirs = [d for d in _session_dir_names() if d not in before]
+        if new_dirs:
+            def _mtime(name):
+                for d in glob.glob(os.path.join(DSH_HOME, "sessions", "*", name)):
+                    try:
+                        return os.path.getmtime(d)
+                    except Exception:
+                        return 0
+                return 0
+            newest = max(new_dirs, key=_mtime)
+            print(f"[job-mcp] 从新建会话目录恢复 session id: {newest}", flush=True)
+            return newest
+    except Exception as exc:
+        print(f"[job-mcp] 会话目录兜底失败: {exc}", flush=True)
     return ""
 
 
