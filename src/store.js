@@ -2576,26 +2576,59 @@ export async function workerIdleReport(worker, info) {
  * 并发安全：事务 + SELECT ... FOR UPDATE SKIP LOCKED，多个闲置上报同时来只会各自锁到不同任务。
  */
 /**
- * 4070（12G）单段帧数上限 —— **含 277，实测值**。
+ * 4070（12G）单段帧数上限 —— **帧数 × 步数**联合判据（实测口径）。
  *
- * 实测依据（2026-12-23，serv 库全量统计）：
- *   · 4070 上 verified 的视频任务 51 个，最大单段 **277 帧**（含 12 段 / 2695 总帧的工作流）
- *   · 4070 上 failed 仅 1 个，原因是工作流 HTTP 400（ImageFromBatch 输入名写错），与显存无关
- *   · 单段 **328 帧**（#329、#319）→ 19983MB 模型装不进 12G，dynamic VRAM loading 换页死锁：
- *     GPU 利用率 100% 但功耗仅 44W、日志 36 分钟不动 → 必须发 5060ti（16G）
- * 所以：单段 <=277 → 4070 能跑；>277 → 只能 5060ti。
+ * 实测依据（serv 库全量统计，2026-12-24）：
+ *   · 4 步 turbo：verified max=277（49 例），328 帧假死（#329、#319）
+ *   · 8 步：verified max=277（3 例）
+ *   · **12 步无 turbo：verified max=260（3 例，#10/#88/#298）** ← #351 的 277 帧 12 步撞死的
+ *   · 20 步：verified max=243（8 例）
+ *   · 25 步：verified max=124（2 例）
+ * 规律：步数越多，每步激活驻留越大，换页余量越小 → 允许的单段帧数越少。
+ * 超限 → 19983MB 模型在 12G 显存里 dynamic VRAM loading 换页死锁
+ * （GPU 100% / 功耗仅 44W / 日志长时间不动，实测 #329、#351）。
+ * 只能发 5060ti（16G）。
  */
-export const H3_4070_MAX_SEGMENT = 277;
+export const H3_4070_MAX_SEGMENT = 277;                 // 4 步 turbo 档上限（默认基准）
 
-/** 工作流里有没有单段帧数 > H3_4070_MAX_SEGMENT 的 H3 段（4070 装不下，会假死）。 */
+/** 按采样步数取 4070 单段帧数上限（实测分档）。 */
+export function h3MaxSegmentForSteps(steps) {
+  const n = Number(steps) || 0;
+  if (n <= 0) return H3_4070_MAX_SEGMENT;
+  if (n <= 8) return 277;        // 4 步 turbo / 8 步
+  if (n <= 12) return 260;       // 12 步无 turbo（实测 verified 上限 260）
+  if (n <= 20) return 243;       // 20 步（verify max 243）
+  return 243;                    // 25 步以上：保守用 243（实测 verified 只到 124）
+}
+
+/** 工作流里有没有「单段帧数 > 该步数档上限」的 H3 段（4070 装不下，会假死）。 */
 export function hasOverlongH3Segment(promptObj) {
   if (!promptObj || typeof promptObj !== 'object') return false;
+  let steps = 0;
+  try { steps = parseVideoSteps(promptObj); } catch { steps = 0; }
+  const limit = h3MaxSegmentForSteps(steps);
   for (const n of Object.values(promptObj)) {
-    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) > H3_4070_MAX_SEGMENT) {
+    if (n && n.class_type === 'MiniMaxH3ReferenceToVideo' && Number(n.inputs?.length) > limit) {
       return true;
     }
   }
   return false;
+}
+
+/** 返回 4070 违规的具体信息（哪个节点、超了多少、步数档上限多少）；无违规返回 null。 */
+export function overlongH3Detail(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return null;
+  let steps = 0;
+  try { steps = parseVideoSteps(promptObj); } catch { steps = 0; }
+  const limit = h3MaxSegmentForSteps(steps);
+  const over = [];
+  for (const [nid, n] of Object.entries(promptObj)) {
+    if (!n || n.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
+    const v = Number(n.inputs?.length);
+    if (Number.isFinite(v) && v > limit) over.push({ node: nid, length: v });
+  }
+  if (!over.length) return null;
+  return { steps, limit, max: Math.max(...over.map((x) => x.length)), nodes: over.slice(0, 8) };
 }
 
 /** 判断任务行里是否有超限 H3 段（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
@@ -2625,12 +2658,14 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
   if (!isVideo) return { instance: want, auto_corrected: null };   // image/tts/asr → 4060，不动
   if (hasOverlongH3Segment(promptObj)) {
     if (want === '5060ti') return { instance: want, auto_corrected: null };
+    const d = overlongH3Detail(promptObj) || { steps: 0, limit: H3_4070_MAX_SEGMENT, max: 0 };
     return {
       instance: '5060ti',
       auto_corrected: {
         field: 'target_instance', from: want || '(未指定)', to: '5060ti',
-        reason: `工作流含单段 >${H3_4070_MAX_SEGMENT} 帧的 MiniMaxH3ReferenceToVideo 段：12G 的 4070 装不下`
-              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329 假死），已自动改派 5060ti（16G）',
+        reason: `工作流 ${d.steps || '?'} 步档下，单段必须 ≤${d.limit} 帧才能上 4070（12G），`
+              + `本工作流有 ${d.max} 帧的 MiniMaxH3ReferenceToVideo 段：`
+              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329、#351 假死），已自动改派 5060ti（16G）',
       },
     };
   }
@@ -2657,7 +2692,7 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
       instance: '4070',
       auto_corrected: want === '4070' ? null : {
         field: 'target_instance', from: '(未指定)', to: '4070',
-        reason: `各段帧数均 ≤${H3_4070_MAX_SEGMENT}，4070（12G）实测可跑（verified 51 例），已优先派 4070 腾出 5060ti`,
+        reason: `各段帧数均未超过该步数档的 4070 上限（实测可取），已优先派 4070 腾出 5060ti`,
       },
     };
   }
@@ -2666,7 +2701,7 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
       instance: '4070',
       auto_corrected: {
         field: 'target_instance', from: '5060ti', to: '4070',
-        reason: `各段帧数均 ≤${H3_4070_MAX_SEGMENT}，4070（12G）实测可跑（verified 51 例），已改派 4070 腾出 5060ti`
+        reason: `各段帧数均未超过该步数档的 4070 上限（实测可取），已改派 4070 腾出 5060ti`
               + '（4070 忙时 5060ti 仍可接手）',
       },
     };
@@ -3200,20 +3235,24 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
   // GPU 100% 但功耗 44W、日志 36 分钟不动）。这类任务只能发 5060ti（16G）。
   const frameErrors = [];
   {
+    // 4070 的单段帧数上限按**采样步数档**取（实测：4/8步→277；12步→260；20步→243）
+    let videoSteps = 0;
+    try { videoSteps = parseVideoSteps(promptObj); } catch { videoSteps = 0; }
+    const limit = h3MaxSegmentForSteps(videoSteps);
     const over = [];
     for (const [nid, node] of Object.entries(promptObj)) {
       if (!node || typeof node !== 'object') continue;
       const ct = String(node.class_type || '');
       const v = Number((node.inputs || {}).length);
-      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v > H3_4070_MAX_SEGMENT) {
+      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v > limit) {
         over.push({ node: nid, class_type: ct, length: v });
       }
     }
     if (over.length) {
       frameErrors.push({
-        reason: `单段帧数必须 ≤${H3_4070_MAX_SEGMENT} 帧才能上 4070（12G，实测上限）；`
+        reason: `${videoSteps || '?'} 步档下单段帧数必须 ≤${limit} 帧才能上 4070（12G，实测上限）；`
               + `本工作流有 ${over.length} 段超限（最大 ${Math.max(...over.map(x => x.length))} 帧），`
-              + `会触发显存换页死锁/假死（实测 #329），只能发 5060ti（16G）或缩短段长`,
+              + `会触发显存换页死锁/假死（实测 #329、#351），只能发 5060ti（16G）或缩短段长/降步数`,
         nodes: over.slice(0, 10),
       });
     }

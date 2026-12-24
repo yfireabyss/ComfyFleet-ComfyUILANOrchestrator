@@ -1,6 +1,6 @@
 ---
-version: 2026.12.24-2
-updated_at: 2026-12-24T07:56:08+08:00
+version: 2026.12.24-3
+updated_at: 2026-12-24T10:08:51+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -43,10 +43,19 @@ updated_at: 2026-12-24T07:56:08+08:00
 - 4060（8G）平时只接图片 / TTS / ASR；8G 跑单张图片（FLUX 等）没问题。
 - image/TTS/ASR serv 固定派 4060，**即使提交方带了 `target_worker` 也会被忽略**（避免旧插件把图片钉到 10600 但 10600 没有 4060 实例而永远卡 pending）；视频任务 `target_instance` 留空由 4070/5060ti 自动接；一般提交不要指定 target_worker / target_instance。
 - **4060 忙/离线时的分工**：**视频任务**（video_short/video_long）允许 4070/5060ti 溢出接走；**图片/TTS/ASR 只能由 4060 完成**（4060 忙时在队列里等，大卡不接）。显式指定 `target_instance=4060` 的视频任务（能力边界测试）在 4060 空闲时只由 4060 领，4060 忙时才可溢出。
-- 长视频单段帧数硬约束（**实测口径**）：**4070 单段 ≤277 帧可跑**（4070 上 verified 51 例，含 12 段/2695 总帧的工作流）；**>277 帧只能发 5060ti**（如 328 帧：19983MB 模型装不进 12G，dynamic VRAM loading 换页死锁，GPU 100% 但功耗仅 44W、日志 36 分钟不动，实测 #329 假死）。
-  - **超限会自动改派**：含 >277 帧段的 H3 工作流，提交时 serv/MCP 会自动把目标显卡改成 5060ti（16G）并在返回的 `auto_corrected` 里告知——不用自己改 target_instance，也不会报错。
-  - **不超限优先 4070**：各段均 ≤277 帧的工作流，提交时自动派 **4070**（腾出 5060ti 给大任务）；即使提交方写了 `target_instance=5060ti` 也会改派 4070（4070 忙时 5060ti 仍可接手）。存量任务可用 `POST /api/queue-tasks/{id}/retarget` 重算。
-  - **派发/领取双侧强制**：dispatchTaskToIdle 与 claimQueueTask 都会跳过含 >=277 帧段的任务（即使 `target_instance` 写着 4070 也不派 4070），这类任务只会被 5060ti 领走；重试（retry）时也会自动把 target_instance 改成 5060ti。
+- 长视频单段帧数硬约束（**帧数 × 步数**联合口径，实测）：**4070 单段上限按采样步数档取**：
+
+| 采样步数 | 4070 单段上限 | 实测依据 |
+|---|---|---|
+| ≤8 步（4 步 turbo / 8 步） | **277 帧** | verified 49+3 例 |
+| 12 步（无 turbo） | **260 帧** | verified 3 例（#10/#88/#298） |
+| 20 步 | **243 帧** | verified 8 例 |
+| 25 步以上 | **243 帧**（保守） | verified 只到 124 |
+
+  超限 → 19983MB 模型在 12G 显存 dynamic VRAM loading 换页死锁（GPU 100% 但功耗仅 44W、日志长时间不动，实测 #329 是 4 步 328 帧、**#351 是 12 步 277 帧**），只能发 5060ti（16G）。
+  - **超限会自动改派**：含超限段的 H3 工作流，提交时 serv/MCP 会自动把目标显卡改成 5060ti（16G）并在返回的 `auto_corrected` 里告知——不用自己改 target_instance，也不会报错。
+  - **不超限优先 4070**：各段均未超该步数档上限的工作流，提交时自动派 **4070**（腾出 5060ti 给大任务）；即使提交方写了 `target_instance=5060ti` 也会改派 4070（4070 忙时 5060ti 仍可接手）。存量任务可用 `POST /api/queue-tasks/{id}/retarget` 重新计算。
+  - **派发/领取双侧强制**：dispatchTaskToIdle 与 claimQueueTask 都会跳过超限任务（即使 `target_instance` 写着 4070 也不派 4070），这类任务只会被 5060ti 领走；重试（retry）时也会自动把 target_instance 改成 5060ti。
 
 ## 3. H3 视频 turbo LoRA 与步数（默认规则）
 - **默认必须挂 turbo LoRA**，两套 LoRA 对应不同底模，**不能混用**：

@@ -172,6 +172,34 @@ worker（10600 Windows，:9760）      serv（t430 容器，:8787）      web（
 8. 任务结束时 `current` 必须清掉，
    否则会出现「0 运行 0 排队，却说还要 30 分钟」
 
+
+## 三之二、显存与派卡硬约束（2026-12-24 定，实测）
+
+**4070（12G）单段帧数上限按采样步数档取** —— 帧数 × 步数联合决定显存驻留压力：
+
+| 采样步数 | 4070 单段上限 | 实测依据（serv 库 verified 统计） |
+|---|---|---|
+| ≤8 步（4 步 turbo / 8 步） | **277 帧** | 49 + 3 例 |
+| 12 步（无 turbo） | **260 帧** | 3 例（#10/#88/#298） |
+| 20 步 | **243 帧** | 8 例 |
+| ≥25 步 | **243 帧**（保守） | verified 只到 124 |
+
+**超限后果**：19983MB 的 H3 模型在 12G 显存里 dynamic VRAM loading 换页死锁 ——
+GPU 利用率 100% 但功耗只有 **44W**（200W 上限的 22%）、ComfyUI 日志长时间无输出。
+实测两次：**#329**（4 步 328 帧）、**#351**（12 步 277 帧）。修法只有重启该实例的 ComfyUI（interrupt 收不进去）。
+
+**代码落点**（改了一处要同步另一处）：
+
+| 内容 | 位置 |
+|---|---|
+| 上限表 + 判定 | `src/store.js` 的 `h3MaxSegmentForSteps()` / `hasOverlongH3Segment()` / `overlongH3Detail()` |
+| 提交自动改派 | `src/store.js` 的 `correctTargetInstanceForPrompt()`（提交入口、预检、createQueueTask、retry 四处都调它） |
+| 派发/领取双侧过滤 | `src/store.js` 的 `dispatchTaskToIdle()` 与 `claimQueueTask()`：4070 侧跳过超限任务 |
+| 预检 | `src/store.js` 的 `validatePromptAgainstObjectInfo()` 的 `frame_errors` |
+
+**改阈值前先跑数据**：`SELECT status, prompt_json FROM queue_tasks WHERE instance='4070'`，
+按 `parseVideoSteps()` 档位统计 verified 的最大段长（别凭一次实测就定全局阈值 —— 12 步档就是这么漏掉的）。
+
 ---
 
 ## 四、测试要求
