@@ -314,6 +314,9 @@ def _dsh_new_session(prompt, timeout=180):
         sid, _text, _kind = _parse_events(r.stdout or "")
         if sid:
             return sid
+        if not sid:
+            print(f"[job-mcp] 新建会话无 session 事件：bin={DSH_BIN} home={DSH_HOME} rc={r.returncode} "
+                  f"stdout={len(r.stdout or '')}B stderr={(r.stderr or '')[:200]!r}", flush=True)
         for line in (r.stdout or "").splitlines():
             if '"type":"session"' in line.replace(" ", ""):
                 try:
