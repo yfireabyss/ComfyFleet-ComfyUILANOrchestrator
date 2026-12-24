@@ -600,6 +600,15 @@ function serveArtifactFile(req, res, file) {
   try { stat = fs.statSync(file); } catch { return false; }
   if (!stat.isFile()) return false;
   const ctype = ARTIFACT_CTYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  // 产物按内容寻址（路径里带任务号/文件名），同路径内容不会变 → 允许浏览器强缓存，
+  // 这样切换页面/刷新时不必重下缩略图和媒体（原来 Cache-Control: no-store → 每轮刷新全部重下）。
+  const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
+  const cacheHead = { 'ETag': etag, 'Cache-Control': 'public, max-age=604800, stale-while-revalidate=86400' };
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ...cacheHead, 'Content-Type': ctype });
+    res.end();
+    return true;
+  }
   const range = req.headers.range ? String(req.headers.range).trim() : '';
   const m = /^bytes=(\d*)-(\d*)$/.exec(range);
   if (m) {
@@ -616,7 +625,7 @@ function serveArtifactFile(req, res, file) {
     res.writeHead(206, {
       'Content-Type': ctype, 'Content-Length': end - start + 1,
       'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-      'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+      'Accept-Ranges': 'bytes', ...cacheHead,
     });
     if (req.method === 'HEAD') { res.end(); return true; }
     fs.createReadStream(file, { start, end }).pipe(res);
@@ -624,7 +633,7 @@ function serveArtifactFile(req, res, file) {
   }
   res.writeHead(200, {
     'Content-Type': ctype, 'Content-Length': stat.size,
-    'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+    'Accept-Ranges': 'bytes', ...cacheHead,
   });
   if (req.method === 'HEAD') { res.end(); return true; }
   fs.createReadStream(file).pipe(res);

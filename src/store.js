@@ -1858,7 +1858,9 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
     const args = [];
     if (start !== undefined) { conds.push('COALESCE(produced_at, created_at) >= ?'); args.push(start); }
     if (end !== undefined) { conds.push('COALESCE(produced_at, created_at) < ?'); args.push(end); }
-    const [rows] = await pool.query(`SELECT * FROM queue_tasks WHERE ${conds.join(' AND ')} ORDER BY id DESC`, args);
+    // 只取产物列表需要的列：不要 SELECT *（prompt_json 单条几十 KB，7 天窗口实测 3.6MB 无用数据）
+    const [rows] = await pool.query(`SELECT id, worker, instance, produced_at, created_at, task_no, artifacts
+      FROM queue_tasks WHERE ${conds.join(' AND ')} ORDER BY id DESC`, args);
     for (const r of rows) {
       const at = Number(r.produced_at || r.created_at) || 0;
       let arts = [];

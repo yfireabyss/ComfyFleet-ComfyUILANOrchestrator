@@ -21,8 +21,15 @@ while true; do
     tmp="${t}.tmp.jpg"
     case "${f,,}" in
       *.mp4|*.webm|*.mov|*.mkv)
-        ffmpeg -v error -y -ss 0.5 -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1 \
-          || ffmpeg -v error -y -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1 ;;
+        # 注意：-ss 超过时长时 ffmpeg 返回码仍是 0 但不会写文件（实测 0.2s 短视频 -ss 0.5 → rc=0、无产物），
+        # 所以回退判据必须看文件是否非空，不能看返回码。
+        ffmpeg -v error -y -ss 0.5 -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1
+        if [ ! -s "$tmp" ]; then
+          rm -f "$tmp"
+          ffmpeg -v error -y -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1
+        fi ;;
+      .png|*.jpg|*.jpeg|*.webp|*.gif|*.bmp)
+        ffmpeg -v error -y -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1 ;;
       *)
         ffmpeg -v error -y -i "$f" -frames:v 1 -vf "scale=480:-2" -q:v 5 "$tmp" </dev/null >/dev/null 2>&1 ;;
     esac
