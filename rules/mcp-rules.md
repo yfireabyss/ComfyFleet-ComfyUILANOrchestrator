@@ -1,6 +1,6 @@
 ---
-version: 2026.12.24-7
-updated_at: 2026-12-24T12:26:34+08:00
+version: 2026.12.24-8
+updated_at: 2026-12-24T12:40:16+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -57,8 +57,11 @@ updated_at: 2026-12-24T12:26:34+08:00
     · Windows/WSL：`nvidia-smi.exe --query-compute-apps=gpu_uuid,pid,process_name` 列出进程，
       按进程名找 blender.exe（**WSL 下 NVML 看不到 Windows 进程，必须走 nvidia-smi.exe**）；
     · Linux：NVML `nvmlDeviceGetComputeRunningProcesses` / `GraphicsRunningProcesses`（带每进程显存）。
-  - 「在卡上」≠「在渲染」：Blender 只开着 UI 也会留上下文。判定 = 有 Blender 进程 **且**
-    （该卡利用率 ≥30% **或** 每进程显存 ≥512MB **或** 比无 Blender 时的显存基线多占 ≥1GB），
+  - 「在卡上」≠「在渲染」，且**必须先排除 ComfyUI 自己在跑的卡**：
+    实测 dsh-host 上 5060Ti 正在跑 #351（175.9W），同时开着 3 个 Blender UI（10 秒 CPU 增量仅 0.55 秒 ≈0.055 核），
+    仅凭「卡利用率高 + 有 Blender 进程」会把正常跑任务的卡误判为 Blender 占用、卡死派单。
+    正确判定 = 该卡 ComfyUI 队列空闲 **且** 有 Blender 进程 **且**
+    （每进程显存 ≥512MB **或** Blender 进程合计 CPU ≥0.5 核；CPU 测不到时退回「利用率 ≥30% 且显存比基线多 ≥1G」），
     再加迟滞（连续命中 2 次才判忙、连续回落 3 次才判空闲）。
   - 判忙后：worker **不上报闲置**（serv 因此不派活）→ 同时上报 serv（`POST /api/worker/gpu-state`），
     serv 侧再兜一层拒绝派发；看板显示「Blender 占用」。

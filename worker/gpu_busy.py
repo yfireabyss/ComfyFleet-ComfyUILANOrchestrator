@@ -33,6 +33,7 @@ import time
 MIN_UTIL_PCT = float(os.environ.get("CF_BLENDER_BUSY_UTIL", "30") or 30)   # 该卡利用率 ≥ 这个值 → 渲染中
 MIN_PROC_MEM_MB = int(os.environ.get("CF_BLENDER_BUSY_MEM_MB", "512") or 512)  # 该进程显存 ≥ 这个值 → 渲染中
 MIN_MEM_GAP_MB = int(os.environ.get("CF_BLENDER_BUSY_MEM_GAP", "1000") or 1000)  # 比「没 Blender 时」的基线多占这么多 → 算在渲染
+MIN_CPU_CORES = float(os.environ.get("CF_BLENDER_BUSY_CPU_CORES", "0.5") or 0.5)  # 所有 Blender 进程合计 CPU 增量 ≥0.5 核 → 真在渲染
 HIT_TIMES = int(os.environ.get("CF_BLENDER_BUSY_HIT", "2") or 2)   # 连续命中几次才判忙
 CLEAR_TIMES = int(os.environ.get("CF_BLENDER_BUSY_CLEAR", "3") or 3)  # 连续回落几次才判空闲
 
@@ -145,6 +146,67 @@ def _procs_by_smi_table(exe):
     return out or None
 
 
+_CPU_SAMPLE = {"at": 0.0, "cpu_s": 0.0}
+
+
+def _blender_cpu_cores():
+    """测所有 Blender 进程的合计 CPU 占用（单位：核）。
+
+    Windows/WDDM 不给每进程显存（[N/A]），只靠「卡利用率」会把开着 UI 的
+    Blender 误判成在渲染（实测 5060Ti 上 #351 正在跑，3 个 Blender UI 只是开着，
+    10 秒 CPU 增量合计才 0.55 秒 ≈ 0.055 核；而 Cycles/EEVEE 渲染至少吃 0.5 核以上）。
+
+    · Windows：PowerShell `Get-Process blender` 的 CPU 字段（累计 CPU 秒数），隔 1 秒作差
+    · Linux：/proc/<pid>/stat 的 utime+stime 作差
+    返回 None 表示测不到（此时退回其它判据）。
+    """
+    now = time.time()
+    if _CPU_SAMPLE["at"] and (now - _CPU_SAMPLE["at"]) < 1.0:
+        return _CPU_SAMPLE.get("cpu_s")
+    try:
+        if _LINUX_SYS == "windows" or _IS_WSL:
+            exe = shutil.which("powershell.exe") or "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+            script = ("$p=Get-Process blender -ErrorAction SilentlyContinue; "
+                      "if($p){[double](($p|Measure-Object CPU -Sum).Sum)}else{0}")
+            r = subprocess.run([exe, "-NoProfile", "-Command", script],
+                               capture_output=True, text=True, timeout=8)
+            if r.returncode == 0:
+                cpu_s = float((r.stdout or "0").strip() or 0)
+            else:
+                cpu_s = None
+        else:
+            cpu_s = 0.0
+            found = False
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                        cmd = fh.read().decode("utf-8", "replace").lower()
+                    if "blender" not in cmd:
+                        continue
+                    with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as fh:
+                        s = fh.read().split()
+                    cpu_s += (int(s[13]) + int(s[14])) / os.sysconf("SC_CLK_TCK")
+                    found = True
+                except Exception:
+                    continue
+            if not found:
+                cpu_s = 0.0
+        if cpu_s is not None and _CPU_SAMPLE["at"] and now > _CPU_SAMPLE["at"]:
+            dt = now - _CPU_SAMPLE["at"]
+            cores = max(0.0, (cpu_s - _CPU_SAMPLE["cpu_s"]) / dt) if dt > 0.2 else 0.0
+            _CPU_SAMPLE["at"] = now
+            _CPU_SAMPLE["cpu_s"] = cpu_s
+            _CPU_SAMPLE["cores"] = cores
+            return cores
+        _CPU_SAMPLE["at"] = now
+        _CPU_SAMPLE["cpu_s"] = cpu_s
+        return None
+    except Exception:
+        return None
+
+
 # ── Linux：NVML ───────────────────────────────────────────────────────────────
 
 def _procs_by_nvml():
@@ -214,11 +276,20 @@ def _gpu_metrics(gpus):
     return out
 
 
-def collect(gpus=None):
-    """采集一次占卡状态，返回 {gpu_index: {busy, reason, pids, names, util_pct, mem_pct}}。"""
+def collect(gpus=None, comfy_busy_by_gpu=None):
+    """采集一次占卡状态，返回 {gpu_index: {busy, reason, pids, names, util_pct, mem_pct}}。
+
+    ⚠ `comfy_busy_by_gpu`: {gpu_index: bool} —— 该卡上 ComfyUI 是否正在跑任务。
+    **关键判据（2026-12-24 实测踩坑）**：如果 ComfyUI 自己就在跑（队列非空），
+    那张卡的高利用率/高显存是 ComfyUI 造成的，绝不能归因给 Blender ——
+    实测 dsh-host 上 5060Ti 正在跑 #351（175.9W），而三个 Blender 窗口只是开着 UI
+    （10 秒 CPU 增量仅 0.19/0.22/0.14 秒），没有 `comfy_busy_by_gpu` 会把
+    正常跑任务的卡误判成「Blender 占用」，直接卡死派单。
+    """
     procs = gpu_processes()
     _STATE["procs"] = procs
     metrics = _gpu_metrics(gpus)
+    comfy_busy_by_gpu = comfy_busy_by_gpu or {}
     result = {}
     for idx in sorted(set(list(procs.keys()) + list(metrics.keys()))):
         blender = [p for p in (procs.get(idx) or []) if _is_blender(p.get("name"))]
@@ -228,20 +299,24 @@ def collect(gpus=None):
         mem_used = int(m.get("mem_used_mb") or 0)
         busy = False
         why = ""
-        if blender:
-            # Linux 有每进程显存 → 直接按显存判；Windows 没有 → 只能按利用率判
+        if blender and not comfy_busy_by_gpu.get(idx):
+            # Linux 有每进程显存 → 直接按显存判
             proc_mem = max([int(p.get("mem_mb") or 0) for p in blender] or [0])
             if proc_mem >= MIN_PROC_MEM_MB:
                 busy, why = True, "blender_render"
-            elif util is not None and util >= MIN_UTIL_PCT:
-                busy, why = True, "blender_render"
-            elif mem_used and mem_used - int(_STATE["mem_base"].get(idx) or 0) >= MIN_MEM_GAP_MB:
-                # 比「这张卡上没有 Blender 时」的显存基线多占 ≥1G → Blender 在吃显存
-                busy, why = True, "blender_render"
-        else:
-            # 记基线：这张卡上没有 Blender 时的显存占用（下次好比对）
-            if mem_used:
-                _STATE["mem_base"][idx] = mem_used
+            else:
+                # Windows/WDDM 没有每进程显存 → 看 Blender 进程的 CPU 活跃度
+                # （真正渲染会持续吃 ≥0.5 核，只是开着 UI 则几乎不占 CPU）
+                cores = _blender_cpu_cores()
+                if cores is not None:
+                    if cores >= MIN_CPU_CORES:
+                        busy, why = True, "blender_render"
+                elif util is not None and util >= MIN_UTIL_PCT and mem_used and mem_used - int(_STATE["mem_base"].get(idx) or 0) >= MIN_MEM_GAP_MB:
+                    # CPU 测不到时的兜底：必须「利用率高」且「显存比基线高」同时成立
+                    busy, why = True, "blender_render"
+        # 基线只在「未判忙」时记（判忙时更新会把当前高显存当基线，下一轮 diff 归零）
+        if mem_used and not busy and not comfy_busy_by_gpu.get(idx):
+            _STATE["mem_base"][idx] = mem_used
         # 迟滞：连续命中 HIT_TIMES 次才判忙；连续回落 CLEAR_TIMES 次才判空闲
         hits = _STATE["hits"]
         misses = _STATE["misses"]

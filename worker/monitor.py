@@ -505,6 +505,28 @@ def _comfy_snapshots():
     return out
 
 
+def _comfy_busy_by_gpu():
+    """{gpu_index: bool} —— 该卡上有没有 ComfyUI 任务在跑/排队。
+
+    用途：高利用率/高显存先归因给 ComfyUI，只有 ComfyUI 队列空闲时才继续
+    判断是不是 Blender 在渲染（避免把正常跑任务的卡误判成 Blender 占用）。
+    """
+    out = {}
+    for t in TRACKERS:
+        idx = None
+        try:
+            idx = t._gpu_index_for_instance()
+        except Exception:
+            idx = None
+        if idx is None:
+            continue
+        busy = bool(getattr(t, "current", None)
+                    or getattr(t, "queue_running", None)
+                    or getattr(t, "queue_pending", None))
+        out[idx] = bool(out.get(idx)) or busy
+    return out
+
+
 def _attach_gpu_processes(gpus):
     """把进程表挂到每张卡的快照上（看板能看出「这张卡上有 Blender 在跑」）。"""
     procs = gpu_busy.processes_snapshot()
@@ -694,7 +716,7 @@ def _refresh_loop():
         # 显卡上有没有别的渲染进程（Blender）在占卡 —— ComfyUI 队列看不出来，
         # 不检测就会在两张渲染抢同一张卡时继续派活（8G 的 4060 尤其容易爆显存）。
         try:
-            gpu_busy.collect(GPU_CACHE.get("value") or [])
+            gpu_busy.collect(GPU_CACHE.get("value") or [], _comfy_busy_by_gpu())
             _attach_gpu_processes(GPU_CACHE.get("value") or [])
         except Exception as exc:
             print(f"[worker] Blender 占卡检测失败: {exc}", flush=True)

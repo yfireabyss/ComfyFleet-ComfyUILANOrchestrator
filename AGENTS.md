@@ -223,8 +223,12 @@ worker 会误判「显卡空闲」→ 派活过来 → 两个渲染抢显存（4
    WSL 必须走 nvidia-smi.exe（`worker/gpu_busy.py` 的 `_is_wsl()`）。
 2. **Windows/WDDM 不给每进程显存**（`used_gpu_memory` 显示 `[N/A]`）——
    只能靠「该卡利用率」+「比无 Blender 时的显存基线多占多少」两个信号。
-3. **Blender 只开着 UI 也会在卡上留上下文** —— 看到 blender.exe 就判忙会把整张卡闲置掉，
-   必须叠加利用率/显存判据，并且加迟滞（连续命中 2 次才判忙、连续回落 3 次才判空闲）。
+3. **Blender 只开着 UI 也会在卡上留上下文** —— 看到 blender.exe 就判忙会把整张卡闲置掉。
+   实测 dsh-host：5060Ti 上 ComfyUI #351 正在跑（175.9W），同时开着 3 个 Blender UI
+   （10 秒 CPU 增量合计仅 0.55 秒 ≈0.055 核），旧判据把正常跑任务的卡误判为「Blender 占用」。
+   **修法两条**：① 先用 ComfyUI 队列排除正在跑/排队的卡（`_comfy_busy_by_gpu()`）；
+   ② Windows 改用「Blender 进程 CPU 活跃度 ≥0.5 核」判据（`/proc` 或 PowerShell `Get-Process blender` 的 CPU 秒数作差），
+   不再只看卡利用率 + 显存基线。加迟滞（连续命中 2 次判忙、连续回落 3 次判空闲）。
 
 ---
 

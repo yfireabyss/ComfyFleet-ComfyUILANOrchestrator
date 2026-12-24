@@ -40,6 +40,7 @@ def _reset():
     gpu_busy._STATE['misses'] = {}
     gpu_busy._STATE['procs'] = {}
     gpu_busy._STATE['mem_base'] = {}
+    gpu_busy._blender_cpu_cores = lambda: 1.2  # 默认模拟「Blender 真在渲染」
 
 
 def _patch_procs(procs):
@@ -67,9 +68,10 @@ def main():
     check('Blender + 利用率 95% → 判忙', st.get(0, {}).get('busy') is True, str(st))
     check('忙的原因标成 blender_render', st.get(0, {}).get('reason') == 'blender_render', str(st))
 
-    # 2) 有 Blender 但利用率低（只是开着 UI）→ 不判忙
+    # 2) 有 Blender 但 CPU 几乎不动（只是开着 UI）→ 不判忙
     _reset()
     _patch_procs({0: [BLENDER]})
+    gpu_busy._blender_cpu_cores = lambda: 0.05
     gpus = [{'util_pct': 3, 'mem_used_mb': 900, 'mem_total_mb': 12282}]
     for _ in range(5):
         st = gpu_busy.collect(gpus)
@@ -99,6 +101,7 @@ def main():
     for _ in range(3):
         gpu_busy.collect(gpus)
     idle = [{'util_pct': 2, 'mem_used_mb': 900, 'mem_total_mb': 12282}]
+    gpu_busy._blender_cpu_cores = lambda: 0.05
     s = gpu_busy.collect(idle)
     check('回落第 1 次仍算忙', bool(s.get(0)), str(s))
     gpu_busy.collect(idle)
@@ -143,27 +146,55 @@ def main():
         st = gpu_busy.collect(gpus)
     check('每进程显存 4GB → 判忙（利用率不高也算）', bool(st.get(0)), str(st))
 
-    # 9) 显存基线：Blender 在卡上、显存比基线多 ≥1G → 判忙（利用率低也算）
+    # 9) CPU 测不到时：利用率 ≥30% 且 显存比基线多 ≥1G 才判忙
     _reset()
     _patch_procs({})
     gpus = [{'util_pct': 1, 'mem_used_mb': 2000, 'mem_total_mb': 12282}]
     gpu_busy.collect(gpus)          # 无 Blender → 记基线 2000MB
     _patch_procs({0: [BLENDER]})
-    gpus = [{'util_pct': 5, 'mem_used_mb': 3600, 'mem_total_mb': 12282}]
+    gpu_busy._blender_cpu_cores = lambda: None
+    gpus = [{'util_pct': 95, 'mem_used_mb': 3600, 'mem_total_mb': 12282}]
     for _ in range(3):
         st = gpu_busy.collect(gpus)
-    check('显存比基线多 1.6G → 判忙（利用率只有 5%）', bool(st.get(0)), str(st))
+    check('CPU 测不到 + 利用率 95% + 显存涨 1.6G → 判忙', bool(st.get(0)), str(st))
 
-    # 10) 显存基线：Blender 在卡上但显存没涨 → 不判忙
+    # 10) CPU 测不到 + 利用率低 → 不判忙（避免误报）
     _reset()
     _patch_procs({})
     gpus = [{'util_pct': 1, 'mem_used_mb': 2000, 'mem_total_mb': 12282}]
     gpu_busy.collect(gpus)
     _patch_procs({0: [BLENDER]})
-    gpus = [{'util_pct': 2, 'mem_used_mb': 2100, 'mem_total_mb': 12282}]
+    gpu_busy._blender_cpu_cores = lambda: None
+    gpus = [{'util_pct': 5, 'mem_used_mb': 3600, 'mem_total_mb': 12282}]
     for _ in range(3):
         st = gpu_busy.collect(gpus)
-    check('显存没明显涨 → 不判忙', not st.get(0), str(st))
+    check('CPU 测不到 + 利用率只有 5% → 不判忙', not st.get(0), str(st))
+
+    # 11) 回归：ComfyUI 正在跑 + Blender 只开着 UI → 不能判忙（dsh-host #351 实测）
+    _reset()
+    _patch_procs({0: [BLENDER]})
+    gpus = [{'util_pct': 100, 'mem_used_mb': 15707, 'mem_total_mb': 16311}]
+    for _ in range(3):
+        st = gpu_busy.collect(gpus, comfy_busy_by_gpu={0: True})
+    check('ComfyUI 正在跑时，不把卡忙归因给 Blender', not st.get(0), str(st))
+
+    # 12) 回归：ComfyUI 空闲 + Blender 在跑（CPU ≈ 1.2 核）→ 判忙
+    _reset()
+    _patch_procs({0: [BLENDER]})
+    gpu_busy._blender_cpu_cores = lambda: 1.2
+    gpus = [{'util_pct': 95, 'mem_used_mb': 8000, 'mem_total_mb': 16311}]
+    for _ in range(3):
+        st = gpu_busy.collect(gpus, comfy_busy_by_gpu={0: False})
+    check('ComfyUI 空闲 + Blender CPU 1.2 核 → 判忙', bool(st.get(0)), str(st))
+
+    # 13) 回归：ComfyUI 空闲 + Blender 只开着 UI（CPU 0.05 核）→ 不判忙
+    _reset()
+    _patch_procs({0: [BLENDER]})
+    gpu_busy._blender_cpu_cores = lambda: 0.05
+    gpus = [{'util_pct': 2, 'mem_used_mb': 1200, 'mem_total_mb': 16311}]
+    for _ in range(3):
+        st = gpu_busy.collect(gpus, comfy_busy_by_gpu={0: False})
+    check('ComfyUI 空闲 + Blender CPU 0.05 核（只开 UI）→ 不判忙', not st.get(0), str(st))
 
     print()
     print(f'通过 {passed} 项，失败 {failed} 项')
