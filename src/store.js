@@ -2619,11 +2619,24 @@ export const H3_4070_MAX_SEGMENT = 277;                 // 4 步 turbo 档上限
 export const H3_4060_MAX_SEGMENT = 141;
 
 /**
- * H3 耗时估算系数：秒 /（总帧数 × 步数 × 百万像素），2026-12-24 由 verified 样本标定。
- *   4060 中位 1.109（n=6）、4070 中位 0.407（n=56）、5060ti 中位 0.438（n=49）
+ * H3 耗时估算系数：秒 /（总帧数 × 步数 × 百万像素），**按采样步数分档**。
+ * 2026-12-24 标定：
+ *   · 4 步 turbo 档 —— verified 样本中位数：4060 1.109（n=6）、4070 0.433（n=31）、5060ti 0.498（n=14）
+ *   · 9 步以上档 —— 由运行中任务的实时帧进度反推：4070 0.662（#357）、5060ti 0.659（#351）
+ *     （12 步时每步更贵，不是固定开销摊薄 —— 用 4 步系数会把 12 步任务低估约 1.5 倍）
+ *   · 4060 的 9+ 步档是**推算值**（按大卡步数比 0.66/0.43 套用），等有 verified 样本再替换。
  * 用途：派发时比较「4060 立刻做」vs「等大卡空出来再做」谁先交付（交付时间优先）。
  */
-export const H3_ESTIMATE_K = { '4060': 1.109, '4070': 0.407, '5060ti': 0.438 };
+export const H3_ESTIMATE_K = {
+  '4步': { '4060': 1.109, '4070': 0.433, '5060ti': 0.498 },
+  '9+步': { '4060': 1.690, '4070': 0.662, '5060ti': 0.659 },
+};
+
+/** 取估算系数（按步数档）。 */
+export function estimateK(steps, instance) {
+  const tbl = (Number(steps) || 0) > 8 ? H3_ESTIMATE_K['9+步'] : H3_ESTIMATE_K['4步'];
+  return tbl[String(instance || '')] || tbl['5060ti'];
+}
 
 /** 估算某 H3 视频任务在指定实例上的总耗时（秒）；缺信息返回 null。 */
 export function estimateH3Seconds(promptObj, instance) {
@@ -2633,8 +2646,7 @@ export function estimateH3Seconds(promptObj, instance) {
   const sz = parseVideoSize(promptObj);
   if (!fr.total || !steps || !sz.width || !sz.height) return null;
   const mp = (sz.width * sz.height) / 1e6;
-  const k = H3_ESTIMATE_K[String(instance || '')] || 0.438;
-  return k * fr.total * steps * mp;
+  return estimateK(steps, instance) * fr.total * steps * mp;
 }
 
 /** 按采样步数取 4070 单段帧数上限（实测分档）。 */
