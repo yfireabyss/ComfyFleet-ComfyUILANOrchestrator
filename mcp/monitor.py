@@ -125,6 +125,19 @@ _JOB_LOCK = threading.Lock()  # 固定会话：同一时刻只跑一个 DSH 会�
 
 
 
+# ── headless 执行用的 DSH_HOME（与用户 web 实例隔离）──
+# 背景（2026-12-25）：DSH web 服务（3080）会对它见过的会话长期持有 flock 写锁，
+# job-mcp 用 --session-id 复用 slot 会话时报
+# "session ... is already owned by an active write handle"（实测 slot 11/12/13 全中）。
+# 根因是 slot 会话与 web 共用 ~/.dsh/sessions 同一份存储。
+# 解法：headless 子进程用独立的 DSH_HOME（默认 ~/.dsh-headless），
+#   · 凭据/账号/插件配置软链回 ~/.dsh（provider 照常可用）；
+#   · sessions/ 与 storages/ 是真实独立目录 → web 完全看不到 slot 会话，不会抢锁；
+#   · 副作用正好是我们要的：执行对话不再出现在用户的会话列表里，不产生垃圾对话。
+DSH_HOME = os.path.expanduser(os.environ.get("CF_DSH_HOME") or "~/.dsh-headless")
+if not os.path.isdir(os.path.join(DSH_HOME, "sessions")):
+    DSH_HOME = os.path.expanduser("~/.dsh")
+
 SLOTS_FILE = os.environ.get("CF_JOB_MCP_SLOTS_FILE") or os.path.join(_job_root(), "job_sessions.json")
 TASKS_FILE = os.environ.get("CF_JOB_MCP_TASKS_FILE") or os.path.join(_job_root(), "job_tasks.json")
 SLOT_NAMES = ["11-serv任务1", "12-serv任务2", "13-serv任务3"]
@@ -157,7 +170,7 @@ def _slots_save():
 def _session_dirs(sid):
     name = str(sid) if str(sid).startswith("session-") else f"session-{sid}"
     try:
-        return [d for d in glob.glob(os.path.expanduser(f"~/.dsh/sessions/*/{name}")) if os.path.isdir(d)]
+        return [d for d in glob.glob(os.path.join(DSH_HOME, "sessions", "*", name)) if os.path.isdir(d)]
     except Exception:
         return []
 
@@ -238,7 +251,7 @@ def _session_cwd(sid):
         uuid = str(sid)
         if uuid.startswith("session-"):
             uuid = uuid[len("session-"):]
-        p = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+        p = os.path.join(DSH_HOME, "storages", "session_projcache", "sessions", f"{uuid}.json")
         with open(p, "r", encoding="utf-8") as fh:
             d = json.load(fh)
         return str((d.get("record") or {}).get("identity", {}).get("cwd") or "")
@@ -250,9 +263,9 @@ def _set_session_title(sid, title):
     """给会话改标题：只改 projcache 标题（不重写 zstd 会话日志 —— 重写会与 DSH 进程并发写冲突导致会话日志损坏）。"""
     try:
         uuid = sid[len("session-"):] if str(sid).startswith("session-") else str(sid)
-        pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/session-{uuid}.json")
+        pc = os.path.join(DSH_HOME, "storages", "session_projcache", "sessions", f"session-{uuid}.json")
         if not os.path.exists(pc):
-            pc = os.path.expanduser(f"~/.dsh/storages/session_projcache/sessions/{uuid}.json")
+            pc = os.path.join(DSH_HOME, "storages", "session_projcache", "sessions", f"{uuid}.json")
         if not os.path.exists(pc):
             return False
         with open(pc, "r", encoding="utf-8") as fh:
@@ -279,8 +292,7 @@ def _set_session_title(sid, title):
 def _dsh_new_session(prompt, timeout=180):
     """新建一个 DSH 会话（headless 跑一轮），返回 session id。"""
     try:
-        env = os.environ.copy()
-        env.setdefault("HOME", "/home/fireabyss")
+        env = _dsh_env()
         r = subprocess.run(_dsh_cmd(prompt, ""), cwd=PROJECT_DIR, env=env,
                            capture_output=True, text=True, timeout=timeout)
         sid, _text, _kind = _parse_events(r.stdout or "")
@@ -404,9 +416,19 @@ def _local_task_set(jid, **kw):
         _tasks_save()
 
 
+def _dsh_env():
+    """dsh headless 子进程的环境：独立 DSH_HOME（slot 会话与 DSH web 实例物理隔离，
+    避免 web 长期持有写锁导致 --session-id 复用报 already owned）。"""
+    env = os.environ.copy()
+    env.setdefault("HOME", "/home/fireabyss")
+    env["DSH_HOME"] = DSH_HOME
+    return env
+
+
 def _dsh_cmd(prompt, sid):
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write"]
+
     # 固定复用 slot 会话（11/12/13 三个执行对话），**不能**每个 job 新建会话：
     # 实测 2026-12-24 一夜之间刷出 44 个「你在 ComfyFleet 项目目录下」垃圾对话
     # （provider 401 重试器每 2 分钟触发一次 job，每次都新建一个会话）。
@@ -682,8 +704,7 @@ def _run_job(job, callback):
             _serv_json(f"/api/jobs/{jid}/assign", {"slot": slot["name"], "session": session}, timeout=10)
         except Exception:
             pass
-        env = os.environ.copy()
-        env.setdefault("HOME", "/home/fireabyss")
+        env = _dsh_env()
         for attempt in range(2):
             proc = subprocess.Popen(_dsh_cmd(_job_prompt(job), session),
                                     cwd=PROJECT_DIR, env=env, stdout=subprocess.PIPE,

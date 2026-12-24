@@ -14,6 +14,11 @@ Environment=CF_MCP_NAME=job-mcp
 Environment=CF_PROJECT_DIR=/home/fireabyss/31-Projects/comfyfleet-dev
 Environment=CF_BRIDGE_HOST=0.0.0.0
 Environment=CF_BRIDGE_PORT=8799
+# headless 执行对话用独立 DSH_HOME：slot 会话与 DSH web 实例（3080）物理隔离。
+# web 会对它见过的会话长期持有 flock 写锁，job-mcp 复用 --session-id 时会报
+# "session ... is already owned by an active write handle"；隔离后 web 看不到这些会话，
+# 既能稳定复用三个固定执行对话，也不会在用户会话列表里堆垃圾对话。
+Environment=CF_DSH_HOME=/home/fireabyss/.dsh-headless
 ExecStart=/usr/bin/python3 /home/fireabyss/job-mcp/launcher.py
 Restart=always
 RestartSec=3
