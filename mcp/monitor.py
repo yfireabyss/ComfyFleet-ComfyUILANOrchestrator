@@ -164,6 +164,55 @@ def _session_dirs(sid):
 
 
 
+def _session_log_path(sid):
+    dirs = _session_dirs(sid)
+    if not dirs:
+        return ""
+    return os.path.join(dirs[0], "session.v4.jsonl.zstd")
+
+
+def _repair_session_header_frame(sid):
+    """把「整份日志压成 1 个 zstd frame」的旧会话重写成「头帧 + 事件帧」。
+
+    DSH 0.3.0-rc.3 读会话时要求第一帧恰好只有 header 一行
+    （dsh-session-persistence-jsonl 的 assertZstdHeaderFrame），而旧版 job-mcp
+    建的 slot 会话整份日志被压成一帧 → 复用 --session-id 必报
+    "first frame is not exactly one header line"。已存在的旧会话就地修好即可复用。
+    返回 True=文件已是多帧或已修好；False=修不了。
+    """
+    f = _session_log_path(sid)
+    if not f or not os.path.isfile(f):
+        return False
+    try:
+        raw = open(f, "rb").read()
+        # 扫描 zstd frame 个数（magic 0xFD2FB528 小端 = 28 b5 2f fd）
+        n = raw.count(b"\x28\xb5\x2f\xfd")
+        if n > 1:
+            return True   # 已是多帧，不用修
+        # 用 node 的 zstd 解压 → 按第一行切 → 分别压缩成两帧（保留 checksum）
+        js = (
+            "const fs=require('fs'),z=require('zlib');"
+            "const f=process.argv[1];const raw=fs.readFileSync(f);"
+            "const txt=z.zstdDecompressSync(raw).toString('utf8');"
+            "const nl=txt.indexOf('\n');if(nl<0)process.exit(2);"
+            "const o={params:{[z.constants.ZSTD_c_checksumFlag]:1}};"
+            "const f1=z.zstdCompressSync(Buffer.from(txt.slice(0,nl+1),'utf8'),o);"
+            "const rest=txt.slice(nl+1);"
+            "const f2=rest.length?z.zstdCompressSync(Buffer.from(rest,'utf8'),o):Buffer.alloc(0);"
+            "fs.writeFileSync(f+'.tmp',Buffer.concat([f1,f2]));"
+        )
+        r = subprocess.run(["node", "-e", js, f], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            print(f"[job-mcp] 修复会话帧失败 {sid}: {r.stderr[:200]}", flush=True)
+            return False
+        os.replace(f + ".tmp", f)
+        print(f"[job-mcp] 会话 {sid} 已从单帧修复为头帧+事件帧", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[job-mcp] 修复会话帧异常 {sid}: {exc}", flush=True)
+        return False
+
+
 def _session_ok(sid):
     """会话目录存在且 zstd 日志能正常读取（防损坏会话一直拖垮 job）。"""
     dirs = _session_dirs(sid)
@@ -174,9 +223,13 @@ def _session_ok(sid):
         return False
     try:
         r = subprocess.run(["zstdcat", f], capture_output=True, timeout=15)
-        return r.returncode == 0 and len(r.stdout) > 0
+        ok = r.returncode == 0 and len(r.stdout) > 0
     except Exception:
         return False
+    if ok:
+        # 单帧旧格式能被 zstdcat 读，但 DSH 复用时必报 corrupt → 顺手修好
+        _repair_session_header_frame(sid)
+    return ok
 
 
 def _session_cwd(sid):
@@ -354,10 +407,11 @@ def _local_task_set(jid, **kw):
 def _dsh_cmd(prompt, sid):
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write"]
-    # DSH 0.3.0-rc.3 复用已存在的 session 会话时，可能读自己的 session.v4.jsonl.zstd 失败
-    # （报 corrupt Zstandard session log，尽管文件本身完好）。为稳定起见，
-    # 一律用全新会话执行（不传 --session-id）；slot 仅用于登记与命名。
-    if os.environ.get("CF_JOB_MCP_REUSE_SESSION") == "1" and sid:
+    # 固定复用 slot 会话（11/12/13 三个执行对话），**不能**每个 job 新建会话：
+    # 实测 2026-12-24 一夜之间刷出 44 个「你在 ComfyFleet 项目目录下」垃圾对话
+    # （provider 401 重试器每 2 分钟触发一次 job，每次都新建一个会话）。
+    # 只有当 sid 为空（新建 slot 初始化）或显式 CF_JOB_MCP_REUSE_SESSION=0 时才不传。
+    if sid and os.environ.get("CF_JOB_MCP_REUSE_SESSION") != "0":
         cmd += ["--session-id", sid]
     cmd.append(prompt)
     return cmd

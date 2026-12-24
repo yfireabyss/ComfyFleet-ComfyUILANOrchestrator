@@ -87,16 +87,20 @@ class TestSession(unittest.TestCase):
         self.assertEqual(kind, "completed")
 
     def test_dsh_cmd_session_flag(self):
-        # 默认每次新会话（规避 DSH 0.3.0-rc.3 会话日志 corrupt）；CF_JOB_MCP_REUSE_SESSION=1 才复用 --session-id
+        # 固定复用 slot 会话：传了 sid 就默认带 --session-id（不再每个 job 新建对话，
+        # 实测 2026-12-24 一夜刷出 44 个垃圾对话）。
+        # 新建 slot（sid 为空）不传；显式 CF_JOB_MCP_REUSE_SESSION=0 才退回新建。
         c1 = jm._dsh_cmd("p", "session-abc")
-        self.assertNotIn("--session-id", c1)
+        self.assertIn("--session-id", c1)
+        self.assertIn("session-abc", c1)
         self.assertIn("--json", c1)
+        c_new = jm._dsh_cmd("p", "")
+        self.assertNotIn("--session-id", c_new)
         old = os.environ.get("CF_JOB_MCP_REUSE_SESSION")
         try:
-            os.environ["CF_JOB_MCP_REUSE_SESSION"] = "1"
+            os.environ["CF_JOB_MCP_REUSE_SESSION"] = "0"
             c2 = jm._dsh_cmd("p", "session-abc")
-            self.assertIn("--session-id", c2)
-            self.assertIn("session-abc", c2)
+            self.assertNotIn("--session-id", c2)
         finally:
             if old is None:
                 os.environ.pop("CF_JOB_MCP_REUSE_SESSION", None)

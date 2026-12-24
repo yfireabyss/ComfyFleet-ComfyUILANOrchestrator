@@ -1171,6 +1171,25 @@ export function inferTaskKind(prompt) {
   } catch { return ''; }
 }
 
+/**
+ * 声明 task_kind 与工作流实际推断不一致 → 返回错误说明，否则 ''。
+ * 实测 #395：FluxProExpand + SaveImage（图片工作流）被声明成 video_long，
+ * 于是绕过「图片固定 4060」的规则派到了 4070，白占一张大卡还失败。
+ * 只有推断得出明确类型（image/tts/asr/video_short/video_long）时才比对。
+ */
+export function taskKindMismatch(promptObj, declared) {
+  const d = String(declared || '').trim();
+  if (!d) return '';
+  if (d === 'blender') return '';
+  const inferred = inferTaskKind(promptObj);
+  if (!inferred) return '';
+  const video = (k) => k === 'video_short' || k === 'video_long';
+  if (inferred === d) return '';
+  if (video(inferred) && video(d)) return '';   // short/long 之间不较真
+  return `task_kind 写的是 ${d}，但按工作流结构推断应为 ${inferred}`
+    + '（声明与工作流不符会让派卡走错档位，实测 #395 图片工作流声明 video_long 被派到 4070）';
+}
+
 /** 任务类型对应的显卡角色：只有 image/TTS/ASR 固定 4060；视频（video_short/video_long）一律交给 4070/5060ti（target_instance 留空，谁空谁接）。 */
 // 低分辨率视频：宽 <= 832 且 高 <= 480。
 // 这类任务允许在 4070/5060ti 都占用时落到 4060（4060 上已装好 H3 模型，只是慢）。
@@ -3600,6 +3619,31 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
     }
   }
 
+  // ── 云端 API 节点（api_node / partner 分类）──
+  // 这些节点要 ComfyUI 登录/API Key（ComfyUI 云端 partner 节点），本机未登录时
+  // ComfyUI 直接报 "Unauthorized: Please login first to use this node"（实测 #393/#395
+  // FluxProExpandNode 白跑两轮）。提交前就拦下，别浪费一次排队。
+  const apiNodes = [];
+  for (const [nid, node] of Object.entries(promptObj)) {
+    if (!node || typeof node !== 'object') continue;
+    const ct = String(node.class_type || '');
+    const spec = obj[ct];
+    if (!spec) continue;
+    const cat = String(spec.category || '');
+    if (spec.api_node === true || cat.startsWith('partner/')) {
+      apiNodes.push({ node: nid, class_type: ct, category: cat });
+    }
+  }
+  const apiNodeErrors = [];
+  if (apiNodes.length) {
+    apiNodeErrors.push({
+      reason: `工作流含云端 API 节点 ${apiNodes.map((x) => x.class_type).join('、')}（category=${apiNodes[0].category}）：`
+            + '这类节点要 ComfyUI 账号登录/API Key，本机未登录时 ComfyUI 报 "Unauthorized: Please login first to use this node"'
+            + '（实测 #393/#395 FluxProExpandNode）。请改用本地节点（如 KSampler/Flux 本地模型）或先登录 ComfyUI 云端账号',
+      nodes: apiNodes.slice(0, 10),
+    });
+  }
+
   // 4070 帧数硬约束（规约第 43 行）：4070 只有 12G，H3 8段工作流第一段超过 277 帧时
   // 模型需 19983MB 导致 dynamic VRAM loading 换页死锁/假死（实测 #329：328 帧，
   // GPU 100% 但功耗 44W、日志 36 分钟不动）。这类任务只能发 5060ti（16G）。
@@ -3629,9 +3673,9 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
   }
   return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0
       && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0
-      && frameErrors.length === 0 && requiredMissing.length === 0,
+      && frameErrors.length === 0 && requiredMissing.length === 0 && apiNodeErrors.length === 0,
     errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
     no_output: noOutput, missing_files: missingFiles, frame_errors: frameErrors,
-    missing_required: requiredMissing,
+    missing_required: requiredMissing, api_nodes: apiNodeErrors,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }

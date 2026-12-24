@@ -1441,19 +1441,23 @@ def _call_tool(name, args):
                             for _e in (_vr.get("missing_files") or []): _parts.append(f"缺少参考素材 {_e.get('name')}（未登记也未在素材库）")
                             for _e in (_vr.get("frame_errors") or []): _parts.append(str(_e.get("reason") or ""))
                             for _e in (_vr.get("missing_required") or []): _parts.append(str(_e.get("reason") or ""))
+                            for _e in (_vr.get("api_nodes") or []): _parts.append(str(_e.get("reason") or ""))
+                            for _e in (_vr.get("kind_errors") or []): _parts.append(str(_e.get("reason") or ""))
                             _detail = "; ".join(_parts)
                         all_problems.append("工作流预检失败：" + _detail)
                         # 结构化一并带出 —— agent 不用从文本里抠，也能直接程序化处理
                         _struct.update({k: (_vr.get(k) or []) for k in
                                         ("errors", "missing_nodes", "type_errors", "slot_errors",
-                                         "no_output", "missing_files", "frame_errors", "missing_required")})
+                                         "no_output", "missing_files", "frame_errors", "missing_required",
+                                         "api_nodes", "kind_errors")})
                 except urllib.error.HTTPError as _ve:
                     try:
                         _vb = json.loads(_ve.read().decode("utf-8", "replace") or "{}")
                         all_problems.append("工作流预检失败：" + str(_vb.get("detail") or _vb.get("error") or _ve))
                         _struct.update({k: (_vb.get(k) or []) for k in
                                         ("errors", "missing_nodes", "type_errors", "slot_errors",
-                                         "no_output", "missing_files", "frame_errors", "missing_required")})
+                                         "no_output", "missing_files", "frame_errors", "missing_required",
+                                         "api_nodes", "kind_errors")})
                     except Exception:
                         all_problems.append("工作流预检失败（HTTP " + str(_ve.code) + "）")
                 except Exception as _ve:

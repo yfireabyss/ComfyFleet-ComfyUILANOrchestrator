@@ -1605,6 +1605,12 @@ async function handleApi(req, res, url) {
       const autoCorrected = _corr0.auto_corrected;
       if (autoCorrected) inst = _corr0.instance;
       const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, inst);
+      // 声明 task_kind 与工作流结构不符（实测 #395：图片工作流声明 video_long → 派到 4070 白跑）
+      const _kindErr = taskStore.taskKindMismatch ? taskStore.taskKindMismatch(b.prompt, b.task_kind || '') : '';
+      if (_kindErr) {
+        r.kind_errors = [{ reason: _kindErr }];
+        r.ok = false;
+      }
       const bad = (r.errors || []).map((e) => `${e.node}:${e.class_type}.${e.input}=${e.value}`).join('; ');
       const miss = (r.missing_nodes || []).map((n) => `${n.node}:${n.class_type}`).join('; ');
       const badType = (r.type_errors || []).map((e) => `${e.node}:${e.class_type}.${e.input} 期望${e.expected} 但来源${e.source_node}(${e.source_class})是${e.received}`).join('; ');
@@ -1613,8 +1619,10 @@ async function handleApi(req, res, url) {
       const badFile = (r.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
       const badFrame = (r.frame_errors || []).map((e) => e.reason).join('; ');
       const badReq = (r.missing_required || []).map((e) => e.reason).join('; ');
+      const badApi = (r.api_nodes || []).map((e) => e.reason).join('; ');
+      const badKind = (r.kind_errors || []).map((e) => e.reason).join('; ');
       return sendJson(res, 200, { ...r, task_kind: kind, instance: inst, auto_corrected: autoCorrected,
-        detail: [badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+        detail: [badKind, badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
         checked_at: Date.now(),
         hint: r.ok ? (autoCorrected ? `预检通过，可以提交（目标已自动改派到 ${inst}）` : '预检通过，可以提交')
                    : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
@@ -1647,6 +1655,11 @@ async function handleApi(req, res, url) {
           console.log(`[auto-correct] ${autoCorrected.reason}`);
         }
       }
+      // 声明 task_kind 与工作流结构不符 → 直接拒绝（实测 #395 图片工作流声明 video_long 被派到 4070）
+      {
+        const _km = taskStore.taskKindMismatch ? taskStore.taskKindMismatch(b.prompt, b.task_kind || '') : '';
+        if (_km) return sendJson(res, 400, { error: '提交预校验失败：' + _km, kind_errors: [{ reason: _km }] });
+      }
       const _kind0b = String(b.task_kind || '').trim() || (taskStore.inferTaskKind ? taskStore.inferTaskKind(b.prompt) : '');
       // 预校验：用 worker 上报的 /object_info 检查模型/节点在目标实例是否存在（绕过 MCP 直接提交也拦得住）
       // Blender 渲染任务不是 ComfyUI 工作流 → 跳过
@@ -1678,11 +1691,13 @@ async function handleApi(req, res, url) {
             const badFile = (vr.missing_files || []).map((e) => `缺少参考素材 ${e.name}：${e.reason}`).join('; ');
             const badFrame = (vr.frame_errors || []).map((e) => e.reason).join('; ');
             const badReq = (vr.missing_required || []).map((e) => e.reason).join('; ');
+            const badApi = (vr.api_nodes || []).map((e) => e.reason).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
               invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
               slot_errors: vr.slot_errors || [], no_output: vr.no_output || [], missing_files: vr.missing_files || [],
               frame_errors: vr.frame_errors || [], missing_required: vr.missing_required || [],
-              detail: [badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+              api_nodes: vr.api_nodes || [],
+              detail: [badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }
