@@ -52,6 +52,7 @@ _LOCK = threading.Lock()
 _ACTIVE = None            # 当前活动作业（job dict）
 _DET_CACHE = {"at": 0.0, "val": None}
 _SNAP_CACHE = {"at": 0.0, "val": None}
+_RUN_CACHE = {"at": 0.0, "val": None}
 _RECOVERED = {"done": False}
 
 
@@ -279,35 +280,57 @@ def detect(force=False):
 
 # ── 检测正在执行的 Blender 渲染任务 ─────────────────────────────────────
 
-def running_tasks():
-    """本机正在执行的 Blender 进程列表（含 PID；用于监控与防重入）。"""
+def running_tasks(force=False):
+    """本机正在执行的 Blender 渲染任务列表（只认带 -b / --background 的后台渲染，
+    只开着 Blender UI 的进程不算）。带 8 秒缓存：Windows 侧要走 PowerShell，不能每轮都起。"""
+    now = time.time()
+    if not force and _RUN_CACHE["val"] is not None and now - _RUN_CACHE["at"] < 8:
+        return _RUN_CACHE["val"]
     mode = _mode()
     out = []
     if mode == "linux":
+        # 只认「程序名就是 blender」的进程（/proc/<pid>/comm）；不能拿整条 cmdline 里出现 blender
+        # 来匹配 —— 实测 rsync 命令行里含 34-blender 路径也会被误判成 Blender 渲染任务。
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
                 continue
             try:
+                with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="ignore") as fh:
+                    comm = fh.read().strip().lower()
+                if "blender" not in comm:
+                    continue
                 with open(f"/proc/{pid}/cmdline", "rb") as fh:
                     raw = fh.read()
                 parts = [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
-                joined = " ".join(parts).lower()
-                if "blender" in joined and ("-b" in parts or "--background" in parts or "-a" in parts):
-                    out.append({"pid": int(pid), "cmd": " ".join(parts)[:200]})
+                # 只把「后台渲染」算作渲染任务：带 -b / --background
+                if not any(p in ("-b", "--background") for p in parts):
+                    continue
+                out.append({"pid": int(pid), "name": comm, "cmd": " ".join(parts)[:200]})
             except Exception:
                 continue
-        return out
-    # WSL / Windows：Windows 进程不在 /proc 里，走 tasklist.exe
-    try:
-        exe = "/mnt/c/Windows/System32/tasklist.exe" if os.name != "nt" else "tasklist.exe"
-        r = subprocess.run([exe, "/FI", "IMAGENAME eq blender.exe", "/FO", "CSV", "/NH"],
-                           capture_output=True, timeout=15)
-        txt = (r.stdout or b"").decode("gbk", "replace")
-        for row in csv.reader(txt.splitlines()):
-            if row and row[0].strip().lower() == "blender.exe":
-                out.append({"pid": row[1].strip() if len(row) > 1 else "", "name": "blender.exe"})
-    except Exception:
-        pass
+    else:
+        # WSL / Windows：Windows 进程不在 /proc 里；tasklist 只能给进程名、看不到命令行
+        # → 用 PowerShell Win32_Process 取 CommandLine，只认带 -b / --background 的渲染任务。
+        try:
+            ps = ("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+                  if os.name != "nt" else "powershell.exe")
+            code = ("Get-CimInstance Win32_Process -Filter \"Name='blender.exe'\" | "
+                    "ForEach-Object { [string]$_.ProcessId + '|' + [string]$_.CommandLine }")
+            r = subprocess.run([ps, "-NoProfile", "-Command", code], capture_output=True, timeout=30)
+            txt = (r.stdout or b"").decode("gbk", "replace")
+            for line in txt.splitlines():
+                line = line.strip()
+                if "|" not in line:
+                    continue
+                pid, _, cmdline = line.partition("|")
+                cmdline = cmdline.strip()
+                if not re.search(r'(^|[\s"])' + r'(-b|--background)' + r'($|[\s"])', cmdline):
+                    continue
+                out.append({"pid": pid.strip(), "name": "blender.exe", "cmd": cmdline[:200]})
+        except Exception:
+            pass
+    _RUN_CACHE["val"] = out
+    _RUN_CACHE["at"] = now
     return out
 
 
@@ -555,7 +578,7 @@ def _launch(job):
             f'set CF_BLENDER_WHITE={"1" if job["white_model"] else "0"}',
             f'set CF_BLENDER_TASK={job["task_no"]}',
             f'{cmdline} > "{job["log_win"]}" 2>&1',
-            f'echo %ERRORLEVEL%> "{job["rc_win"]}"',
+            f'echo %ERRORLEVEL% > "{job["rc_win"]}"',
         ]
         text = "\r\n".join(lines) + "\r\n"
         with open(job["bat_wsl"], "wb") as fh:
@@ -715,7 +738,9 @@ def _encode_vse(job, frames, fps, out_mp4_wsl):
         out_cfg = _to_win_path(out_mp4_wsl)
         enc_arg = _to_win_path(enc_wsl)
         cfg_arg = _to_win_path(cfg_wsl)
-        exe = job["exe_win"]
+        # 从 WSL 起 Windows blender.exe：可执行文件必须用 WSL 路径（/mnt/...），
+        # 传给它的参数用 Windows 路径（Windows 进程不认 /mnt）
+        exe = job["exe_wsl"]
     else:
         frames_cfg = frames
         out_cfg = out_mp4_wsl
@@ -904,6 +929,15 @@ def _run_job(serv, job):
             time.sleep(1.0)
         rc = _rc_value(job)
         frames = _frame_files(job.get("outdir_wsl") or "")
+        # 只收本次作业开始之后产出的帧（避免 outdir 里历史帧混进来）
+        try:
+            _st = float(job.get("started_at") or 0)
+            if _st > 0 and frames:
+                _new = [f for f in frames if os.path.getmtime(f) >= _st - 5]
+                if _new:
+                    frames = _new
+        except Exception:
+            pass
         _finalize(serv, job, rc if rc is not None else -1, frames)
     except Exception as exc:
         _report(serv, task_id, False, f"Blender 任务执行异常：{exc}")

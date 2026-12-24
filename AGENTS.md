@@ -232,6 +232,14 @@ worker 会误判「显卡空闲」→ 派活过来 → 两个渲染抢显存（4
 
 ---
 
+## 三之三、Blender 渲染任务（`task_kind='blender'`，2026-12-24 定）
+
+- 队列新增 `task_kind='blender'`（白模渲染）：`prompt` 是 Blender 作业单（`blend` / `script` / `outdir` / `frames` / `resolution` / `fps` / `engine` / `white_model` / `args`），**不是** ComfyUI 工作流（跳过 object_info 预检）。
+- **派发**：worker 能力 `kinds` 含 `blender`（装了 Blender 自动声明；dev 本机 `CF_KINDS=blender` 只声明 blender）；serv 把 blender 任务 `target_instance` 固定为虚拟实例 `blender`，并与显卡实例严格隔离（`instance='blender'` 只领 blender 任务、4060/4070/5060ti 不领 blender 任务）。
+- **执行**（`worker/blender_jobs.py`）：探测本机 Blender 与默认产物目录（`scene.render.filepath`）；检测正在执行的渲染任务（只认带 `-b`/`--background` 的进程——只开 Blender UI 不算）；Windows 主机（WSL）用 **Windows 计划任务**（`schtasks /Create` + `/Run`，批处理 GBK+CRLF）拉起 `blender.exe`，dev 本机直接子进程；轮询 rc 文件 + 帧数上报进度；结束后编码 mp4（有 `ffmpeg` 用 ffmpeg，10600 WSL 没有则回退 Blender VSE，Blender 5.2 需先 `media_type='VIDEO'`）；活动作业落盘 `data/blender-active.json`，worker 重启可接回收尾。
+- **产物**：`artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>`（每日从 0001 开始；`queue_tasks.blender_dir` 存该目录名），URL `/api/artifacts/blender/<dir>/<name>`；MCP 校验/缓存/唤醒沿用原链路。`task_queue.recover_on_start` 跳过 `instance='blender'`。
+- **部署**：dev 本机 worker = systemd `comfyfleet-worker.service`（venv `/home/fireabyss/worker-venv`，`--name dev`，`CF_KINDS=blender`，`CF_LAUNCHER_LOCK_PORT=9762` 避开 job-mcp 的 9761）；serv `config/nodes.json` 的 `workers` 增加 dev（`http://192.168.188.108:9760`）。
+
 ## 四、测试要求
 
 **不许用 DOM 桩代替真实浏览器。**
@@ -241,6 +249,7 @@ DOM 桩里的 `requestAnimationFrame` 是同步执行的，
 
 | 测试 | 文件 | 覆盖 |
 |---|---|---|
+| Blender 任务 | `tests/blender-jobs-test.py` | 路径换算、帧范围/env、白模 expr、帧收集排序、作业单整理 |
 | 单元测试 | `tests/tracker-test.py` | 阶段统计、ETA 算法、档案组装、重启恢复 |
 | 前端状态 | `tests/ui-state-test.js` | 页签记忆、预计完成时间格式（含跨天） |
 | **真实浏览器** | `tests/e2e-browser.js` | 用 Edge 的 CDP 协议驱动，零依赖 |
