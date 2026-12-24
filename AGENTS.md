@@ -197,7 +197,8 @@ GPU 利用率 100% 但功耗只有 **44W**（200W 上限的 22%）、ComfyUI 日
 
 | 内容 | 位置 |
 |---|---|
-| 上限表 + 判定 | `src/store.js` 的 `h3MaxSegmentForSteps()` / `hasOverlongH3Segment()` / `overlongH3Detail()` |
+| 上限表 + 判定 | `src/store.js` 的 `h3MaxSegmentForSteps()`（步数档）/ `h3MaxSegmentForPrompt()`（含 `hasRefVideoInput` 收紧）/ `hasOverlongH3Segment()` / `overlongH3Detail()` |
+| 进度停滞检测 | `worker/comfy_tracker.py`：`_mark_progress()` / `snapshot()` 的 `progress_stalled`、`no_progress_s`；`src/server.js` 对停滞任务不给 ETA；`public/app.js` 卡片标红 |
 | 提交自动改派 | `src/store.js` 的 `correctTargetInstanceForPrompt()`（提交入口、预检、createQueueTask、retry 四处都调它） |
 | 派发/领取双侧过滤 | `src/store.js` 的 `dispatchTaskToIdle()` 与 `claimQueueTask()`：4070 侧跳过超限任务 |
 | 预检 | `src/store.js` 的 `validatePromptAgainstObjectInfo()` 的 `frame_errors` |
