@@ -2234,19 +2234,18 @@ export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt
   // 否则失败退回 pending 后 SQL 按 task_kind 过滤不到、任务永久滞留（实测 #576）。
   let kind = '';
   try { kind = inferTaskKind(p) || ''; } catch { kind = ''; }
-  let vw = 0, vh = 0, vs = 0;
+  let vw = 0, vh = 0;
   try {
     const sz = parseVideoSize(p); vw = sz.width || 0; vh = sz.height || 0;
-    vs = parseVideoSteps(p) || 0;
   } catch { /* 解析失败留 0 */ }
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, worker, instance, status, attempts, max_attempts, comfy_prompt_id,
        source, title, message, created_at, claimed_at, updated_at,
-       task_kind, video_width, video_height, video_steps)
-     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?,?,?,?,?)`,
+       task_kind, video_width, video_height)
+     VALUES (?,?,?,'running',1,3,?,'adopt',?,?,?,?,?,?,?,?)`,
     [JSON.stringify(p), String(worker || ''), String(instance || ''), String(comfy_prompt_id || ''),
      String(title || deriveTaskTitle(p) || message || '生成任务').slice(0, 180), String(message || '').slice(0, 300),
-     now, now, now, kind, vw, vh, vs]);
+     now, now, now, kind, vw, vh]);
   return getQueueTask(Number(res.insertId));
 }
 
