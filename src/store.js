@@ -1430,7 +1430,7 @@ export async function createQueueTask(p) {
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
        conversation_id, conversation_title, conversation_host, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments,
        video_width, video_height, blender_dir)
-     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
      String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.conversation_host || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
