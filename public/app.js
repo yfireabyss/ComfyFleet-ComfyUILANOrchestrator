@@ -1860,7 +1860,10 @@ function renderQueueTasks() {
       })
       .map((k) => {
         const [kind, st] = k.split(':');
-        const c = kind === 'job' ? jobStatusBadge(r.j) : (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' });
+        // 统计条只需要状态徽标：job 取任意一条该状态的记录，拿不到就用纯状态兜底
+        const sampleJob = kind === 'job' ? (state.queueJobs || []).find((j) => j.status === st) : null;
+        const c = kind === 'job' ? jobStatusBadge(sampleJob || { status: st })
+                                 : (QUEUE_STATUS[st] || { label: st, bg: '#8e8e93' });
         return `<span class="font-semibold" style="color:${c.bg}">${esc(c.label)} ${counts[k]}</span>`;
       }).join('');
   }
@@ -2301,6 +2304,16 @@ function startPolling() {
     if (state.tab === 'products' && !document.hidden && state.auto) loadProducts();
   }, 20000);
 }
+
+// 后台/切走再回来时浏览器会把 setInterval 节流到 1 分钟一次，
+// 回到页面立刻补一拍刷新（队列/监控数据秒级出现，不用等下一个定时器）。
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !state.auto) return;
+  poll();
+});
+window.addEventListener('focus', () => {
+  if (state.auto) poll();
+});
 
 // ─────────────────────────────────────────────── 启动
 

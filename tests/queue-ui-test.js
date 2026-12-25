@@ -39,6 +39,20 @@ const T = (id, o = {}) => ({ id, status: 'pending', worker: '', instance: '', at
 const J = (id, o = {}) => ({ id, status: 'pending', kind: 'task', title: `J${id}`, description: '', result: '', error: '',
   artifacts: [], created_at: 1000 + id, started_at: 0, finished_at: 0, dsh_session: '', slot: '', conversation_id: '', ...o });
 
+console.log('【零】有 job 时队列页也能渲染（防 r is not defined 复活）');
+{
+  const env = makeEnv(); const api = loadApp(env);
+  api.state.queueTasks = [T(1, { status: 'pending', title: '队列里的任务' })];
+  api.state.queueJobs = [J(9, { status: 'pending', error: 'provider 临时故障（认证/限流），待重试' })];
+  let err = null;
+  try { api.renderQueueTasks(); } catch (e) { err = e; }
+  check('renderQueueTasks 不抛错', !err, err && err.message);
+  const html = env.els['queue-task-list'].innerHTML;
+  check('任务行渲染出来了', html.includes('队列里的任务'), '');
+  const stats = env.els['queue-stats'].innerHTML;
+  check('统计条含「等 provider 恢复」', stats.includes('等 provider 恢复'), stats.slice(0, 120));
+}
+
 console.log('【一】同状态按完成时间倒序');
 {
   const env = makeEnv(); const api = loadApp(env);
@@ -47,7 +61,7 @@ console.log('【一】同状态按完成时间倒序');
   api.state.queueJobs = [J(9, { status: 'done', finished_at: 250 })];
   api.renderQueueTasks();
   const html = env.els['queue-task-list'].innerHTML;
-  const order = [...html.matchAll(/font-mono text-\[11px\] font-semibold">(?:#|job#)(\d+)/g)].map((m) => String(Number(m[0].replace(/.*(?:#|job#)/, ''))));
+  const order = [...html.matchAll(/font-mono text-\[11px\] font-semibold"[^>]*>[^<]*?(?:#|job#)(\d+)/g)].map((m) => String(Number(m[1])));
   check('完成时间倒序（#2 300 > J9 250 > #3 200 > #1 100）', JSON.stringify(order) === JSON.stringify(['2', '9', '3', '1']), JSON.stringify(order));
 }
 
