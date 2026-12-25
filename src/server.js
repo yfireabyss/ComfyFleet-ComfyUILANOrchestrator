@@ -1486,7 +1486,7 @@ async function handleApi(req, res, url) {
   if (qconvM && req.method === 'POST') {
     const id = Number(qconvM[1]);
     const b = await readBody(req);
-    try { await taskStore.setQueueTaskConversation(id, b?.conversation_id || '', b?.conversation_title || ''); return sendJson(res, 200, { ok: true }); }
+    try { await taskStore.setQueueTaskConversation(id, b?.conversation_id || '', b?.conversation_title || '', b?.conversation_host || ''); return sendJson(res, 200, { ok: true }); }
     catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
 

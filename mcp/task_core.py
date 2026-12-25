@@ -572,6 +572,15 @@ def wake_conversation(task, delivered=None, delivery_error="", _msg=None):
     if not conv:
         return False, "任务未带 conversation_id，跳过唤醒"
     msg = _msg or _product_message(task, delivered or [], delivery_error or "")
+    host = str(task.get("conversation_host") or _conversation_host(conv) or "").strip()
+    # 容器会话在宿主 headless 里根本不存在，直接走 dsh-docker 的 web 网关，
+    # 避免每次白跑 600 秒 headless 再兜底（也避免报 "Start a new Session"）。
+    if host == "docker":
+        try:
+            import web_wake
+            return web_wake.notify(conv, msg)
+        except Exception as exc:
+            return False, f"docker web 唤醒异常: {exc}"
     cmd = [DSH_BIN, "--profile", "headless", "--json", "--approval-policy", "never",
            "--permission-mode", "workspace-write", "--session-id", conv, msg]
     try:
@@ -843,13 +852,37 @@ def _pad3(n):
         return ""
 
 
+def _home_for_conversation(conv_id):
+    """按会话所属环境返回 DSH_HOME（docker 容器 vs 宿主）。"""
+    import web_wake
+    sid = str(conv_id or "").strip()
+    if web_wake.session_in_docker(sid):
+        return web_wake.DOCKER_HOME
+    return os.environ.get("CF_DSH_HOME") or "/home/fireabyss/.dsh"
+
+
+def _conversation_host(conv_id):
+    """会话归属：'docker' | 'host' | ''（未知）。"""
+    import web_wake
+    sid = str(conv_id or "").strip()
+    if not sid:
+        return ""
+    if web_wake.session_in_docker(sid):
+        return "docker"
+    import glob
+    home = os.environ.get("CF_DSH_HOME") or "/home/fireabyss/.dsh"
+    if glob.glob(os.path.join(home, "sessions", "*", sid)):
+        return "host"
+    return ""
+
+
 def _resolve_conversation_title(conv_id):
     """按 DSH 会话 id 解析人类可读的对话标题（projcache 的 title.val；失败则读会话日志最后一条 session/title）。"""
     cid = str(conv_id or "").strip()
     if not cid:
         return ""
     sid = cid if cid.startswith("session-") else f"session-{cid}"
-    home = os.environ.get("CF_DSH_HOME") or "/home/fireabyss/.dsh"
+    home = _home_for_conversation(cid)
     pc = os.path.join(home, "storages", "session_projcache", "sessions", f"{sid}.json")
     try:
         with open(pc, "r", encoding="utf-8") as fh:
@@ -1495,6 +1528,7 @@ def _call_tool(name, args):
                 "message": msg,
                 "conversation_id": conv,
                 "conversation_title": conv_title[:180],
+                "conversation_host": _conversation_host(conv),
                 "max_attempts": args.get("max_attempts") or 3,
                 "source": "mcp",
                 "task_id": args.get("task_id") or "",
@@ -1504,19 +1538,22 @@ def _call_tool(name, args):
                     import conversation_map as _cm
                     needles = [msg[:24], msg[:60], str(args.get("target_instance") or "")[:0]]
                     root = os.path.dirname(os.path.dirname(HERE)) if os.path.basename(os.path.dirname(HERE)) == "releases" else HERE
-                    conv = _cm.discover_and_report(
+                    conv, conv_host = _cm.discover_and_report(
                         "submit_task", needles,
                         os.path.join(root, "conversation_map.json"),
                         SERV.rstrip("/") + f"/api/queue-tasks/{int(r['id'])}/conversation",
                         int(r["id"]), extra={"message": msg[:60]})
                     if conv:
                         r["conversation_id"] = conv
+                        r["conversation_host"] = conv_host
                         auto_title = _resolve_conversation_title(conv)
-                        if auto_title:
-                            r["conversation_title"] = auto_title
+                        if auto_title or conv_host:
+                            if auto_title:
+                                r["conversation_title"] = auto_title
                             try:
                                 _serv("POST", f"/api/queue-tasks/{int(r['id'])}/conversation",
-                                      {"conversation_id": conv, "conversation_title": auto_title}, timeout=15)
+                                      {"conversation_id": conv, "conversation_title": auto_title,
+                                       "conversation_host": conv_host}, timeout=15)
                             except Exception:
                                 pass
                         _no = str(r.get("number") or str(r.get("task_no") or 0).zfill(3)).lstrip("#")

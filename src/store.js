@@ -288,6 +288,7 @@ export async function ensureSchema() {
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   try { await pool.query('ALTER TABLE jobs ADD COLUMN job_no INT NULL'); } catch { /* 已有 */ }
   try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN conversation_title VARCHAR(200) NULL'); } catch { /* 已有 */ }
+  try { await pool.query('ALTER TABLE queue_tasks ADD COLUMN conversation_host VARCHAR(32) NULL'); } catch { /* 已有 */ }
   // 单调递增编号（不循环；最小 3 位显示：095→999→1000→10000）：队列任务 task_no / job job_no（唯一识别码仍用 task_uid / DB id）
   try {
     await pool.query('CREATE TABLE IF NOT EXISTS cf_counters (name VARCHAR(64) PRIMARY KEY, value INT NOT NULL)');
@@ -996,7 +997,7 @@ function queueRow(r) {
     target_worker: r.target_worker || '', target_instance: r.target_instance || '',
     status: r.status || '', attempts: Number(r.attempts) || 0,
     max_attempts: Number(r.max_attempts) || 3, comfy_prompt_id: r.comfy_prompt_id || '',
-    conversation_id: r.conversation_id || '', conversation_title: r.conversation_title || '', source: r.source || '',
+    conversation_id: r.conversation_id || '', conversation_title: r.conversation_title || '', conversation_host: r.conversation_host || '', source: r.source || '',
     message: r.message || '', error: r.error || '', artifacts,
     created_at: Number(r.created_at) || 0, claimed_at: Number(r.claimed_at) || 0,
     produced_at: Number(r.produced_at) || 0, verified_at: Number(r.verified_at) || 0,
@@ -1427,12 +1428,12 @@ export async function createQueueTask(p) {
   const vsize = (taskKind === 'video_long' || taskKind === 'video_short') ? parseVideoSize(promptObj) : { width: 0, height: 0 };
   const [res] = await pool.query(
     `INSERT INTO queue_tasks (prompt_json, target_worker, target_instance, status, attempts, max_attempts,
-       conversation_id, conversation_title, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments,
+       conversation_id, conversation_title, conversation_host, source, title, message, created_at, updated_at, task_uid, task_no, task_kind, attachments,
        video_width, video_height, blender_dir)
      VALUES (?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [JSON.stringify(promptObj), targetWorker, targetInst,
      Math.max(1, Math.min(10, Number(p.max_attempts) || 3)),
-     String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
+     String(p.conversation_id || ''), String(p.conversation_title || ''), String(p.conversation_host || ''), String(p.source || 'api'), title, message, now, now, taskUid, taskNo, taskKind,
      JSON.stringify(attachments), vsize.width || null, vsize.height || null, blenderDir || null]);
   return { id: Number(res.insertId), status: 'pending', title, task_uid: taskUid, task_no: taskNo, task_kind: taskKind,
     target_instance: targetInst, blender_dir: blenderDir, conversation_id: String(p.conversation_id || ''), conversation_title: String(p.conversation_title || ''), attachments };
@@ -1442,7 +1443,7 @@ export async function createQueueTask(p) {
 const QUEUE_LIST_COLS = `id, worker, instance, target_worker, target_instance, status, attempts, max_attempts,
   comfy_prompt_id, conversation_id, source, message, error, artifacts, created_at, claimed_at, produced_at,
   verified_at, finished_at, updated_at, wake_status, wake_detail, woken_at, cancelled_at, title,
-  linked_job_id, task_uid, task_no, task_kind, attachments, conversation_title, video_width, video_height,
+  linked_job_id, task_uid, task_no, task_kind, attachments, conversation_title, conversation_host, video_width, video_height,
   blender_dir`;
 
 export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '', includePrompt = false) {
@@ -1965,10 +1966,11 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
 export async function setJobConversation(id, conversationId) {
   await pool.query('UPDATE jobs SET conversation_id=? WHERE id=?', [String(conversationId || ''), Number(id)]);
 }
-export async function setQueueTaskConversation(id, conversationId, conversationTitle = '') {
+export async function setQueueTaskConversation(id, conversationId, conversationTitle = '', conversationHost = '') {
   await pool.query(
-    "UPDATE queue_tasks SET conversation_id=?, conversation_title=COALESCE(NULLIF(?, ''), conversation_title) WHERE id=?",
-    [String(conversationId || ''), String(conversationTitle || ''), Number(id)]);
+    "UPDATE queue_tasks SET conversation_id=?, conversation_title=COALESCE(NULLIF(?, ''), conversation_title), "
+    + "conversation_host=COALESCE(NULLIF(?, ''), conversation_host) WHERE id=?",
+    [String(conversationId || ''), String(conversationTitle || ''), String(conversationHost || ''), Number(id)]);
 }
 /** 任务 ↔ 对话 id 对照表（全部在 serv：jobs + queue_tasks 里 conversation_id 非空的行）。 */
 export async function listConversationMap(limit = 50) {
