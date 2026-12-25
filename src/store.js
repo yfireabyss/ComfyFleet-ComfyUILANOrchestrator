@@ -1792,9 +1792,13 @@ export async function recoverWorkerQueueTasks(worker) {
  *  否则会被重排后由另一张卡再跑一遍，原来那个 prompt 变成「未走队列」的孤儿仍在跑。 */
 export async function reapStaleQueueTasks() {
   const now = Date.now();
+  // produced（待校验）也要有超时兜底：正常由 job-mcp 每 4 秒校验一次并 verify，
+  // 但若 job-mcp 挂了/重启窗口刚好卡住，任务会永久停在「待校验」（实测 #574）。
+  // 超过 10 分钟仍未 verified → 退回 pending 由 serv 重新派发（重复生成优于永久卡死）。
   const cond = `((status='locked' OR (status='running' AND (comfy_prompt_id IS NULL OR comfy_prompt_id='')))
-       AND updated_at < ?) OR (status='running' AND updated_at < ?)`;
-  const args = [now - 2 * 60 * 1000, now - 4 * 3600 * 1000];
+       AND updated_at < ?) OR (status='running' AND updated_at < ?)
+       OR (status='produced' AND produced_at < ?)`;
+  const args = [now - 2 * 60 * 1000, now - 4 * 3600 * 1000, now - 10 * 60 * 1000];
   let rows = [];
   try {
     const [r] = await pool.query(
@@ -1815,7 +1819,8 @@ export async function reapStaleQueueTasks() {
     try {
       const [res] = await pool.query(
         `UPDATE queue_tasks SET status='pending', worker='', instance='', comfy_prompt_id='',
-           error='执行超时/无进展回收重排（已中断原 ComfyUI prompt）', message='', updated_at=?
+           error=IF(status='produced', '待校验超时（校验服务未响应），退回重排', '执行超时/无进展回收重排（已中断原 ComfyUI prompt）'),
+           message='', updated_at=?
          WHERE id=?`,
         [now, Number(r.id)]);
       recovered += Number(res.affectedRows) || 0;
