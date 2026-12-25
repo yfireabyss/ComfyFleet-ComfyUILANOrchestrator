@@ -1446,14 +1446,22 @@ const QUEUE_LIST_COLS = `id, worker, instance, target_worker, target_instance, s
   linked_job_id, task_uid, task_no, task_kind, attachments, conversation_title, conversation_host, video_width, video_height,
   blender_dir`;
 
-export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '', includePrompt = false) {
+export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFrom = '', dateTo = '', dateLegacy = '', includePrompt = false, sort = '') {
   // 上限 300：前端固定请求 limit=200，而队列条数已 291 —— 原来的 100 上限
   // 会把排序靠后的 withdrawn（已撤回）任务整个挤出页面，用户永远看不到「已撤回」标记。
   const lim = Math.min(300, Math.max(1, Number(limit) || 20));
   const off = Math.max(0, Number(offset) || 0);
   const conds = [];
   const args = [];
-  if (status) { conds.push('status = ?'); args.push(String(status)); }
+  if (status) {
+    // 支持逗号分隔的多状态（前端一次拉全部未完成状态）
+    const list = String(status).split(',').map((x) => x.trim()).filter(Boolean);
+    if (list.length === 1) { conds.push('status = ?'); args.push(list[0]); }
+    else if (list.length > 1) {
+      conds.push(`status IN (${list.map(() => '?').join(',')})`);
+      args.push(...list);
+    }
+  }
   // 日期范围检索（北京时间 UTC+8 自然日；date 为旧参数，等同 from=to=date）
   const reDate = /^\d{4}-\d{2}-\d{2}$/;
   const from = reDate.test(String(dateFrom || '')) ? String(dateFrom) : (reDate.test(String(dateLegacy || '')) ? String(dateLegacy) : '');
@@ -1474,10 +1482,17 @@ export async function listQueueTasks(limit = 20, status = '', offset = 0, dateFr
   // 默认不查 prompt_json：列表页每 3 秒轮询一次，200 条 × ~35KB 工作流 = 7.4MB/次（实测 4 秒/次），
   // 前端队列页完全不使用 prompt；只有显式 include_prompt=1（如 MCP list_tasks(include_prompt=true)）才带。
   const cols = includePrompt ? '*' : QUEUE_LIST_COLS + ', NULL AS prompt_json';
+  // sort='latest'：**按最近变动时间倒序**（verified/cancelled 等终态用 finished_at，
+  // 未完成用 updated_at），让「刚完成的任务」排在最前。
+  // 默认排序把 withdrawn 排在 verified 前面（实测 withdrawn 199 条把 verified 全挤到
+  // limit 之外 → 前端「已完成」只显示到 12/21 的老任务，最近完成的看不到）。
+  const orderSql = String(sort || '').toLowerCase() === 'latest'
+    ? `ORDER BY COALESCE(NULLIF(finished_at,0), updated_at, created_at) DESC, id DESC`
+    : `ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed',
+                    'withdrawn', 'cancelled', 'verified', 'deleted'), id DESC`;
   const [rows] = await pool.query(
     `SELECT ${cols} FROM queue_tasks ${where}
-     ORDER BY FIELD(status, 'running', 'locked', 'pending', 'produced', 'error', 'failed',
-                    'withdrawn', 'cancelled', 'verified', 'deleted'), id DESC
+     ${orderSql}
      LIMIT ? OFFSET ?`, [...args, lim, off]);
   return { total: Number(cnt?.n) || 0, tasks: rows.map(queueRow) };
 }

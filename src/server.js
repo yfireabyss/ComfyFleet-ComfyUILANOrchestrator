@@ -1574,7 +1574,7 @@ async function handleApi(req, res, url) {
         u.searchParams.get('limit') || 20, u.searchParams.get('status') || '',
         u.searchParams.get('offset') || 0,
         u.searchParams.get('date_from') || '', u.searchParams.get('date_to') || '',
-        u.searchParams.get('date') || '', _incP);
+        u.searchParams.get('date') || '', _incP, u.searchParams.get('sort') || '');
       // 列表默认不带 prompt（工作流 JSON 单条几十 KB）；需要时显式 include_prompt=1
       return sendJson(res, 200, { tasks: r.tasks, total: r.total, prompt_included: _incP });
     } catch (err) { return sendJson(res, 500, { error: `队列读取失败：${String(err)}` }); }

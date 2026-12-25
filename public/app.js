@@ -1632,11 +1632,21 @@ async function loadQueueTasks() {
       if (to !== null && at >= to) return false;
       return true;
     };
-    const [qd, jd] = await Promise.all([
-      api('api/queue-tasks?limit=200&offset=0').catch(() => ({ tasks: [] })),
+    // ⚠ 两次取数（2026-12-26 修）：
+    //   ① sort=latest → 按最近变动时间倒序，保证「刚完成的任务」一定在窗口里
+    //      （默认排序把 withdrawn 排在 verified 前，实测 199 条 withdrawn 把全部
+    //       verified 挤出 limit=200 → 界面「已完成」最旧只到 12/21 的老记录）；
+    //   ② 未完成（running/locked/pending/produced/error/failed）→ 必拿全，不能被终态挤掉。
+    const [qd, qu, jd] = await Promise.all([
+      api('api/queue-tasks?limit=200&offset=0&sort=latest').catch(() => ({ tasks: [] })),
+      api('api/queue-tasks?limit=200&offset=0&status=running,locked,pending,produced,error,failed').catch(() => ({ tasks: [] })),
       api('api/jobs?limit=200').catch(() => ({ jobs: [] })),
     ]);
-    state.queueTasks = (qd.tasks || []).filter((t) => inRange(t.created_at));
+    const _byId = new Map();
+    for (const t of [...(qu.tasks || []), ...(qd.tasks || [])]) {
+      if (t && t.id != null) _byId.set(Number(t.id), t);
+    }
+    state.queueTasks = [..._byId.values()].filter((t) => inRange(t.created_at));
     state.queueJobs = (jd.jobs || []).filter((j) => inRange(j.created_at));
     // 数据没变就不重绘：3 秒心跳每次都替换 innerHTML 会让页面闪一下、滚动位置和按钮焦点丢失。
     const sig = JSON.stringify([
