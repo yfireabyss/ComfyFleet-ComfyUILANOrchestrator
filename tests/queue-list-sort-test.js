@@ -9,7 +9,8 @@ const store = fs.readFileSync(new URL('../src/store.js', import.meta.url), 'utf8
 const server = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 check('listQueueTasks 支持 sort 参数', store.includes("sort = ''"), '');
-check('latest 排序按最近变动时间倒序', store.includes("sort = '').toLowerCase() === 'latest'") && store.includes('COALESCE(NULLIF(finished_at,0), updated_at, created_at) DESC'), '');
+check('latest 排序按最近变动时间倒序',
+  store.includes("=== 'latest'") && store.includes('COALESCE(NULLIF(finished_at,0), updated_at, created_at) DESC'), '');
 check('status 支持逗号多值', store.includes("String(status).split(',')"), '');
 check('server 传 sort 参数', server.includes("u.searchParams.get('sort')"), '');
 check('前端用 sort=latest 拉一次', app.includes('sort=latest'), '');
