@@ -24,7 +24,7 @@ export function computeEta(raw, nowMs, opts = {}) {
   const phaseStats = opts.phaseStats !== undefined ? (opts.phaseStats || {}) : (raw.phase_stats || {});
   const taskStart = num(raw.task_start, 0) || now;
   const _elapsedOpt = Number(opts.elapsedS);
-  const elapsedS = Number.isFinite(_elapsedOpt) && _elapsedOpt >= 0
+  let elapsedS = Number.isFinite(_elapsedOpt) && _elapsedOpt >= 0
     ? Math.round(_elapsedOpt)
     : Math.max(0, Math.round((now - taskStart) / 1000));
   const phaseStarted = num(raw.phase_started, 0) || taskStart;
@@ -59,20 +59,29 @@ export function computeEta(raw, nowMs, opts = {}) {
   }
 
   const live = raw.live || {};
-  // 防护：worker 重启/恢复异常时 task_start 可能偏新，「全过程平均」会算出远小于
-  // 实测的步速（实测 21 秒/步 vs 真实 107 秒/步 → ETA 乐观 5~15 倍）。
-  // 若全过程平均低于日志实测步速的一半，以日志实测步速为准。
-  if (stepSrc === '全过程平均' && num(live.rate_s) > 0 && stepRate < num(live.rate_s) * 0.5) {
-    stepRate = num(live.rate_s);
-    stepSrc = '实测步速（日志）';
-    rateConf = live.rate_stable ? 'high' : 'medium';
+  // ⚠ 全程平均口径（2026-12-25 定，硬约束）：剩余时间**永远**按全程平均步速
+  // （已用总时间 ÷ 已完成总步数）估算，绝不用窗口瞬时步速 live.rate_s 替换，
+  // 避免最后几步抖动导致 ETA 一遍遍往后移、让 agent 误判假死撤回快完成的 #591。
+  // live.rate_s 唯一用途：当 elapsedS 明显被截断（worker 重启丢 task_start）时，
+  // 用「已完成步数 × 日志实测步速」修复已用总时间，再照常走全程平均公式。
+  // 判据：elapsedS < 已完成步数 × 经验下限步速（默认 44s/步）→ 已用时不可信。
+  const _empFloor = num(raw.default_step_s, 44) || 44;
+  if (stepSrc === '全过程平均' && num(live.rate_s) > 0
+      && _doneSteps > 0 && elapsedS < _doneSteps * _empFloor * 0.8) {
+    const repaired = Math.round(_doneSteps * num(live.rate_s));
+    if (repaired > elapsedS) {
+      elapsedS = repaired;
+      stepRate = num(live.rate_s);
+      stepSrc = '全程平均（重启修正已用时）';
+      rateConf = 'high';
+    }
   }
-  if (!stepRate && num(live.rate_s) > 0) { stepRate = num(live.rate_s); stepSrc = '实测步速（日志）'; rateConf = live.rate_stable ? 'high' : 'medium'; }
   if (!stepRate) { const hr = num((phaseStats['采样'] || {}).avg_step_s, 0); if (hr > 0) { stepRate = hr; stepSrc = '历史平均步速'; rateConf = 'medium'; } }
   let _rateMeasured = false;
   if (stepRate && stepSrc === '全过程平均') _rateMeasured = true;
   if (!stepRate) { stepRate = num(raw.default_step_s, 44) || 44; stepSrc = '经验步速'; }
   if (stepSrc === '实测步速（日志）' || stepSrc === '历史平均步速') _rateMeasured = true;
+  if (stepSrc === '全程平均（重启修正已用时）') _rateMeasured = true;
 
   const breakdown = [];
   let totalLeft = 0, liveSamplingUsed = false, rate = null, sawSampling = false;
@@ -95,11 +104,22 @@ export function computeEta(raw, nowMs, opts = {}) {
       const measured = _rateMeasured;
       if (measured) liveSamplingUsed = true;
       if (measured && steps > 0 && stot > 0) {
-        // 直接按「剩余采样步数 × 每步秒数」算：比按平均帧数折算更准、也少抖动
-        const remSteps = Math.max(0, (1 - frac) * steps + (stot - sidx) * steps);
-        const left = remSteps * stepRate;
+        // ⚠ 全程平均口径：总预估采样时长 = 全程平均步速 × 总采样步数；
+        // 剩余 = 总预估 - 已运行（扣掉开头加载/编码等前置开销，用全程平均推算整体节奏），
+        // 绝不用「最后几步的瞬时速度」反复后移 ETA。
+        const totalSteps = steps * stot;
+        const doneSteps = (sidx - 1) * steps + frac * steps;
+        const remainSteps = Math.max(0, totalSteps - doneSteps);
+        // 全程平均：按已完成步数×平均步速估出总耗时，剩余 = 总耗时 - 已运行；
+        // 逐步推进时该值单调减少（不会因最后一步变慢而不断后移）。
+        const totalEst = totalSteps * stepRate;
+        const left = stepSrc === '全程平均（重启修正已用时）'
+          ? Math.max(0, totalSteps - doneSteps) * stepRate
+          : Math.max(Math.min(remainSteps, Math.max(1, steps * 0.1)) * stepRate, totalEst - elapsedS);
         totalLeft += left; rate = Math.round(stepRate * 100) / 100;
-        breakdown.push({ phase: '采样', kind: 'current', detail: `剩 ${remSteps.toFixed(1)} 步 × ${stepRate.toFixed(1)} 秒/步（${stepSrc}）`, seconds: Math.round(left * 10) / 10 });
+        breakdown.push({ phase: '采样', kind: 'current',
+          detail: `全程平均 ${stepRate.toFixed(1)} 秒/步 × 总 ${totalSteps.toFixed(0)} 步 − 已用 ${elapsedS}s（${stepSrc}）`,
+          seconds: Math.round(left * 10) / 10 });
       } else {
         // 无实测步速：按「步速 × 整条工作流步数 ÷ 总帧数」折算每帧耗时（不再读 worker 本地历史帧率）
         const perFrame = stepRate * graphSteps / graphFrames;
@@ -163,7 +183,7 @@ export function computeEta(raw, nowMs, opts = {}) {
   let confidence = liveSamplingUsed ? 'high' : (sawSampling ? rateConf : phaseConf);
   if (confidence === 'high' && rateConf !== 'high' && sawSampling && !liveSamplingUsed) confidence = rateConf;
   let basis;
-  if (sawSampling && videoWork && graphFrames) basis = liveSamplingUsed ? `按实测步速推算（${graphFrames} 帧）` : `按总帧数推算（${graphFrames} 帧，步速折算每帧耗时）`;
+  if (sawSampling && videoWork && graphFrames) basis = liveSamplingUsed ? `按全程平均时间推算（${stepSrc}，${graphFrames} 帧）` : `按总帧数推算（${graphFrames} 帧，全程平均折算）`;
   else if (sawSampling) basis = `按${stepSrc}推算`;
   else if (Object.keys(phaseStats).length) basis = '按各阶段历史耗时逐段估算';
   else basis = '按经验值粗略估算';
