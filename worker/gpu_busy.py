@@ -162,7 +162,7 @@ def _blender_cpu_cores():
     """
     now = time.time()
     if _CPU_SAMPLE["at"] and (now - _CPU_SAMPLE["at"]) < 1.0:
-        return _CPU_SAMPLE.get("cpu_s")
+        return _CPU_SAMPLE.get("cores")
     try:
         if _LINUX_SYS == "windows" or _IS_WSL:
             exe = shutil.which("powershell.exe") or "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -305,14 +305,14 @@ def collect(gpus=None, comfy_busy_by_gpu=None):
             if proc_mem >= MIN_PROC_MEM_MB:
                 busy, why = True, "blender_render"
             else:
-                # Windows/WDDM 没有每进程显存 → 看 Blender 进程的 CPU 活跃度
-                # （真正渲染会持续吃 ≥0.5 核，只是开着 UI 则几乎不占 CPU）
-                cores = _blender_cpu_cores()
-                if cores is not None:
-                    if cores >= MIN_CPU_CORES:
-                        busy, why = True, "blender_render"
-                elif util is not None and util >= MIN_UTIL_PCT and mem_used and mem_used - int(_STATE["mem_base"].get(idx) or 0) >= MIN_MEM_GAP_MB:
-                    # CPU 测不到时的兜底：必须「利用率高」且「显存比基线高」同时成立
+                # Windows/WDDM 没有每进程显存。
+                # ⚠ 关键（2026-12-25 实测）：Blender 可能是 **CPU 渲染**（Workbench/Cycles CPU），
+                # 此时它 CPU 吃满但 GPU 利用率 1%/功耗 48W，根本不占显卡。
+                # 因此「Blender 进程 CPU 活跃」不能作为 GPU 被占的判据 —— 之前正是这条
+                # 把 5060ti 在 1%  utilization 时锁死，导致 #591 无法派活、误判卡死。
+                # 正确判据：必须是该 **GPU 自身** 有实质负载 + 显存比无 Blender 基线明显增加。
+                # （_blender_cpu_cores() 保留供诊断，但不参与 busy 判定。）
+                if util is not None and util >= MIN_UTIL_PCT and mem_used and mem_used - int(_STATE["mem_base"].get(idx) or 0) >= MIN_MEM_GAP_MB:
                     busy, why = True, "blender_render"
         # 基线只在「未判忙」时记（判忙时更新会把当前高显存当基线，下一轮 diff 归零）
         if mem_used and not busy and not comfy_busy_by_gpu.get(idx):
