@@ -642,12 +642,17 @@ def _validate_loop():
             data = _serv("GET", "/api/queue-tasks?status=produced&limit=10")
             for task in data.get("tasks") or []:
                 tid = task.get("id")
+                # 校验失败（如产物刚标 produced 还没上传完）不能永久锁死这个任务：
+                # _seen 只记「已成功 verified 的」，produced 期间每轮都重试，
+                # 直到产物齐了校验通过或达到 max_attempts 转 error。
                 with _seen_lock:
                     if tid in _seen:
                         continue
-                    _seen.add(tid)
                 ok, reason = validate_task(task)
                 print(f"[job-mcp] task {_task_no_label(task)} validate ok={ok} {reason}", flush=True)
+                if ok:
+                    with _seen_lock:
+                        _seen.add(tid)
                 try:
                     _serv("POST", f"/api/queue-tasks/{tid}/verify", {"ok": ok, "reason": reason})
                 except Exception as exc:
