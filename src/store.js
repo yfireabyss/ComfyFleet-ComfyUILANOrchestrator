@@ -3459,8 +3459,16 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
   const obj = rec.object_info;
   const errors = [];
   const missingNodes = [];
+  // 顶层非节点键：ComfyUI API 格式的 prompt 必须是「节点ID → {class_type, inputs}」字典。
+  // 若把节点的输入键（如 video / format / format.codec）误写到顶层，预检此前完全不检查，
+  // ComfyUI /prompt 会直接 500（实测 #577/#578 SaveVideo 的输入被拆到顶层）。
+  const badTopKeys = [];
   for (const [nid, node] of Object.entries(promptObj)) {
-    if (!node || typeof node !== 'object') continue;
+    if (!node || typeof node !== 'object' || !('class_type' in node) || typeof node.class_type !== 'string') {
+      badTopKeys.push({ key: nid, type: typeof node,
+        reason: `顶层键 "${nid}" 不是合法节点（必须是 {class_type, inputs} 对象；常见成因是节点输入被误写到顶层）` });
+      continue;
+    }
     const ct = String(node.class_type || '');
     if (!ct) continue;
     if (!obj[ct]) { missingNodes.push({ node: nid, class_type: ct }); continue; }
@@ -3678,9 +3686,10 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
   }
   return { ok: errors.length === 0 && missingNodes.length === 0 && typeErrors.length === 0
       && slotErrors.length === 0 && noOutput.length === 0 && missingFiles.length === 0
-      && frameErrors.length === 0 && requiredMissing.length === 0 && apiNodeErrors.length === 0,
+      && frameErrors.length === 0 && requiredMissing.length === 0 && apiNodeErrors.length === 0
+      && badTopKeys.length === 0,
     errors, missing_nodes: missingNodes, type_errors: typeErrors, slot_errors: slotErrors,
     no_output: noOutput, missing_files: missingFiles, frame_errors: frameErrors,
-    missing_required: requiredMissing, api_nodes: apiNodeErrors,
+    missing_required: requiredMissing, api_nodes: apiNodeErrors, bad_top_keys: badTopKeys,
     instance: inst, worker: rec.worker, sha256: rec.sha256, fetched_at: rec.fetched_at };
 }

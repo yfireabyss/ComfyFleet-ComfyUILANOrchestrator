@@ -1599,12 +1599,17 @@ async function handleApi(req, res, url) {
           inst = ((idx || []).find((x) => x.instance === '5060ti') || (idx || []).find((x) => x.instance === '4070') || (idx || [])[0] || {}).instance || '';
         }
       }
+      // 校验用实例必须在自动改派之前定死：小视频会被 correctTargetInstanceForPrompt
+      // 改成「target 留空」，若把它也清空，validatePromptAgainstObjectInfo 会直接
+      // skipped=true 跳过全部预检（实测 #577/#578 损坏工作流因此漏过、ComfyUI 500）。
+      const checkInst = inst;
       // 自动改派：含 >=277 帧 H3 段的工作流只能发 5060ti（16G）；12G 的 4070 会显存换页死锁。
       // 提交入口也会做同样修正，这里让预检直接按「修正后的目标」校验并把修正结果告诉 agent。
       const _corr0 = taskStore.correctTargetInstanceForPrompt(b.prompt, kind, inst);
       const autoCorrected = _corr0.auto_corrected;
       if (autoCorrected) inst = _corr0.instance;
-      const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, inst);
+      // 预检始终用 checkInst（有 object_info 的真实实例），改派结果只作为提示返回。
+      const r = await taskStore.validatePromptAgainstObjectInfo(b.prompt, checkInst);
       // 声明 task_kind 与工作流结构不符（实测 #395：图片工作流声明 video_long → 派到 4070 白跑）
       const _kindErr = taskStore.taskKindMismatch ? taskStore.taskKindMismatch(b.prompt, b.task_kind || '') : '';
       if (_kindErr) {
@@ -1621,8 +1626,9 @@ async function handleApi(req, res, url) {
       const badReq = (r.missing_required || []).map((e) => e.reason).join('; ');
       const badApi = (r.api_nodes || []).map((e) => e.reason).join('; ');
       const badKind = (r.kind_errors || []).map((e) => e.reason).join('; ');
+      const badTop = (r.bad_top_keys || []).map((e) => e.reason).join('; ');
       return sendJson(res, 200, { ...r, task_kind: kind, instance: inst, auto_corrected: autoCorrected,
-        detail: [badKind, badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+        detail: [badTop, badKind, badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
         checked_at: Date.now(),
         hint: r.ok ? (autoCorrected ? `预检通过，可以提交（目标已自动改派到 ${inst}）` : '预检通过，可以提交')
                    : '预检未通过：请按 errors/missing_nodes/type_errors/slot_errors 修正后重新预检或提交' });
@@ -1692,12 +1698,13 @@ async function handleApi(req, res, url) {
             const badFrame = (vr.frame_errors || []).map((e) => e.reason).join('; ');
             const badReq = (vr.missing_required || []).map((e) => e.reason).join('; ');
             const badApi = (vr.api_nodes || []).map((e) => e.reason).join('; ');
+            const badTop = (vr.bad_top_keys || []).map((e) => e.reason).join('; ');
             return sendJson(res, 400, { error: '提交预校验失败：目标实例 ' + targetInst + ' 不具备工作流所需的模型/节点',
               invalid_models: vr.errors || [], missing_nodes: vr.missing_nodes || [], type_errors: vr.type_errors || [],
               slot_errors: vr.slot_errors || [], no_output: vr.no_output || [], missing_files: vr.missing_files || [],
               frame_errors: vr.frame_errors || [], missing_required: vr.missing_required || [],
-              api_nodes: vr.api_nodes || [],
-              detail: [badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
+              api_nodes: vr.api_nodes || [], bad_top_keys: vr.bad_top_keys || [],
+              detail: [badTop, badApi, badReq, badFrame, badNoOut, badFile, badSlot, badType, bad, miss].filter(Boolean).join(' | '),
               hint: '请调用 MCP get_object_info(worker, instance, class_type) 查看该实例可用模型/节点后修正 prompt；确需绕过传 validate=false' });
           }
         }
