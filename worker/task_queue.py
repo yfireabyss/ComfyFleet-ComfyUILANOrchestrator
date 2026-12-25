@@ -516,6 +516,19 @@ def scan_gpu_queues(serv, worker_name):
                 known_r = {}
             for pid, prompt in run_items:
                 info = known_r.get(pid)
+                if info is None:
+                    # 竞态：ComfyUI 在「读 /queue」和「POST /adopt」之间执行完了，
+                    # 此时 /queue 里还看得到它，但 history 已有 success → 先补回报产物，
+                    # 否则这个被接管的任务会永远挂着 running（实测 #574/#575 ASR 任务）。
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/history/{pid}", timeout=6) as r:
+                            h = json.loads(r.read().decode("utf-8", "replace") or "{}")
+                        entry = h.get(pid)
+                        if isinstance(entry, dict) and entry.get("status", {}).get("status_str") == "success":
+                            on_comfy_done({"prompt_id": pid, "comfy_history": entry}, serv)
+                            continue
+                    except Exception:
+                        pass
                 if info is None and isinstance(prompt, dict):
                     title = ""
                     try:
