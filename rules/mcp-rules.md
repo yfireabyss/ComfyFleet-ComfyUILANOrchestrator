@@ -97,7 +97,7 @@ updated_at: 2026-12-26T11:05:00+08:00
 - **4 步还是 8 步由工作流底模/任务类型决定**（不是二选一）：fl2va 底模 → fl2v_turbo_8step + 8 步；ref2va 底模 → ref2v_turbo_4step + 4 步；ControlNet/Multiframe 归 R2V 档（4 步）。用错底模/LoRA 混搭会被 MCP 拒绝。
 - **非 turbo 例外**：官方说明 R2V 的 4 步 turbo 对 reference/audio 较弱；若任务要求强参考身份/音频/特定特效，需用非 turbo（官方 20–25 步）→ 提交时传 `allow_no_turbo=true` 并在 message 说明原因；无 turbo 时默认最多 12 步，超过需同时传 `allow_high_steps=true` 并说明原因。
 - 步数下限 **4 步**（成片下限）；基础非 turbo 官方默认 20，本项目无 turbo 默认 12；超过允许档位会被 MCP 拒绝（`allow_high_steps=true` 例外，须说明原因）。
-- **动作/姿态/跳舞/武器/运镜/画质等效果 LoRA**：三台显卡主机已全量部署 **188 个 MiniMax H3 专用 LoRA**（含通用与成人向），位于 `E:\05-Models\loras\MiniMaxH3_Actions\`。效果 LoRA 与 turbo LoRA **叠加使用**（不替换 turbo），强度按文件名里的建议值（如 `0.2-0.4str`）。完整清单见文末「附录：可用的 MiniMax H3 LoRA 清单」；实时可用列表以 `get_object_info(instance, "LoraLoader")` 为准。
+- **动作/姿态/跳舞/武器/运镜/画质等效果 LoRA**：r9000p 4060 已部署 **188 个 MiniMax H3 专用 LoRA**，10600 的 4070/5060ti 正在同步同一批（含通用与成人向），位于 `E:\05-Models\loras\MiniMaxH3_Actions\`。效果 LoRA 与 turbo LoRA **叠加使用**（不替换 turbo），强度按文件名里的建议值（如 `0.2-0.4str`）。完整清单见文末「附录：可用的 MiniMax H3 LoRA 清单」；实时可用列表以 `get_object_info(instance, "LoraLoader")` 为准。
 
 ## 4. 显存复用/清理
 - 任务完成时**不自动** `/free`；worker 拉到下一个任务时比较模型集合：与上一任务模型完全一致 → 保留显存缓存，跳过 `/free` 直接提交；不同/首次未知 → 先 `/free` 清理再提交。
@@ -156,7 +156,7 @@ updated_at: 2026-12-26T11:05:00+08:00
 
 ## 附录：可用的 MiniMax H3 LoRA 清单（2026-12-26）
 
-- **部署位置**：`E:\05-Models\loras\MiniMaxH3_Actions\`（r9000p 4060 为源库，10600 的 4070/5060ti 已全量同步 188 个，含通用与成人向）。
+- **部署位置**：`E:\05-Models\loras\MiniMaxH3_Actions\`（r9000p 4060 为源库，10600 的 4070/5060ti 正在全量同步这 188 个（含通用与成人向），实时可用列表以 `get_object_info(instance, "LoraLoader")` 为准）。
 - **查询实时清单用 `get_object_info(instance, "LoraLoader")`**，以 `/object_info/LoraLoader.lora_name` 为准；下表为 2026-12-26 实测快照。
 - **使用约束**：除 turbo LoRA 外，其余动作/风格/画质 LoRA 与 turbo 叠加时按文件名里的建议强度（如 `0.2-0.4str`）；不要替换 turbo，应同时挂 turbo + 效果 LoRA。
 
