@@ -696,7 +696,7 @@ TOOLS = [
     },
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**目标显卡会在提交时自动修正**：含 >=277 帧 MiniMaxH3ReferenceToVideo 段的工作流只能发 5060ti（16G），即使填了 4070 也会自动改派并在返回的 auto_corrected 里告知（12G 的 4070 会显存换页死锁）。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**目标显卡会在提交时自动修正**：H3 单段帧数上限按「是否带 ref_videos」×「显卡」判定——带参考视频 ref_videos 时 4070≤141 帧、5060ti≤175 帧、4060≤124 帧；不带参考视频时 4070 按步数档 277/260/243 帧、5060ti≤338 帧。超限 4070 会改派 5060ti，超过 5060ti 上限则预检直接拒绝（避免显存换页死锁假死在 0/4 Model Initializing）。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
         "inputSchema": {
             "type": "object",
             "properties": {

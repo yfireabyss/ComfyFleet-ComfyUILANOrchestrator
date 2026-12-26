@@ -2839,7 +2839,12 @@ export function h3MaxSegmentForSteps(steps) {
  *   · #254/#257/#259/#260 12 段 × 277 帧 → 低分辨率 832×480 且无 turbo，不是同档位样本
  * 所以「277 帧」那条只适用于低分辨率 / 无参考视频的档位，不能套到参考视频链上。
  */
-export const H3_4070_MAX_SEGMENT_REFVIDEO = 141;   // 带参考视频（ref_videos）的 H3 工作流（实测 #379/#375 141 帧成功，#894 158 帧卡死）
+// 带参考视频（ref_videos）的 H3 工作流单段上限（2026-12-26 实测校准）：
+// 4070 141 帧（#379/#375 成功，#894 158 帧与 #380 192 帧假死）；
+// 5060ti 175 帧（#950 成功，#951 243 帧与 #385 192 帧假死）。
+export const H3_4070_MAX_SEGMENT_REFVIDEO = 141;
+export const H3_5060TI_MAX_SEGMENT_REFVIDEO = 175;
+export const H3_4060_MAX_SEGMENT_REFVIDEO = 124;
 
 /** 工作流里有没有参考视频输入（ref_videos 系列键）。 */
 export function hasRefVideoInput(promptObj) {
@@ -2904,6 +2909,23 @@ export function h3MaxSegmentForPrompt(promptObj, steps) {
   const base = h3MaxSegmentForSteps(n);
   if (hasRefVideoInput(promptObj)) return Math.min(base, H3_4070_MAX_SEGMENT_REFVIDEO);
   return base;
+}
+
+/** 按目标显卡 + 参考视频形态算单段帧数上限（2026-12-26 实测矩阵）。 */
+export function h3MaxSegmentForInstance(promptObj, instance, steps) {
+  let n = Number(steps) || 0;
+  if (!n) { try { n = parseVideoSteps(promptObj); } catch { n = 0; } }
+  const inst = String(instance || '').trim();
+  if (hasRefVideoInput(promptObj)) {
+    if (inst === '4070') return Math.min(h3MaxSegmentForSteps(n), H3_4070_MAX_SEGMENT_REFVIDEO);
+    if (inst === '5060ti') return Math.min(338, H3_5060TI_MAX_SEGMENT_REFVIDEO);
+    if (inst === '4060') return Math.min(141, H3_4060_MAX_SEGMENT_REFVIDEO);
+    return Math.min(H3_4070_MAX_SEGMENT_REFVIDEO, H3_5060TI_MAX_SEGMENT_REFVIDEO);
+  }
+  if (inst === '4060') return Math.min(h3MaxSegmentForSteps(n), 141);
+  if (inst === '4070') return h3MaxSegmentForSteps(n);
+  if (inst === '5060ti') return Math.min(338, h3MaxSegmentForSteps(n));
+  return h3MaxSegmentForSteps(n);
 }
 
 /** 返回 4070 违规的具体信息（哪个节点、超了多少、步数档上限多少）；无违规返回 null。 */
@@ -3689,29 +3711,36 @@ export async function validatePromptAgainstObjectInfo(promptObj, targetInstance)
     });
   }
 
-  // 4070 帧数硬约束（规约第 43 行）：4070 只有 12G，H3 8段工作流第一段超过 277 帧时
-  // 模型需 19983MB 导致 dynamic VRAM loading 换页死锁/假死（实测 #329：328 帧，
-  // GPU 100% 但功耗 44W、日志 36 分钟不动）。这类任务只能发 5060ti（16G）。
+  // H3 单段帧数硬约束（2026-12-26 实测矩阵）：
+  //   带 ref_videos + ref_images（参考视频生参考视频/图）时，多加载一路视频 VAE/TE 与参考编码，
+  //   显存开销远高于纯文生视频，任何卡都不能按无参考视频的帧数上限来跑：
+  //     4070(12G) ≤141、5060ti(16G) ≤175、4060(8G) ≤124
+  //   不带 ref_videos 时按步数档：4070 277/260/243、5060ti 338、4060 141
+  // 超过 5060ti 上限 = 没有任何卡能跑 → 提交前直接拦下，避免又卡死在 0/4 Model Initializing。
   const frameErrors = [];
   {
-    // 4070 的单段帧数上限按**采样步数档**取（实测：4/8步→277；12步→260；20步→243）
     let videoSteps = 0;
     try { videoSteps = parseVideoSteps(promptObj); } catch { videoSteps = 0; }
-    const limit = h3MaxSegmentForPrompt(promptObj, videoSteps);
+    const refvid = hasRefVideoInput(promptObj);
+    const lim4070 = h3MaxSegmentForInstance(promptObj, '4070', videoSteps);
+    const lim5060 = h3MaxSegmentForInstance(promptObj, '5060ti', videoSteps);
+    const lim4060 = h3MaxSegmentForInstance(promptObj, '4060', videoSteps);
     const over = [];
     for (const [nid, node] of Object.entries(promptObj)) {
       if (!node || typeof node !== 'object') continue;
       const ct = String(node.class_type || '');
       const v = Number((node.inputs || {}).length);
-      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v > limit) {
+      if (ct === 'MiniMaxH3ReferenceToVideo' && Number.isFinite(v) && v > lim5060) {
         over.push({ node: nid, class_type: ct, length: v });
       }
     }
     if (over.length) {
       frameErrors.push({
-        reason: `${videoSteps || '?'} 步档下单段帧数必须 ≤${limit} 帧才能上 4070（12G，实测上限）；`
+        reason: `${videoSteps || '?'} 步档${refvid ? '（带 ref_videos 参考视频+参考图）' : ''}下单段帧数上限：`
+              + `4070 ≤${lim4070}、5060ti ≤${lim5060}、4060 ≤${lim4060}；`
               + `本工作流有 ${over.length} 段超限（最大 ${Math.max(...over.map(x => x.length))} 帧），`
-              + `会触发显存换页死锁/假死（实测 #329、#351），只能发 5060ti（16G）或缩短段长/降步数`,
+              + `任何显卡都会触发显存换页死锁/假死（实测 #329/#351/#380/#894/#951），`
+              + `必须把每段缩短到 ≤${lim5060} 帧（5060ti）或 ≤${lim4070} 帧（4070）`,
         nodes: over.slice(0, 10),
       });
     }
