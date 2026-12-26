@@ -12,7 +12,7 @@ for (const want of ['','4070','5060ti']) {
   check(`141帧+4图 want=${JSON.stringify(want)} → 5060ti`, r.instance==='5060ti', JSON.stringify(r));
 }
 const ok4070=s.correctTargetInstanceForPrompt(multi(124),'video_short','4070');
-check('124帧+4图 want=4070 → 保持4070', ok4070.instance==='4070');
+check('124帧+4图 want=4070 → 留空按交付时间选', ok4070.instance==='');
 const noRef={...multi(243),'100':{class_type:'MiniMaxH3ReferenceToVideo',inputs:{length:243}}};
 check('无ref_videos 243帧 4步 → 4070可跑', s.correctTargetInstanceForPrompt(noRef,'video_short','4070').instance==='4070');
 console.log(`\n═══ 结果：${passed} 通过，${failed} 失败 ═══`);
