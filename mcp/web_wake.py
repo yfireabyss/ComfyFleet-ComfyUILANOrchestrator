@@ -21,8 +21,30 @@ LOG = os.environ.get('CF_DSH_WEB_LOG') or os.path.expanduser('~/.dsh-web-3080.lo
 BASE = (os.environ.get('CF_DSH_WEB_URL') or 'http://127.0.0.1:3080').rstrip('/')
 
 DOCKER_LOG = os.environ.get('CF_DSH_DOCKER_WEB_LOG') or '/var/docker-files/dsh-docker/dsh-home/dsh-web.log'
-DOCKER_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_URL') or 'http://127.0.0.1:13080').rstrip('/')
-DOCKER_FALLBACK_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_FALLBACK') or 'http://127.0.0.1:13081').rstrip('/')
+DOCKER_FALLBACK_IP = '172.17.0.2'
+DOCKER_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_URL') or '').rstrip('/')
+DOCKER_FALLBACK_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_FALLBACK') or 'http://127.0.0.1:13080').rstrip('/')
+
+
+def docker_base():
+    """动态读 dsh-docker 的 bridge IP，直连容器 3080（不经过宿主端口映射）。
+
+    容器重建换 IP 时自动跟随；读不到时回退 172.17.0.2，再不行用 13080 映射。
+    """
+    explicit = os.environ.get('CF_DSH_DOCKER_WEB_URL')
+    if explicit:
+        return explicit.rstrip('/')
+    try:
+        import subprocess
+        ip = subprocess.check_output(
+            ['docker', 'inspect', 'dsh-docker', '--format',
+             '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'],
+            text=True, timeout=5, stderr=subprocess.DEVNULL).strip()
+        if ip:
+            return f'http://{ip}:3080'
+    except Exception:
+        pass
+    return f'http://{DOCKER_FALLBACK_IP}:3080' if DOCKER_FALLBACK_IP else DOCKER_FALLBACK_BASE
 DOCKER_HOME = os.environ.get('CF_DSH_DOCKER_HOME') or '/var/docker-files/dsh-docker/dsh-home'
 
 # 已验证可用的当前 cookie 缓存（token → cookie），避免每次唤醒都重新握手
@@ -141,14 +163,14 @@ def _repair_docker_link():
     """
     global _LAST_ERROR
     toks = _docker_tokens()
-    for base in (DOCKER_BASE, DOCKER_FALLBACK_BASE):
+    for base in (docker_base(), DOCKER_FALLBACK_BASE):
         cookie = _get_cookie_for(base, toks)
         if cookie:
             _COOKIE_CACHE.update({'token': toks[0] if toks else '', 'cookie': cookie,
                                   'base': base, 'at': time.time()})
             _LAST_ERROR = ''
-            return True, f'13080 链路正常（{base}，token {str(toks[0] if toks else "")[:8]}）'
-    _LAST_ERROR = f'13080 认证失败（日志里没有可用 token，读取 {DOCKER_LOG}，找到 {len(toks)} 个候选）'
+            return True, f'docker 3080 链路正常（{base}，token {str(toks[0] if toks else "")[:8]}）'
+    _LAST_ERROR = f'docker 3080 认证失败（日志里没有可用 token，读取 {DOCKER_LOG}，找到 {len(toks)} 个候选）'
     return False, _LAST_ERROR
 
 
@@ -169,10 +191,10 @@ def _valid_docker_cookie():
     now = time.time()
     c = _COOKIE_CACHE
     if c.get('cookie') and now - c.get('at', 0) < _REPAIR_INTERVAL:
-        return c.get('base') or DOCKER_BASE, c['cookie']
+        return c.get('base') or docker_base(), c['cookie']
     ok, _msg = _repair_docker_link()
     if ok:
-        return c.get('base') or DOCKER_BASE, c['cookie']
+        return c.get('base') or docker_base(), c['cookie']
     return '', ''
 
 
@@ -191,11 +213,11 @@ def notify(session_id, text, timeout=30):
         if base and cookie:
             endpoints.append((base, [cookie]))
         toks = _docker_tokens()
-        endpoints.append((DOCKER_BASE, toks))
+        endpoints.append((docker_base(), toks))
         endpoints.append((DOCKER_FALLBACK_BASE, toks))
     else:
         endpoints.append((BASE, _tokens()))
-        endpoints.append((DOCKER_BASE, _docker_tokens()))
+        endpoints.append((docker_base(), _docker_tokens()))
     last = ''
     for base, tokens in endpoints:
         # tokens 里若是已换好的 dsh-auth-* cookie 直接复用

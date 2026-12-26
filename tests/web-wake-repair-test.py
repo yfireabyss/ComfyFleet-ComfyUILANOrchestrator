@@ -8,7 +8,8 @@ class TestWebWakeRepair(unittest.TestCase):
     def test_auto_repair_function(self):
         self.assertTrue(hasattr(web_wake, 'repair_loop'))
         self.assertTrue(hasattr(web_wake, '_repair_docker_link'))
-        self.assertIn('13080', web_wake.DOCKER_BASE)
+        self.assertTrue(callable(web_wake.docker_base))
+        self.assertIn(':3080', web_wake.docker_base())
     def test_repair_works_now(self):
         ok, msg = web_wake._repair_docker_link()
         self.assertTrue(ok, msg)
