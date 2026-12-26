@@ -2916,11 +2916,8 @@ function resolveIntInput(promptObj, v) {
  * 带参考视频（ref_videos）时按更严的 158 帧；其余按步数档。
  */
 export function h3MaxSegmentForPrompt(promptObj, steps) {
-  let n = Number(steps) || 0;
-  if (!n) { try { n = parseVideoSteps(promptObj); } catch { n = 0; } }
-  const base = h3MaxSegmentForSteps(n);
-  if (hasRefVideoInput(promptObj)) return Math.min(base, H3_4070_MAX_SEGMENT_REFVIDEO);
-  return base;
+  // 统一走实例矩阵（4070 口径，含多参考图收紧）—— 杜绝提交/派发/领取/预检各用一套上限
+  return h3MaxSegmentForInstance(promptObj, '4070', steps);
 }
 
 /** 按目标显卡 + 参考视频形态算单段帧数上限（2026-12-26 实测矩阵）。 */
@@ -3028,15 +3025,38 @@ function _rowHasControlNet(row) {
 
 /** 判断任务行里是否有超限 H3 段（dispatch 用，兼容 prompt/prompt_json 两种字段）。 */
 function _hasOverlongH3Segment(row) {
-  for (const key of ['prompt_json', 'prompt']) {   // ⚠ 必须是数组：写成 ('a','b') 是逗号运算符，只会遍历最后一个字符串的字符
+  return _hasOverlongForInstance(row, '4070');
+}
+
+/** 按指定显卡的实际上限判断任务行是否超限（提交/派发/领取/retarget 统一口径）。 */
+function _hasOverlongForInstance(row, instance) {
+  for (const key of ['prompt_json', 'prompt']) {
     const raw = row && row[key];
     if (!raw) continue;
     try {
       const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (hasOverlongH3Segment(p)) return true;
-    } catch { /* 不是合法 JSON 就跳过这个字段 */ }
+      if (!p || typeof p !== 'object') continue;
+      let steps = 0;
+      try { steps = parseVideoSteps(p); } catch { steps = 0; }
+      const limit = h3MaxSegmentForInstance(p, instance, steps);
+      for (const n of Object.values(p)) {
+        if (!n || n.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
+        if (resolveIntInput(p, n.inputs?.length) > limit) return true;
+      }
+    } catch { /* 不是合法 JSON 就跳过 */ }
   }
   return false;
+}
+
+/** 工作流最大单段帧数（用于决定哪张卡能跑）。 */
+function _maxSegmentFrames(promptObj) {
+  let mx = 0;
+  for (const n of Object.values(promptObj || {})) {
+    if (!n || n.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
+    const v = resolveIntInput(promptObj, n.inputs?.length);
+    if (v > mx) mx = v;
+  }
+  return mx;
 }
 
 /**
@@ -3051,36 +3071,45 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
   const kind = String(taskKind || '').trim();
   const isVideo = kind === 'video_long' || kind === 'video_short' || !kind;
   if (!isVideo) return { instance: want, auto_corrected: null };   // image/tts/asr → 4060，不动
-  // ControlNet 视频不派 4060（实测 4060 慢 3~4.7 倍，见 hasControlNetNode 注释）
+  // ControlNet 视频不派 4060（实测 4060 慢 3~4.7 倍）
   if (hasControlNetNode(promptObj) && (want === '4060' || want === '')) {
     return { instance: '', auto_corrected: {
       field: 'target_instance', from: want || '(未指定)', to: '(留空，由大卡接)',
-      reason: '工作流含 ControlNet 节点：4060（8G）跑同类任务比 5060ti 慢 3~4.7 倍'
-            + '（实测 124 帧/20 步：4060 47~72 分钟 vs 5060ti 15 分钟），叠加 ControlNet 只会更慢，已不派 4060',
+      reason: '工作流含 ControlNet 节点：4060（8G）跑同类任务比 5060ti 慢 3~4.7 倍，已不派 4060',
     } };
   }
-  if (hasOverlongH3Segment(promptObj)) {
-    if (want === '5060ti') return { instance: want, auto_corrected: null };
-    const d = overlongH3Detail(promptObj) || { steps: 0, limit: H3_4070_MAX_SEGMENT, max: 0 };
-    return {
-      instance: '5060ti',
-      auto_corrected: {
-        field: 'target_instance', from: want || '(未指定)', to: '5060ti',
-        reason: `工作流 ${d.steps || '?'} 步档下，单段必须 ≤${d.limit} 帧才能上 4070（12G）`
-              + (hasRefVideoInput(promptObj) ? `（带参考视频 ref_videos，安全线收紧到 ${H3_4070_MAX_SEGMENT_REFVIDEO} 帧）` : '')
-              + `，本工作流有 ${d.max} 帧的 MiniMaxH3ReferenceToVideo 段：`
-              + '（19983MB 模型会进入 dynamic VRAM loading 换页死锁，实测 #329、#351、#380 假死），已自动改派 5060ti（16G）',
-      },
-    };
+  // ⚠ 按任务实际形态（ref_videos / ref_images 张数 / 帧数 / 步数）逐卡判定，绝不按 target 标签盲派。
+  let steps = 0;
+  try { steps = parseVideoSteps(promptObj); } catch { steps = 0; }
+  const seg = _maxSegmentFrames(promptObj);
+  const l4060 = h3MaxSegmentForInstance(promptObj, '4060', steps);
+  const l4070 = h3MaxSegmentForInstance(promptObj, '4070', steps);
+  const l5060 = h3MaxSegmentForInstance(promptObj, '5060ti', steps);
+  const desc = `${steps || '?'} 步档${hasRefVideoInput(promptObj) ? `（带 ref_videos，${countRefImages(promptObj)} 张参考图）` : ''}`
+    + `单段上限：4060 ≤${l4060}、4070 ≤${l4070}、5060ti ≤${l5060} 帧，本工作流最大段 ${seg} 帧`;
+
+  // 任何卡都跑不了 → 交给预检直接拦下（不让它入队后卡死）
+  if (seg > l5060) {
+    return { instance: '5060ti', auto_corrected: {
+      field: 'target_instance', from: want || '(未指定)', to: '5060ti（仍超限，预检会拒绝）',
+      reason: `${desc}；超过所有显卡上限，必须缩短段长`,
+    } };
   }
-  // 4060 能跑的小视频（单段 ≤141 帧，或低分辨率 ≤832×480）→ target 留空：
-  // 由派发时按「交付时间优先」比较 4060 与大卡谁的完成时间更早（见 _pickDispatchCandidate）。
-  // 不能钉成 4070 —— 钉了 4060 就领不到（SQL 里 4060 只匹配 ''/NULL/4060）。
+  // 只有 5060ti 能跑 → 强制钉 5060ti（4010 之前的「小视频留空」「优先 4070」都不能覆盖它）
+  if (seg > l4070) {
+    if (want === '5060ti') return { instance: want, auto_corrected: null };
+    return { instance: '5060ti', auto_corrected: {
+      field: 'target_instance', from: want || '(未指定)', to: '5060ti',
+      reason: `${desc}；4070 会显存换页死锁（0/4 Model Initializing，实测 #894/#1125/#1189），已按实际形态改派 5060ti（16G）`,
+    } };
+  }
+  // 4060 能跑的小视频（单段 ≤141 且不带 ref_videos 或参考图很少）→ target 留空，
+  // 由派发时按「交付时间优先」比较 4060 与大卡谁更早完成
   {
     const sz = parseVideoSize(promptObj);
     const fr = parseVideoFrames(promptObj);
     const lowRes = sz.width > 0 && sz.height > 0 && sz.width <= 832 && sz.height <= 480;
-    const small = fr.frames > 0 && fr.frames <= H3_4060_MAX_SEGMENT;
+    const small = fr.frames > 0 && fr.frames <= H3_4060_MAX_SEGMENT && seg <= l4060;
     if (lowRes || small) {
       if (want === '4060') return { instance: '4060', auto_corrected: null };
       if (want === '4070' || want === '5060ti') {
@@ -3093,26 +3122,13 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
       return { instance: want, auto_corrected: null };
     }
   }
-  // 不超限 → 4070 跑得动（实测 ≤277 帧在 4070 上 verified 51 次），优先派 4070 腾出大卡。
-  // 4070 忙时 5060ti 也能接手（派卡 SQL 里 target_instance='4070' 对 5060ti 开放）。
-  if (want === '4070' || want === '') {
-    return {
-      instance: '4070',
-      auto_corrected: want === '4070' ? null : {
-        field: 'target_instance', from: '(未指定)', to: '4070',
-        reason: `各段帧数均未超过该步数档的 4070 上限（实测可取），已优先派 4070 腾出 5060ti`,
-      },
-    };
-  }
-  if (want === '5060ti') {
-    return {
-      instance: '4070',
-      auto_corrected: {
-        field: 'target_instance', from: '5060ti', to: '4070',
-        reason: `各段帧数均未超过该步数档的 4070 上限（实测可取），已改派 4070 腾出 5060ti`
-              + '（4070 忙时 5060ti 仍可接手）',
-      },
-    };
+  // 4070 和 5060ti 都能跑：尊重显式指定；未指定时优先 4070（腾出 5060ti 给大任务）
+  if (want === '4070' || want === '5060ti') return { instance: want, auto_corrected: null };
+  if (want === '') {
+    return { instance: '4070', auto_corrected: {
+      field: 'target_instance', from: '(未指定)', to: '4070',
+      reason: `${desc}；4070 可直接胜任，优先派 4070 腾出 5060ti（4070 忙时 5060ti 仍可接手）`,
+    } };
   }
   return { instance: want, auto_corrected: null };
 }
@@ -3123,8 +3139,8 @@ export function correctTargetInstanceForPrompt(promptObj, taskKind, targetInst) 
  *   · 4060：跳过含 ControlNet 节点的（实测比 5060ti 慢 3~4.7 倍）
  */
 function _pickDispatchCandidate(rows, instance, ctx = {}) {
-  if (instance === '4070') {
-    return rows.find((row) => !_hasOverlongH3Segment(row)) || null;
+  if (instance === '4070' || instance === '5060ti') {
+    return rows.find((row) => !_hasOverlongForInstance(row, instance)) || null;
   }
   if (instance === '4060') {
     const now = ctx.now || Date.now();
