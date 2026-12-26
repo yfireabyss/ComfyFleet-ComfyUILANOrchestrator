@@ -2148,14 +2148,23 @@ export async function promptOutputsMap(ids) {
   return out;
 }
 
-export async function queueTasksByPromptIds(ids) {
-  const list = (ids || []).map((x) => String(x)).filter(Boolean).slice(0, 200);
+export async function queueTasksByPromptIds(ids, worker = '', instance = '') {
+  // 只用完整 prompt_id 核对（不做前缀匹配），可选叠加 worker+instance 三元组，
+  // 防止同一 UUID 被重复接管/误判归属。
+  const list = (ids || []).map((x) => String(x).trim()).filter((x) => /^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(x)).slice(0, 200);
   const out = {};
   if (!list.length) return out;
+  const conds = [`comfy_prompt_id IN (${list.map(() => '?').join(',')})`];
+  const args = [...list];
+  if (worker) { conds.push('worker=?'); args.push(String(worker)); }
+  if (instance) { conds.push('instance=?'); args.push(String(instance)); }
   const [rows] = await pool.query(
-    `SELECT id, comfy_prompt_id, status FROM queue_tasks WHERE comfy_prompt_id IN (${list.map(() => '?').join(',')})`,
-    list);
-  for (const r of rows) out[String(r.comfy_prompt_id)] = { task_id: Number(r.id), status: r.status };
+    `SELECT id, task_no, comfy_prompt_id, status, worker, instance FROM queue_tasks WHERE ${conds.join(' AND ')} ORDER BY id ASC`,
+    args);
+  for (const r of rows) out[String(r.comfy_prompt_id)] = {
+    task_id: Number(r.id), task_no: Number(r.task_no) || 0, status: r.status,
+    worker: r.worker || '', instance: r.instance || '',
+  };
   return out;
 }
 
@@ -2229,6 +2238,15 @@ export async function listHistoryArchive(kind = '', limit = 50) {
 /** 接管显卡上正在跑但 serv 没记录的直提任务（建一条 running 状态队列任务，结束时由 worker 按 prompt_id 回报）。 */
 export async function adoptQueueTask({ worker, instance, comfy_prompt_id, prompt, message, title }) {
   const now = Date.now();
+  // 幂等兜底：同一个 comfy_prompt_id 已在队列里登记过（含 running/verified/withdrawn）
+  // 就绝不重复建单 —— 实测 worker 传截断的 8 位 prompt_id 导致 queue-known 查不到，
+  // 同一条 ComfyUI 现场任务被接管两次（#1227 与 #1235 共用 f52fbe73...）。
+  if (comfy_prompt_id) {
+    const pid = String(comfy_prompt_id).trim();
+    const [ex] = await pool.query(
+      "SELECT id, task_no FROM queue_tasks WHERE comfy_prompt_id=? ORDER BY id ASC LIMIT 1", [pid]);
+    if (ex.length) return getQueueTask(Number(ex[0].id));
+  }
   const p = prompt || {};
   // 接管直提任务必须补全派卡元数据（task_kind / 分辨率 / 步数 / 帧数），
   // 否则失败退回 pending 后 SQL 按 task_kind 过滤不到、任务永久滞留（实测 #576）。

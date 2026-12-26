@@ -509,7 +509,10 @@ def scan_gpu_queues(serv, worker_name):
                 run_items.append((str(it["prompt_id"]), it.get("prompt")))
         if run_items:
             try:
-                url = serv.rstrip("/") + "/api/worker/queue-known?ids=" + urllib.parse.quote(",".join(p for p, _ in run_items))
+                # 完整 UUID + worker/instance 三元组核对，禁止截断匹配
+                q = urllib.parse.urlencode({"ids": ",".join(p for p, _ in run_items),
+                                            "worker": worker_name, "instance": inst})
+                url = serv.rstrip("/") + "/api/worker/queue-known?" + q
                 with urllib.request.urlopen(url, timeout=8) as r:
                     known_r = (json.loads(r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
             except Exception:
@@ -527,6 +530,17 @@ def scan_gpu_queues(serv, worker_name):
                         if isinstance(entry, dict) and entry.get("status", {}).get("status_str") == "success":
                             on_comfy_done({"prompt_id": pid, "comfy_history": entry}, serv)
                             continue
+                    except Exception:
+                        pass
+                # 接管前二次核对：完整 UUID 在 serv 已有登记就绝不重复建单（消除 queue-known→adopt 竞态）
+                if info is None and isinstance(prompt, dict):
+                    try:
+                        _q = urllib.parse.urlencode({"ids": pid, "worker": worker_name, "instance": inst})
+                        with urllib.request.urlopen(serv.rstrip("/") + "/api/worker/queue-known?" + _q, timeout=8) as _r:
+                            _again = (json.loads(_r.read().decode("utf-8", "replace") or "{}") or {}).get("known") or {}
+                        if _again.get(pid):
+                            info = _again[pid]
+                            print(f"[task_queue] {inst} 跳过重复接管 {pid[:8]}（serv 已有 #{info.get('task_id')}）", flush=True)
                     except Exception:
                         pass
                 if info is None and isinstance(prompt, dict):

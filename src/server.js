@@ -2071,7 +2071,8 @@ async function handleApi(req, res, url) {
     const u = new URL(req.url, 'http://x');
     try {
       const ids = (u.searchParams.get('ids') || '').split(',').map((x) => x.trim()).filter(Boolean);
-      return sendJson(res, 200, { known: await taskStore.queueTasksByPromptIds(ids) });
+      return sendJson(res, 200, { known: await taskStore.queueTasksByPromptIds(
+        ids, u.searchParams.get('worker') || '', u.searchParams.get('instance') || '') });
     } catch (err) { return sendJson(res, 500, { error: String(err) }); }
   }
   // worker 轮询取消指令（撤回链条：serv 下发 → worker 到 ComfyUI 现场中断/删排队）
