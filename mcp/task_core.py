@@ -758,10 +758,13 @@ TOOLS = [
     },
     {
         "name": "submit_tts",
-        "description": "提交本地 TTS 语音合成任务（SpeechKokoroTTS，默认派 4060）。无需自己拼 ComfyUI workflow：传文本与音色即可生成 wav，经队列校验后唤醒原对话。",
+        "description": "提交本地 TTS 语音合成任务（默认 Qwen3-TTS-12Hz-1.7B-CustomVoice，派 4060；可选 kokoro 快速试音 / indextts25 情绪与对口型卡点）。无需自己拼 ComfyUI workflow：传文本与引擎参数即可生成 wav，经队列校验后唤醒原对话。",
         "inputSchema": {"type": "object", "properties": {
             "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
-            "voice": {"type": "string", "description": "Kokoro 音色，默认 zf_001（中文女声）；可选如 zf_002/zm_009/af_maple 等，以 /object_info/SpeechKokoroTTS 为准"},
+            "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25"], "description": "TTS 引擎：qwen3=Qwen3-TTS-12Hz-1.7B-CustomVoice（默认，中文口播/解说首选）；kokoro=轻量快速试音；indextts25=情绪/对口型卡点，需额外传 reference_audio"},
+            "voice": {"type": "string", "description": "音色：qwen3 引擎传 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Vivian）；kokoro 引擎传 zf_001/zm_009/af_maple 等；indextts25 引擎由 reference_audio 决定"},
+            "reference_audio": {"type": "string", "description": "indextts25 引擎必填：素材库中的参考音频文件名（音色克隆/情感参考）"},
+            "local_model_path": {"type": "string", "description": "qwen3 引擎可选：本地模型目录路径（留空自动使用 E:/ComfyUI/models/Qwen3-TTS/Qwen3-TTS-12Hz-1.7B-CustomVoice）"},
             "speed": {"type": "number", "description": "语速，默认 1.0"},
             "filename_prefix": {"type": "string", "description": "输出文件名前缀，默认 audio/tts"},
             "title": {"type": "string", "description": "任务名称（可选，缺省自动取文本前 30 字）"},
@@ -1481,16 +1484,55 @@ def _call_tool(name, args):
                 raise ValueError("text is required")
             if len(text) > 1000:
                 raise ValueError("text 超过 1000 字")
-            wf = {
-                "1": {"class_type": "SpeechKokoroTTS", "inputs": {
-                    "text": text,
-                    "voice": str(args.get("voice") or "zf_001"),
-                    "speed": float(args.get("speed") or 1.0),
-                    "filename_prefix": str(args.get("filename_prefix") or "audio/tts"),
-                }},
-            }
-            a = {"prompt": wf, "task_kind": "tts",
-                 "title": str(args.get("title") or ("TTS " + text[:30])),
+            engine = str(args.get("engine") or "qwen3").strip().lower()
+            prefix = str(args.get("filename_prefix") or "audio/tts")
+            wf = {}
+            if engine == "qwen3":
+                # Qwen3-TTS-12Hz-1.7B-CustomVoice（r9000p/4060，中文口播/解说首选）
+                speaker = str(args.get("voice") or "Vivian")
+                qwen_speakers = {"Vivian","Serena","Uncle_Fu","Dylan","Eric","Ryan","Aiden","Ono_Anna","Sohee"}
+                if speaker not in qwen_speakers:
+                    # 兼容旧 Kokoro 音色名（zf_001/zm_009...）→ 映射到 Qwen3 预设
+                    speaker = "Serena" if speaker.startswith("zm_") else ("Ryan" if speaker.startswith("zm") else "Vivian")
+                wf = {
+                    "1": {"class_type": "Qwen3Loader", "inputs": {
+                        "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                        "source": "HuggingFace", "precision": "bf16", "attention": "auto",
+                        "local_model_path": str(args.get("local_model_path") or ""),
+                    }},
+                    "2": {"class_type": "Qwen3CustomVoice", "inputs": {
+                        "model": ["1", 0], "text": text,
+                        "language": str(args.get("language") or "Chinese"),
+                        "speaker": speaker, "seed": int(args.get("seed") or 42),
+                        "instruct": str(args.get("instruct") or ""),
+                    }},
+                    "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}},
+                }
+            elif engine == "kokoro":
+                wf = {
+                    "1": {"class_type": "SpeechKokoroTTS", "inputs": {
+                        "text": text, "voice": str(args.get("voice") or "zf_001"),
+                        "speed": float(args.get("speed") or 1.0), "filename_prefix": prefix,
+                    }},
+                }
+            elif engine == "indextts25":
+                ref_audio = str(args.get("reference_audio") or "").strip()
+                if not ref_audio:
+                    raise ValueError("indextts25 必须传 reference_audio（素材库中的参考音频文件名）")
+                wf = {
+                    "1": {"class_type": "LoadAudio", "inputs": {"audio": ref_audio}},
+                    "2": {"class_type": "IndexTTS25BaseNode", "inputs": {
+                        "text": text, "reference_audio": ["1", 0],
+                        "lang": str(args.get("language") or "ZH"),
+                        "duration_factor": float(args.get("duration_factor") or 1.0),
+                        "seed": int(args.get("seed") or 0),
+                    }},
+                    "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}},
+                }
+            else:
+                raise ValueError(f"不支持的 TTS engine：{engine}（可选 qwen3 / kokoro / indextts25）")
+            a = {"prompt": wf, "task_kind": "tts", "target_instance": "4060",
+                 "title": str(args.get("title") or (f"TTS({engine}) " + text[:30])),
                  "conversation_id": args.get("conversation_id") or "",
                  "conversation_title": args.get("conversation_title") or "",
                  "task_id": args.get("task_id") or ""}

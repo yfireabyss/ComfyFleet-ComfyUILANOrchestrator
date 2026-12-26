@@ -1,6 +1,6 @@
 ---
-version: 2026.12.26-6
-updated_at: 2026-12-26T14:46:00+08:00
+version: 2026.12.27-1
+updated_at: 2026-12-27T02:50:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -117,6 +117,14 @@ updated_at: 2026-12-26T14:46:00+08:00
 - worker 在**启动时、ComfyUI 重启后 WebSocket 重连时**（以及每 30 分钟兜底）探测本机 ComfyUI `/object_info`，连同主机/显卡/显存/时间/sha 上报 serv；serv 存在 `comfy_object_info` 表（只留最新），信息变化时**广播推送给 job-mcp**。
 - job-mcp 把推送内容落盘到本地 `/home/fireabyss/job-mcp/object-info/`（`index.json` + 每实例 JSON），并在 agent 查询时从 serv 核对最新 sha/时间后按需刷新。
 - **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
+
+## 7 之二、TTS 三引擎（r9000p 4060，2026-12-27 定）
+- **`submit_tts(engine=...)` 支持三引擎**，全部派 `4060`：
+  - `qwen3`（**默认**）：`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` + `DarioFT/ComfyUI-Qwen3-TTS`，中文口播/解说/长旁白首选；9 个预设音色（Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee）。实测 18 秒出 5 秒音频。
+  - `indextts25`：`IndexTeam/IndexTTS-2.5` + `chenpipi0807/ComfyUI-Index-TTS`，情绪/对口型卡点/音色克隆，必传 `reference_audio`（素材库文件名）。实测 42.57 秒生成 4.06 秒音频、RTF 1.82。
+  - `kokoro`：`hexgrad/Kokoro-82M-v1.1-zh`，轻量快速试音（103 音色）。
+- **模型路径**：Qwen3-TTS 在 `E:\05-Models\Qwen3-TTS\Qwen3-TTS-12Hz-1.7B-CustomVoice`（`Qwen3Loader` 读 `folder_paths.models_dir`，不是 `ComfyUI/models`）；IndexTTS-2.5 及附属模型在 `E:\05-Models\IndexTTS-2.5\`（含 w2v-bert-2.0 / bigvgan / campplus / qwen0.6bemo4-merge）；Kokoro 在 `E:\05-Models\speech\kokoro-zh\`。
+- **权重完整性**：Range 并发下载曾导致同字节数但 SHA256 不符的损坏权重（Qwen3 NaN 使 4060 崩溃、IndexTTS checkpoint 报错）；换新权重必须按官方 LFS SHA256 逐文件核对。
 
 ## 8. 任务执行反馈（含已完成/失败任务）
 - **失败必回告原对话**：任务重试耗尽转 `failed` 时，serv 主动向提交对话（`conversation_id`）推送失败通知，内容含任务号/任务ID、实例、尝试次数与**具体失败原因**；原因优先取 ComfyUI `execution_error` 的节点与异常文本，缺失时补读 `/internal/logs/raw` 尾部 error/OOM/CUDA 行，不会只给笼统的「ComfyUI 执行失败」。通知送达结果回写 `wake_status`/`wake_detail`，可核查。
