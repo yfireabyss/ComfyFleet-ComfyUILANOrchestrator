@@ -1,6 +1,6 @@
 ---
-version: 2026.12.26-2
-updated_at: 2026-12-26T10:15:00+08:00
+version: 2026.12.26-3
+updated_at: 2026-12-26T11:05:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -97,6 +97,7 @@ updated_at: 2026-12-26T10:15:00+08:00
 - **4 步还是 8 步由工作流底模/任务类型决定**（不是二选一）：fl2va 底模 → fl2v_turbo_8step + 8 步；ref2va 底模 → ref2v_turbo_4step + 4 步；ControlNet/Multiframe 归 R2V 档（4 步）。用错底模/LoRA 混搭会被 MCP 拒绝。
 - **非 turbo 例外**：官方说明 R2V 的 4 步 turbo 对 reference/audio 较弱；若任务要求强参考身份/音频/特定特效，需用非 turbo（官方 20–25 步）→ 提交时传 `allow_no_turbo=true` 并在 message 说明原因；无 turbo 时默认最多 12 步，超过需同时传 `allow_high_steps=true` 并说明原因。
 - 步数下限 **4 步**（成片下限）；基础非 turbo 官方默认 20，本项目无 turbo 默认 12；超过允许档位会被 MCP 拒绝（`allow_high_steps=true` 例外，须说明原因）。
+- **动作/姿态/跳舞/武器/运镜/画质等效果 LoRA**：三台显卡主机已全量部署 **188 个 MiniMax H3 专用 LoRA**（含通用与成人向），位于 `E:\05-Models\loras\MiniMaxH3_Actions\`。效果 LoRA 与 turbo LoRA **叠加使用**（不替换 turbo），强度按文件名里的建议值（如 `0.2-0.4str`）。完整清单见文末「附录：可用的 MiniMax H3 LoRA 清单」；实时可用列表以 `get_object_info(instance, "LoraLoader")` 为准。
 
 ## 4. 显存复用/清理
 - 任务完成时**不自动** `/free`；worker 拉到下一个任务时比较模型集合：与上一任务模型完全一致 → 保留显存缓存，跳过 `/free` 直接提交；不同/首次未知 → 先 `/free` 清理再提交。
@@ -152,3 +153,207 @@ updated_at: 2026-12-26T10:15:00+08:00
   serv 存 `artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>`（**年月日-任务编号，每日由 0001 开始**），URL `/api/artifacts/blender/<YYYYMMDD>-<NNNN>/<文件名>`。
 - 之后与 ComfyUI 任务同一条链路：MCP 校验通过 → 缓存产物 → 唤醒提交对话。任务提交后按常规轮询到 `verified` / `failed`。
 - 白模渲染一律走本机 dev 的 Blender（CPU Workbench 灰模）：提交 blender 任务时用 `target_worker: "dev"` 可指定本机（也可留空按派发规则）。
+
+## 附录：可用的 MiniMax H3 LoRA 清单（2026-12-26）
+
+- **部署位置**：`E:\05-Models\loras\MiniMaxH3_Actions\`（r9000p 4060 为源库，10600 的 4070/5060ti 已全量同步 188 个，含通用与成人向）。
+- **查询实时清单用 `get_object_info(instance, "LoraLoader")`**，以 `/object_info/LoraLoader.lora_name` 为准；下表为 2026-12-26 实测快照。
+- **使用约束**：除 turbo LoRA 外，其余动作/风格/画质 LoRA 与 turbo 叠加时按文件名里的建议强度（如 `0.2-0.4str`）；不要替换 turbo，应同时挂 turbo + 效果 LoRA。
+
+### A. 通用/动作/姿态/运镜/画质（49 个）
+
+| LoRA 名称 | 触发词/建议强度 |
+|---|---|
+| `A Little More Sharpness R64` | - Enhance this video with sharp, crisp details while preserving a natural photorealistic appearance |
+| `BUNNY General Motion Continuity Repair` | - for dynamic scenes,bunny_crisp_motion,resmultistep+simple,euler+beta,0.9str,stage1,0.6str,stage2,0.25str |
+| `Better Motion` | - 720x1280,15-30steps,0.2-0.4str |
+| `BustyWomen` | - 0.75-1str |
+| `ButtSlider Butt Size Slider` | - -2 +2str |
+| `Button pop` | - 0.2-0.5str,butt0n_p0p |
+| `Camera_motion` | - camera motion,0.8-1str |
+| `Can't Stop Shaking!` | - endface1,endbody1 |
+| `Combat BASE v2.0` | - prfight2,prfin1,res_multistep+simple,euler+beta |
+| `Cxy Kiss v0.1` | REF2V - 0.5str,kiss,tongue kiss,passionately kiss,spit |
+| `Deeper... Hold It.` | - oralmove1,oraldetail1,0.8str |
+| `Detail Slider` | - -2 +2str |
+| `Dialectical love-I2V` |  |
+| `Disney Style - Renaissance Era` | - In the style of Disney animation |
+| `Double Slit Dress` | - She is wearing a double slit dress |
+| `Drone Shot` | - dr0nesh0t |
+| `Faster! Harder! Shake Harder! Anime Edition` | - Prompt it like animation |
+| `Faster! Harder! Shake Harder! v0.2` | - dynv2 |
+| `Faster! Harder! Shake Harder! v0.2 REF2VA` | - dynv2 |
+| `FrameRush` | - lights |
+| `Furry Enhancer Video v1.5` | - 0.6-0.7str |
+| `Hip Gyration` | - gyrating her hips,0.8str |
+| `Hip Sway Dance` | - dancing with arms in front |
+| `Holi Festival of Colors` | - Festival_of_Colors,multicolored smoke,multicolored paint,multicolored powder |
+| `ICY Realism` | - icyrealism |
+| `Icy Twerk Pro MAX v2.0` | - icytwerk |
+| `Jerking Off` | - he-she is jerking off |
+| `Joins the Battle REF2VA` | - JTBCard |
+| `Kissing Together I2V` | - kiss_tg,0.8-1str |
+| `Lesbian Cunnilingus v3.0` |  |
+| `Natural Face & Speech T2V+I2V` | - 720x1280,15-30steps,0.4-0.8str |
+| `Optical Illusion Generator REF2V` | - 0.8-1.2str |
+| `PK Parasyte Turbo (clean up the models visuals and audio)` | - 3.5-5str,6-8steps,8-3 shift,euler+simple |
+| `POV Missionary Insertion v0.7` |  |
+| `Passionate Kissing` | - They kiss passionately,1str |
+| `Photorealistic Image Generator` | - ph0t0r34l |
+| `Polyhedron Perfect Eyes - Perfect Skin - Perfect Hands T2VA` | - perfe8ct,perfect hands,perfect skin,perfect eyes |
+| `Realism People` | - r34l1sm,0.6-1str |
+| `SMACK! vBeta2 REF2VA` | - 1str,turbo0.5str |
+| `She Struts` | - she struts |
+| `Stomach bulge I2V v1.1` | - stomach bulge,0.85-1str |
+| `Thumb-Finger puppets` | - A thumb person |
+| `Tiddies and Realism Slider vBeta` | - 0.4-2str |
+| `Tiktok Catgirl Cosplay FL2VA` | - ctgrlcos,cfg1,res_multistep+simple,768x1344,17x7+5 frames,124frames 5 seconds |
+| `Transition F2V - Instant Cut to Things` | - ysp_smshcut |
+| `Tribtime` | - tribtime |
+| `Weapon Combat High-Speed Weapon Choreography` | - BUNNY,0.7-0.9str |
+| `Whispering` | - 0.7str,she whisper XYZ |
+| `Whispering v2.0` | - She whisper XYZ |
+
+### B. 成人向（139 个，已同步部署，按需使用）
+
+| LoRA 名称 | 触发词/建议强度 |
+|---|---|
+| `Ahegao Face` | - She is making the ahegao face - eyes rolled back and tongue hanging out |
+| `All Tied Up` | - 0.8str |
+| `Ass jiggle (I2V) - FL2VA & I2V` | - 0.8-1str |
+| `Astro NSFW` | - improves human movement and anatomy |
+| `Auto-Cunnilingus` | - She performs oral sex on herself.She licks her vulva |
+| `BEANFLK - Masturbation & Finger Insertion + Audio` | - BEANFLK,0.4str |
+| `Better NSFW motion REF2VA` | - use Mystic XXX 0.8str,better nsfw motion 0.9str,turbo 1str,motion adapter 1str |
+| `Better NSFW motion REF2VA` |  |
+| `Better Titfuck v0.95` | - res_multistep+simple,titjob,titfuck |
+| `Blowjob (NSFW)` | - blowjob,sucking penis |
+| `Blowjob v3.0` | - bl0w_j0b |
+| `Blowjob wearing Thong` | - blowjob_wearing_thong |
+| `Bluebella Nova Lingerie` | - She is wearing COLOR Bluebella Nova Lingerie |
+| `Bobby's General Purpose H-LoRA[Anime] I2V v0.1` | - 2D-animated,penis,ass,breasts,vagina,cum,testicles,fucks,bent over,thrusting,balls deep,thighs,ejaculate |
+| `Boob Physics` | - jiggle,grab,massage,bounce |
+| `BoobSlider - Breast size slider v2.0` | - -2 +2str |
+| `BoobSlider` | - -2 +2 |
+| `Bouncing Boobs FL2VA v0.7` | - her breast is bouncing up and down,her breast is bouncing from left to right |
+| `Bouncing Boobs REF2V v0.7` | - her breast is bouncing up and down,her breast is bouncing from left to right |
+| `Breast Play & Jiggle v2.0 FL2V+REF` | - turbo8steps,res_2s+beta57,causing her breasts to jiggle side to side,bounce up and down,woman slaps her brea |
+| `Busty MiniMax H3 Lora + I2V breast expansion v0.3 MEDIUM` | - bus7y |
+| `Busty MiniMax H3 Lora + I2V breast expansion v0.3 STRONG` | - bus7y |
+| `Cameltoe v2.0` | - cameltoe |
+| `Chasing blowjob v1.2` | - The girl performs a blowjob |
+| `Cock Face Slap v2.0` | - Cock_slap,cock face slapping |
+| `Cowgirl - Behind` | - rear view cowgirl sex,riding a man, straddling him |
+| `Cowgirl Position (NSFW) REF2V R512` | - cowgirl position |
+| `Cowgirl Position` | - She rides him in the cowgirl position |
+| `Cum Swallow` | - TADAA,0.4str |
+| `Cumshot` | - 20steps,euler+beta,0.85str |
+| `Cumshot_FF_Coach v1800` |  |
+| `Daring's Deepthroat FL2VA v0.2` | - can do 15 seconds |
+| `Dildo Machine Sex` | - using a dildo sex machine,use anatomy lora to help |
+| `Dildo Masturbation v2.0` | - She slide a dildo in and out of her pussy |
+| `Dildoing` | - pumping a dildo insider her vagina |
+| `Doggy Style - Leg Up` | - doggystyle leg up sex |
+| `Doggy Style Sex` | - Doggy style |
+| `Doggy style I2V` | - H-ZSHR,close-up shot,first-person perspective (POV),showing a woman facing the camera,4steps,dualclockeuler+ |
+| `Doggy style I2V` | - H-ZSHR |
+| `Epic Cumshots vAlpha I2V-R2V` | - CUMSH0T |
+| `FaceFuck_Coach` | - f_f_BJ,the man forces with his right hand the woman's head deep down on his penis and on the head of his pen |
+| `Facial CumShot REF2VA` | - cmst,0.75-0.85str |
+| `Facial CumShot v0.1` | - cmst |
+| `Facial Cumshot` | - H-YS |
+| `Facial Cumshot into Hair v0.1` | - an erect penis,thick-milky-white translucent semen shoots straight upward in one single jet,landing deep in  |
+| `Female Masturbation-Orgasmic Contractions v1.4` |  |
+| `Fetish Submission Chain Teddy` | - She is wearing a red latex fetish submission chain teddy.Her hands are bound in front of her |
+| `Fingering` | - 0.8-1str |
+| `Fingering` | - She is fingering her pussy |
+| `Free Pussy` | - pussy |
+| `Futa-Masturbation Cumshot v0.5b I2V` | - Masturbation Sequence,Strokes up and down his penis with her small hand very rapidly,then medium amount stic |
+| `Futanari transformation (Futanarization) v5.1` | - futanaei transformation,futanaei transformation |
+| `Grindtime` | - grindtime,a woman performing continuous rhythmic gyrating hip motion while having sex,front-rear-side view |
+| `H3 Footjob v0` | - a photoealistic video depicting a woman sitting in front of the viewer.the camera angle is a male pov.the vi |
+| `HMBreasts v2.0` | - tits,seeds2+ddim_uniform,8stepsturbolora |
+| `HMCumshot v0.5` | - cumshot,0.9str |
+| `HMInnie - Innie Pussy LoRA` | - inniepussy |
+| `HMMasturbation v2.0 - 0.7str,Squirting and Female Masturbation v2.0` | - euler+simple,12steps,6shift,turbo 0.5str,hmpussy 0.4-0.8str |
+| `HMMisDog - Missionary - Doggy POV` | - euler+simple,8steps,6shift,turbo 0.85str |
+| `HMNSFW v2.5` | - penetration,handjobs,blowjobs,fingering,dildo riding,cumshots,euler+simple,0.5-0.9str |
+| `HMPenetration I2V` | - hmotion,position+who's doing what+hard and fast-slow and deep+what moves+wet sounds+her voice.missionary,cow |
+| `HMPenis v2.0` | - penis,0.9str |
+| `HMPussy - Pussy-Anus v0.5` | - hmpussy |
+| `HMPussy v1.0` | - pussy,0.9str |
+| `HMSquirt - Squirting v0.1` | - euler+simple,hmsquirt,12steps,6shift,turbolora 0.5str |
+| `Hand in Panties Masturbation` | - 0.7str,She has her hand in her panties,She slides her hand in her panties.She rubs her vagina |
+| `Hitachi Magic Wand Vibrator` | - using a Hitachi Magic Wand vibrator |
+| `Hogtie Plus Extras (with gag options)` | - 0.8-1str,hogtied pose,bound,color ball gag in her mouth,muffled sounds-vocalizations |
+| `Huge Breasts - Large Breasts` | - bigsloppytits,huge-massive-enormous saggy breasts-bust,nip_protruding-flat-soft,areola_large-wide-medium-sma |
+| `Icy Ass Smacking` | - icyslap |
+| `Icy Ass Spank` | - icyslap |
+| `Innie Pussy` |  |
+| `JAV moans audio only` | - jpnMoans |
+| `JIGGLE WALK` | - JGLWLK |
+| `JIGGLE WALK v2.0 BF16` | - BWALK |
+| `JIGGLE WALK v2.0 FP32` | - BWALK |
+| `KAKU - Table Humping` | - 0.4-0.5str,KAKU,euler+simple |
+| `Licking Penis and Testicles (NSFW) v1.2` | - licking penis,licking testicles,licking penis tip,Only works if penis and testicles are in view |
+| `Male Anatomy – Ass, Penis, Testicles and Glans v2.02` | - asshole,ass,anus gap,penis,glans,testicles,0.4-1.5str |
+| `Mini Dick Fix - Penis Helper` | - 3r3kt (but not really needed) |
+| `Missionary Sex - POV` | - having missionary sex |
+| `Moawxx - Female Pleasure Moans + Body Writhing v0.1 2000e` | - moawxx,0.6-0.85str |
+| `Moawxx - Female Pleasure Moans + Body Writhing v0.1 2500e` | - moawxx,0.6-0.85str |
+| `Moawxx - Female Pleasure Moans + Body Writhing v0.1 2750e` | - moawxx,0.6-0.85str |
+| `Mystic XXX v2.0` | - 0.7str |
+| `Mystic XXX v4.0 REF2VA` | - 1str |
+| `Natural Sagging Breasts` | - She has naturally sagging breasts |
+| `Natural Saggy Boobs` | - hugesaggytits,shirt-lift titty drop,bra unhook from behind,then drop |
+| `Nipple Play v2.0` | - fingertip teasing,flicking on the nipple,sucking nipples |
+| `Oral sex Cumshot I2V` | - H-KJYS,dual_clock_euler+native_flow |
+| `Oral sex FL2VA` | - dual_clock_euler+native_flow |
+| `PJSLIDE - Pussyjob` | - 0.5str,PJSLIDE,add HMPenis lora at 0.5str |
+| `POV Doggy` | - POV doggystyle sex |
+| `Paizuri - Titfuck (With Thrusting + Squeeze) FL2VA` | - she gathers her breasts around the penis |
+| `Pegging T2V-I2V` | - 0.5-0.8str |
+| `Penis Lora v1.1` | - PENISLORA,Cinematic Realism,stroking,blowjob,cum,testicles,frontal,side view,from above,hand job,deepthroat, |
+| `Perfect Fingering` | - sensual_fingering,fingering her vagina with her two middle fingers, her fingers are sliding in and out of he |
+| `Pillow Humping` | - She is straddling a pillow.She is humping the pillow |
+| `Pokies` | - covered nipples,pokies |
+| `Polyhedron Breasts & Nipples v2.0` | - 0.5-1str |
+| `Polyhedron Deep Cleavage` | - cleavage,deep cleavage,overbust,corset,dirndl,cl8vage |
+| `PornMaster MMH3 Side View Of Penis I2V` | - side view of penis,the side view of a man's erect penis,prominent penile veins.His testicles were visible |
+| `Pussy & Anus Preview2` | - pussy4nus,0.87str,er_sde+simple,6steps,exposing her rounded brown anus and the pussy beneath-above the anus. |
+| `Pussy spread v0.2` | - spread,her hands have the vulva held open and centered,her vulva becomes exposed between the opened legs |
+| `REAL-SHEMALE I2V` | - st-real-shemale st-real-shemale,1girl,solo,masturbation,penis,motion blur,breasts,futanari masturbation,unde |
+| `Reveals her penis v2.0` | - H3-reveals her penis |
+| `Riding pov I2V` | - front-back view,female,futa,0.6-1str |
+| `SSX (makes women have bigger boobs and be skimpier) REF2VA` | - InvokeSSX for nude,InvokeSS for clothed,large,sagging,breasts,cleavage,clothed,nude,thicc,ass,hips,oily,nipp |
+| `SSX (makes women have bigger boobs and be skimpier) REF2VA vStrong` | - InvokeSSX for nude,InvokeSS for clothed,large,sagging,breasts,cleavage,clothed,nude,thicc,ass,hips,oily,nipp |
+| `SexGod After Midnight REF2VA v1.2 R64` | - euler+beta |
+| `SexGod After Midnight Sexytime R64` | - euler+beta |
+| `SexGod's NaughtyTimes v2.0 FL2VA Rank256` | - cock,pussy,fucking,cum,doggystyle,blowjob |
+| `SexGod's NaughtyTimes v2.0 pruned rank256` |  |
+| `SexGod's NaughtyTimes v2.0 pruned rank512` |  |
+| `SexGod's NaughtyTimes v3.0` | - needs unpruned version of H3,euler+simple,40steps,0.7MP |
+| `SexGod's NaughtyTimes v3.0 pruned` | - euler+simple,30-40steps,0.7MP |
+| `Side Fuck R2V` | - 0.75-0.85str |
+| `Side Riding Cowgirl` | - riding a man,side view cowgirl sex |
+| `SideView Deepthroat Gag Audio` |  |
+| `Simply Sybian - Bouncing Edition` | - riding a Sybian |
+| `Sit on my face` | REF2V - facesitting on the viewer,looking upward,above the viewer,She is thrusting her hips back and forth,The |
+| `Skin Tight Bottoms (Cameltoe)` | - cameltoe,0.9str |
+| `Slop Twerk v0.2 Epoch6` | - twerks causing her ass to jiggle and shake,0.5-1str,0.5 STR if you don't want Asians in T2V |
+| `Slop bounce` | - breasts bounce,shake,jiggle,sway |
+| `Small and Saggy Tits I2V` | - SmallSaggyTits |
+| `Snow White Lingerie` | - She is wearing slutty snow white lingerie |
+| `Strapon Dildo v0.1` | - She is wearing a strapon dildo |
+| `Synth Pussy v0.5` |  |
+| `The Orgasm button` | - Remoteorgasm |
+| `Thiccification I2V` | - 0.7str for breasts,0.9str for butts-thighs,res_multistep,20+steps,Her thighs-breasts-buttocks-belly grow,mas |
+| `ThumbInButt` | - thum1n8utt,the man inserts his right thumb in her anus causing the woman to moan with pleasure |
+| `Tiny Breasts - Flat Chest` | - She is flat chested,she has a flat chest |
+| `Tiny Panties` | - She is wearing tiny panties |
+| `Titfuck Sideview I2V on FL2VA` | - titfuck_sideview,cut,transition,add penis lora low str |
+| `Torpedo Tits T2V` | - torpedo tits,a 20 year old woman,wearing nothing shows off her medium sized torpedo tit breasts |
+| `Transition BoomSplitRo` | - ysp_spliroa12 a woman. hard cut with no smooth transition, jumps straight into spitroast |
+| `Upskirt Helper v0.1` | - upsk1rt_panties,upsk1rt_no_panties |
+| `Vagina v0.2 T2V-I2V` | - she is using her fingers to spread her vagina,in R2V just add a vagina image and it looks good |
+| `Whip` |  |
