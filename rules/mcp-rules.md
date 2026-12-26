@@ -1,6 +1,6 @@
 ---
-version: 2026.12.26-3
-updated_at: 2026-12-26T11:05:00+08:00
+version: 2026.12.26-4
+updated_at: 2026-12-26T11:40:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -111,6 +111,7 @@ updated_at: 2026-12-26T11:05:00+08:00
 ## 6. 参考素材与产物取回
 - **产物生成后由 MCP 自动缓存，对话不再自己从 t430 取**：serv 在产物校验通过后发信号给 MCP（带产物位置）→ MCP 自动下载到自己的产物缓存目录 `<CF_PRODUCT_CACHE_DIR，默认 /home/fireabyss/job-mcp/product-cache>/YYYY/MM/DD/<任务名称>_<4位随机编码>.<扩展名>` → MCP 通知原对话，给出缓存文件名、缓存路径和 HTTP 取回接口 `http://192.168.188.108:8799/products/<YYYY/MM/DD/文件名>`（GET 下载，支持 Range；无需 token；将来 MCP 改容器后仍用该接口取回）。缓存保留 **7 天**，每小时自动清理过期文件。对话拿到通知后从缓存路径或取回接口把产物取到自己的工作目录。
 - `upload_reference(path, name?)` 上传到 serv 素材库；serv 按工作流里引用的文件名自动把附件挂到 pending/locked 任务；worker 领任务时下载到本机 input 目录并校验 md5。无需传 task_id。
+  - **dsh-docker 容器会话的参考图路径可直接传入**：job-mcp 运行在 dev 宿主，容器内的 `/home/fireabyss/...` 在宿主对应 `/var/docker-files/dsh-docker/fireabyss/...`；`upload_reference` 会自动映射，不要手工复制到 upload 目录，也不要因「文件不存在」退化成无参考图生成。
 
 ## 7. ComfyUI 节点 schema（/object_info）隔离访问
 - worker 在**启动时、ComfyUI 重启后 WebSocket 重连时**（以及每 30 分钟兜底）探测本机 ComfyUI `/object_info`，连同主机/显卡/显存/时间/sha 上报 serv；serv 存在 `comfy_object_info` 表（只留最新），信息变化时**广播推送给 job-mcp**。
