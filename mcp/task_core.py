@@ -2102,6 +2102,12 @@ if __name__ == "__main__":
     _register(serv, name)
     threading.Thread(target=_heartbeat_loop, args=(serv, name), daemon=True).start()
     threading.Thread(target=_validate_loop, daemon=True).start()
+    try:
+        import web_wake
+        threading.Thread(target=web_wake.repair_loop, daemon=True, name="web-wake-repair").start()
+        print("[job-mcp] 13080 token 自动修复守护已启动", flush=True)
+    except Exception as exc:
+        print(f"[job-mcp] 13080 自动修复守护启动失败: {exc}", flush=True)
     host = os.environ.get("CF_BRIDGE_HOST", "0.0.0.0")
     print(f"[job-mcp] v{_version()} listening {host}:{PORT} (MCP /mcp) project={PROJECT_DIR} serv={serv}", flush=True)
     ThreadingHTTPServer((host, PORT), Handler).serve_forever()
