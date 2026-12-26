@@ -2843,8 +2843,20 @@ export function h3MaxSegmentForSteps(steps) {
 // 4070 141 帧（#379/#375 成功，#894 158 帧与 #380 192 帧假死）；
 // 5060ti 175 帧（#950 成功，#951 243 帧与 #385 192 帧假死）。
 export const H3_4070_MAX_SEGMENT_REFVIDEO = 141;
+export const H3_4070_MAX_SEGMENT_REFVIDEO_MULTIIMG = 124;   // 1 视频 + ≥3 张参考图（#1125 141 帧假死，#1124 90 帧成功）
 export const H3_5060TI_MAX_SEGMENT_REFVIDEO = 175;
 export const H3_4060_MAX_SEGMENT_REFVIDEO = 124;
+
+/** 工作流里 ref_images* 输入个数（参考图张数）。 */
+export function countRefImages(promptObj) {
+  if (!promptObj || typeof promptObj !== 'object') return 0;
+  let n = 0;
+  for (const node of Object.values(promptObj)) {
+    const ins = (node && node.inputs) || {};
+    for (const k of Object.keys(ins)) if (k.startsWith('ref_images')) n += 1;
+  }
+  return n;
+}
 
 /** 工作流里有没有参考视频输入（ref_videos 系列键）。 */
 export function hasRefVideoInput(promptObj) {
@@ -2917,7 +2929,10 @@ export function h3MaxSegmentForInstance(promptObj, instance, steps) {
   if (!n) { try { n = parseVideoSteps(promptObj); } catch { n = 0; } }
   const inst = String(instance || '').trim();
   if (hasRefVideoInput(promptObj)) {
-    if (inst === '4070') return Math.min(h3MaxSegmentForSteps(n), H3_4070_MAX_SEGMENT_REFVIDEO);
+    if (inst === '4070') {
+      const cap = countRefImages(promptObj) >= 3 ? H3_4070_MAX_SEGMENT_REFVIDEO_MULTIIMG : H3_4070_MAX_SEGMENT_REFVIDEO;
+      return Math.min(h3MaxSegmentForSteps(n), cap);
+    }
     if (inst === '5060ti') return Math.min(338, H3_5060TI_MAX_SEGMENT_REFVIDEO);
     if (inst === '4060') return Math.min(141, H3_4060_MAX_SEGMENT_REFVIDEO);
     return Math.min(H3_4070_MAX_SEGMENT_REFVIDEO, H3_5060TI_MAX_SEGMENT_REFVIDEO);

@@ -757,6 +757,35 @@ TOOLS = [
         },
     },
     {
+        "name": "submit_tts",
+        "description": "提交本地 TTS 语音合成任务（SpeechKokoroTTS，默认派 4060）。无需自己拼 ComfyUI workflow：传文本与音色即可生成 wav，经队列校验后唤醒原对话。",
+        "inputSchema": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
+            "voice": {"type": "string", "description": "Kokoro 音色，默认 zf_001（中文女声）；可选如 zf_002/zm_009/af_maple 等，以 /object_info/SpeechKokoroTTS 为准"},
+            "speed": {"type": "number", "description": "语速，默认 1.0"},
+            "filename_prefix": {"type": "string", "description": "输出文件名前缀，默认 audio/tts"},
+            "title": {"type": "string", "description": "任务名称（可选，缺省自动取文本前 30 字）"},
+            "conversation_id": {"type": "string", "description": "提交该任务的 DSH 会话 id（用于完成后唤醒）"},
+            "conversation_title": {"type": "string", "description": "对话标题（给人看）"},
+            "task_id": {"type": "string", "description": "任务唯一识别码（可选）"},
+        }, "required": ["text"]},
+    },
+    {
+        "name": "submit_asr",
+        "description": "提交本地 ASR 语音转写任务（SpeechSenseVoiceASR + LoadAudio，CPU 节点，默认派 4060）。无需自己拼 ComfyUI workflow：传素材库音频文件名或绝对路径即可输出 txt，经队列校验后唤醒原对话。",
+        "inputSchema": {"type": "object", "properties": {
+            "audio": {"type": "string", "description": "素材库中的音频文件名（如 a.wav）；与 audio_path 二选一"},
+            "audio_path": {"type": "string", "description": "音频绝对路径（LoadAudio.audio_path）；与 audio 二选一"},
+            "language": {"type": "string", "description": "语言：auto/zh/en/yue/ja/ko，默认 zh"},
+            "use_itn": {"type": "boolean", "description": "是否做数字归一化（ITN），默认 true"},
+            "filename_prefix": {"type": "string", "description": "输出 txt 文件名前缀，默认 speech/asr"},
+            "title": {"type": "string", "description": "任务名称（可选）"},
+            "conversation_id": {"type": "string", "description": "提交该任务的 DSH 会话 id（用于完成后唤醒）"},
+            "conversation_title": {"type": "string", "description": "对话标题（给人看）"},
+            "task_id": {"type": "string", "description": "任务唯一识别码（可选）"},
+        }},
+    },
+    {
         "name": "get_rules",
         "description": "获取 ComfyFleet MCP 现行规约文档（含独立版本号；serv 实时提供，更新规约无需升级 MCP）。提交任务/建工作流/派卡/步数/LoRA/显存等规则一律以本文档最新版为准。",
         "inputSchema": {"type": "object", "properties": {}},
@@ -1445,6 +1474,53 @@ def _call_tool(name, args):
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
             return _tool_result(json.dumps(out, ensure_ascii=False))
+        if name == "submit_tts":
+            text = str(args.get("text") or "").strip()
+            if not text:
+                raise ValueError("text is required")
+            if len(text) > 1000:
+                raise ValueError("text 超过 1000 字")
+            wf = {
+                "1": {"class_type": "SpeechKokoroTTS", "inputs": {
+                    "text": text,
+                    "voice": str(args.get("voice") or "zf_001"),
+                    "speed": float(args.get("speed") or 1.0),
+                    "filename_prefix": str(args.get("filename_prefix") or "audio/tts"),
+                }},
+            }
+            a = {"prompt": wf, "task_kind": "tts",
+                 "title": str(args.get("title") or ("TTS " + text[:30])),
+                 "conversation_id": args.get("conversation_id") or "",
+                 "conversation_title": args.get("conversation_title") or "",
+                 "task_id": args.get("task_id") or ""}
+            return _call_tool("submit_task", a)
+        if name == "submit_asr":
+            audio = str(args.get("audio") or "").strip()
+            audio_path = str(args.get("audio_path") or "").strip()
+            if not audio and not audio_path:
+                raise ValueError("audio 或 audio_path 至少传一个")
+            wf = {}
+            if audio:
+                wf["1"] = {"class_type": "LoadAudio", "inputs": {"audio": audio}}
+                audio_link = ["1", 0]
+            else:
+                audio_link = None
+            asr_in = {
+                "language": str(args.get("language") or "zh"),
+                "use_itn": args.get("use_itn") is not False,
+                "filename_prefix": str(args.get("filename_prefix") or "speech/asr"),
+            }
+            if audio_link:
+                asr_in["audio"] = audio_link
+            if audio_path:
+                asr_in["audio_path"] = audio_path
+            wf["2"] = {"class_type": "SpeechSenseVoiceASR", "inputs": asr_in}
+            a = {"prompt": wf, "task_kind": "asr",
+                 "title": str(args.get("title") or ("ASR " + (audio or os.path.basename(audio_path))[:30])),
+                 "conversation_id": args.get("conversation_id") or "",
+                 "conversation_title": args.get("conversation_title") or "",
+                 "task_id": args.get("task_id") or ""}
+            return _call_tool("submit_task", a)
         if name == "submit_task":
             prompt = args.get("prompt")
             if not prompt:
