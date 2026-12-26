@@ -843,7 +843,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径，或 http(s) URL"},
+                "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径、dsh-docker 容器内的 /home/fireabyss/... 路径（自动映射到宿主挂载目录），或 http(s) URL"},
                 "name": {"type": "string", "description": "保存到素材库的文件名（可选，默认取源文件名；工作流里就引用这个名字）"},
             },
             "required": ["path"],
@@ -1880,9 +1880,17 @@ def _call_tool(name, args):
                     raise ValueError(f"下载参考素材失败：{exc}")
                 fname = name_hint or os.path.basename(urllib.parse.urlparse(src).path) or "reference"
             else:
-                if not os.path.isfile(src):
+                # 容器（dsh-docker）会话里的 /home/fireabyss/... 路径在宿主（job-mcp 所在机）
+                # 对应 /var/docker-files/dsh-docker/fireabyss/...；自动映射，避免「文件不存在」。
+                real = src
+                if not os.path.isfile(real) and src.startswith('/home/fireabyss/'):
+                    mapped = os.path.join('/var/docker-files/dsh-docker/fireabyss',
+                                          src[len('/home/fireabyss/'):])
+                    if os.path.isfile(mapped):
+                        real = mapped
+                if not os.path.isfile(real):
                     raise ValueError(f"文件不存在：{src}")
-                with open(src, "rb") as fh:
+                with open(real, "rb") as fh:
                     data = fh.read()
                 fname = name_hint or os.path.basename(src)
             if not data:
