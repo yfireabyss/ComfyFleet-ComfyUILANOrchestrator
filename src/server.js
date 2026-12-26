@@ -3032,11 +3032,23 @@ function serveStatic(req, res, url, apiToken = '') {
       'Content-Length': data.length,
       'Cache-Control': 'no-store, must-revalidate',
     };
-    if (isHtml && apiToken) {
-      // 页面自动下发 token：注入 window.__CF_TOKEN__ + Set-Cookie（同源 fetch/EventSource/media 自动带 Cookie）
-      out = Buffer.from(String(data).replace('<head>', `<head><script>window.__CF_TOKEN__=${JSON.stringify(apiToken)};</script>`), 'utf8');
+    if (isHtml) {
+      let html = String(data);
+      // 静态资源缓存键按文件 mtime 自动生成：每次部署 app.js/styles.css 后 URL 自动变化，
+      // 手机浏览器（含微信/Edge 的强缓存）必然重新下载，不会再跑 12/21 的旧版队列页。
+      const verOf = (name) => {
+        try { return Math.round(fs.statSync(path.join(PUBLIC_DIR, name)).mtimeMs).toString(36); }
+        catch { return '0'; }
+      };
+      html = html.replace(/app\.js\?v=[^"'\s]*/g, `app.js?v=${verOf('app.js')}`);
+      html = html.replace(/styles\.css\?v=[^"'\s]*/g, `styles.css?v=${verOf('styles.css')}`);
+      if (apiToken) {
+        // 页面自动下发 token：注入 window.__CF_TOKEN__ + Set-Cookie（同源 fetch/EventSource/media 自动带 Cookie）
+        html = html.replace('<head>', `<head><script>window.__CF_TOKEN__=${JSON.stringify(apiToken)};</script>`);
+        headers['Set-Cookie'] = `cf_token=${apiToken}; Path=/; SameSite=Lax; Max-Age=31536000`;
+      }
+      out = Buffer.from(html, 'utf8');
       headers['Content-Length'] = out.length;
-      headers['Set-Cookie'] = `cf_token=${apiToken}; Path=/; SameSite=Lax; Max-Age=31536000`;
     }
     res.writeHead(200, headers);
     res.end(out);

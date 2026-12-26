@@ -38,10 +38,10 @@ check('4 步档 277', h3MaxSegmentForSteps(4) === 277, String(h3MaxSegmentForSte
 check('12 步档 260', h3MaxSegmentForSteps(12) === 260, String(h3MaxSegmentForSteps(12)));
 check('20 步档 243', h3MaxSegmentForSteps(20) === 243, String(h3MaxSegmentForSteps(20)));
 
-console.log('\n【二】参考视频收紧到 158');
+console.log('\n【二】参考视频收紧到 141');
 check('带 ref_videos 的工作流被识别', hasRefVideoInput(graph({ refVideo: true })) === true);
 check('不带 ref_videos 的工作流不被误判', hasRefVideoInput(graph()) === false);
-check('4 步 + ref_videos → 158', h3MaxSegmentForPrompt(graph({ refVideo: true }), 4) === H3_4070_MAX_SEGMENT_REFVIDEO,
+check('4 步 + ref_videos → 141', h3MaxSegmentForPrompt(graph({ refVideo: true }), 4) === H3_4070_MAX_SEGMENT_REFVIDEO,
   String(h3MaxSegmentForPrompt(graph({ refVideo: true }), 4)));
 check('4 步 无 ref_videos → 277', h3MaxSegmentForPrompt(graph(), 4) === 277, String(h3MaxSegmentForPrompt(graph(), 4)));
 
@@ -50,7 +50,7 @@ console.log('\n【三】#380 形状（5 段 × 192 帧、4 步、ref_videos）�
   const g = graph({ segments: 5, len: 192, steps: 4, refVideo: true });
   check('#380 形状被判超限', hasOverlongH3Segment(g) === true);
   const d = overlongH3Detail(g);
-  check('超限明细 limit=158 / max=192', d && d.limit === 158 && d.max === 192, JSON.stringify(d));
+  check('超限明细 limit=141 / max=192', d && d.limit === 141 && d.max === 192, JSON.stringify(d));
   const c = correctTargetInstanceForPrompt(g, 'video_long', '');
   check('自动改派 5060ti', c.instance === '5060ti', JSON.stringify(c));
   check('改派理由说明参考视频收紧', !!(c.auto_corrected && c.auto_corrected.reason.includes('ref_videos')));

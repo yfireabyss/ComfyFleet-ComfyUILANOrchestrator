@@ -1841,11 +1841,12 @@ function renderQueueTasks() {
   for (const t of qtasks) allRows.push({ kind: 'queue', id: t.id, status: t.status, t });
   for (const j of jobs) allRows.push({ kind: 'job', id: j.id, status: j.status, j });
   const isDoneSt = (st) => st === 'verified' || st === 'done';
-  // 未完成：按状态优先级排序，同状态按提交时间倒序；已完成（verified/done）：按完成时间倒序（新的在前）
+  // 排序（2026-12-26）：未完成按状态优先级 + 最近变动时间倒序；
+  // 已完成（verified/done）按完成时间倒序（新的在前），不再按 created_at 让老任务霸屏。
   const sortKey = (r) => {
     const it = r.kind === 'queue' ? r.t : r.j;
     if (isDoneSt(r.status)) return { bucket: 6, time: Number(it.finished_at || it.verified_at || it.produced_at || it.updated_at || 0) };
-    return { bucket: QUEUE_PRIO[r.status] ?? 9, time: Number(it.created_at || 0) };
+    return { bucket: QUEUE_PRIO[r.status] ?? 9, time: Number(it.updated_at || it.created_at || 0) };
   };
   allRows.sort((a, b) => {
     const ka = sortKey(a); const kb = sortKey(b);

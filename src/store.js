@@ -2839,7 +2839,7 @@ export function h3MaxSegmentForSteps(steps) {
  *   · #254/#257/#259/#260 12 段 × 277 帧 → 低分辨率 832×480 且无 turbo，不是同档位样本
  * 所以「277 帧」那条只适用于低分辨率 / 无参考视频的档位，不能套到参考视频链上。
  */
-export const H3_4070_MAX_SEGMENT_REFVIDEO = 158;   // 带参考视频（ref_videos）的 H3 工作流
+export const H3_4070_MAX_SEGMENT_REFVIDEO = 141;   // 带参考视频（ref_videos）的 H3 工作流（实测 #379/#375 141 帧成功，#894 158 帧卡死）
 
 /** 工作流里有没有参考视频输入（ref_videos 系列键）。 */
 export function hasRefVideoInput(promptObj) {
