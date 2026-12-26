@@ -1,6 +1,6 @@
 ---
-version: 2026.12.26-4
-updated_at: 2026-12-26T11:40:00+08:00
+version: 2026.12.26-5
+updated_at: 2026-12-26T13:10:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -118,7 +118,8 @@ updated_at: 2026-12-26T11:40:00+08:00
 - job-mcp 把推送内容落盘到本地 `/home/fireabyss/job-mcp/object-info/`（`index.json` + 每实例 JSON），并在 agent 查询时从 serv 核对最新 sha/时间后按需刷新。
 - **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
 
-## 8. 任务执行反馈（含已完成任务）
+## 8. 任务执行反馈（含已完成/失败任务）
+- **失败必回告原对话**：任务重试耗尽转 `failed` 时，serv 主动向提交对话（`conversation_id`）推送失败通知，内容含任务号/任务ID、实例、尝试次数与**具体失败原因**；原因优先取 ComfyUI `execution_error` 的节点与异常文本，缺失时补读 `/internal/logs/raw` 尾部 error/OOM/CUDA 行，不会只给笼统的「ComfyUI 执行失败」。通知送达结果回写 `wake_status`/`wake_detail`，可核查。
 - 查某台主机/实例有哪些节点与模型：MCP 工具 `search_capabilities(query, kind?, instance?)`（按主机分组返回 + 主机间差异）、`get_object_info(instance, class_type)`（某节点的完整输入 schema 与可选模型枚举）。**不要手动 ssh 去翻模型目录**。节点/模型清单由 worker 在 ComfyUI 启动或重连后上报 serv（serv 存表并保留每次上报的历史），serv 更新后主动推送给 MCP；上报历史用 `get_object_info_history(worker?, instance?)` 查。
 - **不要让 agent 参与数据同步**：节点/模型清单、规则文档都由 MCP 后台自动同步（serv 推送 + 每 5 分钟定时核对），`get_object_info` / `get_rules` 只读本地、零网络开销。查任务列表/详情时**默认返回不含 prompt**（工作流 JSON 单条 70KB，列表实测 3.19MB），确需看工作流才传 `include_prompt=true`。
 - 查任务状态用 `get_task_status`（按 `status` 参数区分场景）：

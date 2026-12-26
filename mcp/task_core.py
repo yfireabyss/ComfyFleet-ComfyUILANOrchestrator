@@ -696,7 +696,7 @@ TOOLS = [
     },
     {
         "name": "submit_task",
-        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**目标显卡会在提交时自动修正**：H3 单段帧数上限按「是否带 ref_videos」×「显卡」判定——带参考视频 ref_videos 时 4070≤141 帧（ref_images≥3 张参考图时 4070≤124 帧）、5060ti≤175 帧、4060≤124 帧；不带参考视频时 4070 按步数档 277/260/243 帧、5060ti≤338 帧。按工作流实际形态逐卡选卡，不要按 target 标签盲派；只 5060ti 能跑的会自动改派 5060ti，超过 5060ti 上限则预检直接拒绝（避免显存换页死锁假死在 0/4 Model Initializing）。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话——请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
+        "description": "提交一个 ComfyUI 生成任务到 serv 队列（推送式调度：worker 空闲上报后由 serv 匹配派发，产物上传 serv）。**提交前先调用 get_rules 读取现行 MCP 规约（版本以 get_rules 返回为准）**：派卡规则、H3 默认 turbo LoRA 与步数、底模/LoRA 配对、4070 段长限制、显存复用等全部以该文档为准；规约文档有独立版本号，更新规约无需升级 MCP。target_instance 通常留空。**目标显卡会在提交时自动修正**：H3 单段帧数上限按「是否带 ref_videos」×「显卡」判定——带参考视频 ref_videos 时 4070≤141 帧（ref_images≥3 张参考图时 4070≤124 帧）、5060ti≤175 帧、4060≤124 帧；不带参考视频时 4070 按步数档 277/260/243 帧、5060ti≤338 帧。按工作流实际形态逐卡选卡，不要按 target 标签盲派；只 5060ti 能跑的会自动改派 5060ti，超过 5060ti 上限则预检直接拒绝（避免显存换页死锁假死在 0/4 Model Initializing）。**返回编号统一为单调递增队列编号 task_no（最小 3 位显示：095→999→1000→10000，不循环；number/label 如 095 / #095）；后续查询和汇报一律用 task_no，不要使用数据库自增 id。任务名称 title 应说明任务内容（如「男孩打拳 v010 第2版」）；缺失/UUID/占位时 MCP 会从 prompt 内容提取可读名称（如「黄昏雨后城市峡谷·FPV视频」）。** 产物生成并通过校验后，job-mcp 会唤醒并通知提交该任务的对话；任务失败（重试耗尽）时同样会主动唤醒原对话并附上具体失败原因（execution_error 节点/异常，或 ComfyUI 日志尾部的 error/OOM/CUDA 行）、实例与尝试次数。请把所在对话的 DSH 会话 id 填进 conversation_id（填上即可收到完成/失败通知），并把所在对话的人类可读标题填进 conversation_title（界面「对话」显示标题，不显示 id）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -856,7 +856,8 @@ TOOLS = [
                        "· **已结束**：传 status=\"finished\" 或指定一个已完成/失败的任务号，自动返回队列时间线（排队/执行/校验/总耗时）、"
                        "阶段耗时（phase_durations/phases）、每步耗时或平均步耗（avg_step_seconds）、GPU 平均利用率、模型/步数/尺寸、产物与错误。\n"
                        "不传 task_no 时返回当前所有运行中任务的 ETA；传 status=\"all\" 可一次拿到运行中 + 已结束两类。\n"
-                       "查已完成任务的耗时明细不用翻 serv 日志或数据库，用本工具。",
+                       "查已完成任务的耗时明细不用翻 serv 日志或数据库，用本工具。\n"
+                       "失败任务会主动唤醒提交对话并给出失败原因（节点异常或日志错误行）；如需事后复查，可用本工具查 error 字段。",
         "inputSchema": {
             "type": "object",
             "properties": {

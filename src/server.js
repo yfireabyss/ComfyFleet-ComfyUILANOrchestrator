@@ -421,18 +421,30 @@ function tokenAuthorized(req, url, token) {
 
 
 /** 任务状态变更通知：serv → MCP（/notify）→ 源对话（追加一条消息唤醒对话）。fire & forget。 */
-function notifyMcpConversation(kind, conversationId, text) {
+function notifyMcpConversation(kind, conversationId, text, taskId = 0) {
   if (!conversationId) return;
   // task 工具已并入 job-mcp（dev:8799），job 与 task 通知都走同一个 MCP 服务
   const base = process.env.CF_JOB_MCP_URL || 'http://192.168.188.108:8799';
   const url = String(base).replace(/\/fix$/, '').replace(/\/$/, '') + '/notify';
   fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ conversation_id: conversationId, text: String(text || '') }),
+    body: JSON.stringify({ conversation_id: conversationId, text: String(text || ''),
+      kind, task_id: Number(taskId) || 0 }),
     signal: AbortSignal.timeout(130000),
   }).then((r) => r.json().catch(() => ({})))
-    .then((j) => { if (!j.ok) console.log(`[notify] ${kind} ${conversationId} 通知未成功: ${JSON.stringify(j).slice(0, 160)}`); })
-    .catch(() => {});
+    .then((j) => {
+      if (j.ok) console.log(`[notify] ${kind} ${conversationId} 通知成功`);
+      else console.log(`[notify] ${kind} ${conversationId} 通知未成功: ${JSON.stringify(j).slice(0, 160)}`);
+      if (Number(taskId) > 0) {
+        // 回写 wake_status/wake_detail，让失败唤醒可追溯（此前 fire-and-forget 无回执）
+        taskStore.setQueueWake(Number(taskId), { ok: !!j.ok, detail: j.message || j.error || '' })
+          .catch(() => {});
+      }
+    })
+    .catch((e) => {
+      console.log(`[notify] ${kind} ${conversationId} 通知异常: ${String(e).slice(0, 160)}`);
+      if (Number(taskId) > 0) taskStore.setQueueWake(Number(taskId), { ok: false, detail: String(e).slice(0, 500) }).catch(() => {});
+    });
 }
 
 /** 产物已生成/校验通过 → 推送 MCP，由 MCP 自动下载到自己的产物缓存目录并通知对话取回。 */
@@ -1837,7 +1849,11 @@ async function handleApi(req, res, url) {
         });
         if (before?.conversation_id && ['failed', 'error'].includes(r.status)) {
           notifyMcpConversation('queue_task', before.conversation_id,
-            `你提交的 ComfyUI 任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}已结束（${r.status === 'failed' ? '失败' : '出错'}）：${String(b?.error || '').slice(0, 200)}。`);
+            `你提交的 ComfyUI 任务 ${taskNoLabel(before)}「${before.title || before.message || ''}」`
+            + `${before.task_uid ? '（任务ID ' + before.task_uid + '）' : ''}`
+            + `已结束（${r.status === 'failed' ? '失败' : '出错'}，实例 ${before.instance || before.worker || '未知'}，`
+            + `尝试 ${before.attempts || 0}/${before.max_attempts || 3} 次）。`
+            + `失败原因：${String(b?.error || r.error || '未知').slice(0, 500)}。`, qid);
         }
         return sendJson(res, 200, { ok: true, ...r });
       }

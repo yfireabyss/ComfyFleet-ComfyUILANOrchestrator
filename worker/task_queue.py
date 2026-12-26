@@ -351,6 +351,34 @@ def _error_text(status):
     return ""
 
 
+def _log_error_tail(port, pid=""):
+    """history 里没有 execution_error 时（ComfyUI 崩溃/OOM/进程被杀），
+    从 /internal/logs/raw 尾部抓真实错误行，避免只上报「ComfyUI 任务失败」。
+    """
+    if not port:
+        return ""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/internal/logs/raw", timeout=6) as r:
+            data = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        entries = data.get("entries") or []
+        keys = ("error", "traceback", "out of memory", "oom", "cuda", "exception", "killed", "failed")
+        hits = []
+        for e in entries[-120:]:
+            m = str(e.get("m") or "").replace("\r", " ").strip()
+            if not m or len(m) > 300:
+                continue
+            low = m.lower()
+            if any(k in low for k in keys):
+                clean = re.sub(r"\x1b\[[0-9;]*m", "", m).strip()
+                if clean and clean not in hits:
+                    hits.append(clean)
+        if hits:
+            return "；".join(hits[-6:])[:480]
+    except Exception:
+        pass
+    return ""
+
+
 def on_instance_down(inst, serv, reason="ComfyUI 服务异常/重启，任务退回重排"):
     """ComfyUI 实例端口掉了 / 重启了：把该实例正在跑的队列任务上报失败 → serv 自动退回 pending 重试。"""
     with _LOCK:
@@ -764,7 +792,7 @@ def on_comfy_done(record, serv):
             pass
     status = history.get("status") or {}
     if status.get("status_str") != "success":
-        err = _error_text(status) or "ComfyUI 任务失败"
+        err = _error_text(status) or _log_error_tail(port, pid) or "ComfyUI 任务失败（无 execution_error 与日志错误行，检查 ComfyUI 进程是否崩溃/被 OOM 杀死）"
         _http(serv, f"/api/queue-tasks/{task_id}/result",
               {"ok": False, "error": err, "comfy_prompt_id": pid})
         return
