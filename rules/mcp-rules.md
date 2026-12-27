@@ -1,6 +1,6 @@
 ---
-version: 2026.12.27-3
-updated_at: 2026-12-27T15:15:00+08:00
+version: 2026.12.27-4
+updated_at: 2026-12-27T15:22:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -118,11 +118,22 @@ updated_at: 2026-12-27T15:15:00+08:00
 - job-mcp 把推送内容落盘到本地 `/home/fireabyss/job-mcp/object-info/`（`index.json` + 每实例 JSON），并在 agent 查询时从 serv 核对最新 sha/时间后按需刷新。
 - **agent 与 ComfyUI 隔离，构建/修改工作流前必须调用 MCP 工具 `get_object_info(worker?, instance?, class_type?)`**：查询节点是否存在、必填/可选 inputs、可选模型列表（如 `UNETLoader.unet_name`）等；不要依赖插件里的静态工作流清单猜测节点字段。
 
-## 7 之二、TTS 三引擎（r9000p 4060，2026-12-27 定）
-- **`submit_tts(engine=...)` 支持三引擎**，全部派 `4060`：
-  - `qwen3`（**默认**）：`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` + `DarioFT/ComfyUI-Qwen3-TTS`，中文口播/解说/长旁白首选；9 个预设音色，**默认 Serena**（温暖柔和中文年轻女声，中文口播首选；Vivian 明亮略带棱角；其余见官方音色表）。实测 18 秒出 5 秒音频。
-  - `indextts25`：`IndexTeam/IndexTTS-2.5` + `chenpipi0807/ComfyUI-Index-TTS`，情绪/对口型卡点/音色克隆。默认 `voice="xiayike"`（夏一可声线克隆，见下方配方），也可传 `reference_audio` 用自定义样声。实测 42.57 秒生成 4.06 秒音频、RTF 1.82。
-- **夏一可声线克隆配方（语义化参数，可直接复现）**：`submit_tts(text=..., engine="indextts25", voice="xiayike")` → 参考音频 `xiayike_B.wav` + `seed=121` + `lang=ZH` + `duration_factor=1.0` + `temperature=0.8` + `top_p=0.8` + `top_k=30` + `num_beams=3` + `do_sample_mode=on`。`xiayike_B.wav` 取自 B 站 `BV1Cx411Y7Tf`《炉石史册：古尔丹（上）》240~248 秒，经 80Hz 高通、8kHz 低通、1.5 倍增益、24kHz 单声道处理；该段基频中位 233.0Hz、ZCR 0.083，输出基频 233.0Hz、ZCR 0.091。也可用 `voice` 之外的 `reference_audio`/`seed`/`duration_factor`/`temperature` 等参数覆盖。
+## 7 之二、TTS 三引擎与用户口播声线偏好（r9000p 4060，2026-12-27 定）
+
+### 用户口播声线偏好（所有代理必须遵守）
+**生成中文口播 / 解说 / 旁白 / 分句配音时，一律使用 `submit_tts(text=..., engine="indextts25", voice="xiayike")`，不要传 `reference_audio` 或 `seed`。** 这是用户指定的固定声纹，由 MCP 内置预设直接复现；只有用户当次明确要求换声线/语速/情绪时，才覆盖 `voice`、`reference_audio`、`seed`、`duration_factor` 等参数。`engine="qwen3"` 仅用于非口播的通用语音或无参考音频场景。
+
+### 预设声纹配方（可复现，与队列流水号无关）
+`voice="xiayike"` 的完整配置：
+- 引擎：`IndexTeam/IndexTTS-2.5` + `chenpipi0807/ComfyUI-Index-TTS`，节点 `IndexTTS25BaseNode`，派 `4060`；
+- 参考音频：`xiayike_B.wav`（素材库已有），取自 B 站 `BV1Cx411Y7Tf`《炉石史册：古尔丹（上）》240~248 秒，经 80Hz 高通、8kHz 低通、1.5 倍增益、24kHz 单声道处理；
+- 生成参数：`seed=121`、`lang=ZH`、`duration_factor=1.0`、`temperature=0.8`、`top_p=0.8`、`top_k=30`、`num_beams=3`、`do_sample_mode=on`；
+- 声学基线：参考段基频中位 233.0Hz、ZCR 0.083；输出基频 233.0Hz、ZCR 0.091；实测 42.57 秒生成 4.06 秒音频，RTF 1.82。
+
+### 其它引擎
+- `submit_tts(engine=...)` 支持三引擎，全部派 `4060`：
+  - `indextts25`：情绪/对口型卡点/任意音色克隆，默认 `voice="xiayike"`，也可传 `reference_audio` 用自定义样声；
+  - `qwen3`：`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` + `DarioFT/ComfyUI-Qwen3-TTS`，9 个预设音色默认 Serena（温暖柔和中文年轻女声；Vivian 明亮略带棱角），实测 18 秒出 5 秒音频；
   - `kokoro`：`hexgrad/Kokoro-82M-v1.1-zh`，轻量快速试音（103 音色）。
 - **模型路径**：Qwen3-TTS 在 `E:\05-Models\Qwen3-TTS\Qwen3-TTS-12Hz-1.7B-CustomVoice`（`Qwen3Loader` 读 `folder_paths.models_dir`，不是 `ComfyUI/models`）；IndexTTS-2.5 及附属模型在 `E:\05-Models\IndexTTS-2.5\`（含 w2v-bert-2.0 / bigvgan / campplus / qwen0.6bemo4-merge）；Kokoro 在 `E:\05-Models\speech\kokoro-zh\`。
 - **权重完整性**：Range 并发下载曾导致同字节数但 SHA256 不符的损坏权重（Qwen3 NaN 使 4060 崩溃、IndexTTS checkpoint 报错）；换新权重必须按官方 LFS SHA256 逐文件核对。

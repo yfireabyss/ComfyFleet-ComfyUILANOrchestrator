@@ -758,7 +758,7 @@ TOOLS = [
     },
     {
         "name": "submit_tts",
-        "description": "提交本地 TTS 语音合成任务（默认 Qwen3-TTS-12Hz-1.7B-CustomVoice，派 4060；可选 kokoro 快速试音 / indextts25 情绪与对口型卡点）。无需自己拼 ComfyUI workflow：传文本与引擎参数即可生成 wav，经队列校验后唤醒原对话。",
+        "description": "提交本地 TTS 语音合成任务（派 4060）。用户口播偏好：中文口播/解说/旁白一律用 engine='indextts25', voice='xiayike'（内置夏一可声纹预设 xiayike_B.wav + seed=121，不需传 reference_audio/seed）；qwen3=预设音色（默认 Serena）；kokoro=轻量快速试音。无需拼 ComfyUI workflow，经队列校验后唤醒原对话。",
         "inputSchema": {"type": "object", "properties": {
             "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
             "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25"], "description": "TTS 引擎：qwen3=Qwen3-TTS-12Hz-1.7B-CustomVoice（默认，中文口播/解说首选）；kokoro=轻量快速试音；indextts25=情绪/对口型卡点，需额外传 reference_audio"},
