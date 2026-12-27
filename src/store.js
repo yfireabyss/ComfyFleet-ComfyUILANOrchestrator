@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import mysql from 'mysql2/promise';
 const ARTIFACT_DIR = process.env.CF_ARTIFACTS_DIR || '/app/artifacts';
-/** 读服务端 ffprobe 生成的视频时长文件（thumbs/<rel>.duration）。 */
+/** 读服务端 ffprobe 生成的媒体时长文件（thumbs/<rel>.duration，含视频与音频）。 */
 function readVideoDuration(rel) {
   try {
     const raw = fs.readFileSync(`${ARTIFACT_DIR}/thumbs/${rel}.duration`, 'utf8').trim();
@@ -1907,7 +1907,7 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
       try { arts = JSON.parse(r.artifacts || '[]'); } catch { arts = []; }
       for (const a of arts) {
         const nm = a.name || a.filename || '';
-        const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp)$/i.test(String(a.filename || nm));
+        const isMedia = /\.(mp4|webm|mov|mkv|png|jpe?g|webp|gif|bmp|mp3|wav|flac|m4a|aac)$/i.test(String(a.filename || nm));
         if (deletedSet.has(`queue:${r.id}/${nm}`)) continue;
         // 新产物路径 tasks/<task_no>-<task_uid>/<file>（a.rel）；旧产物按数据库 id 目录
         const rel = String(a.rel || `${r.id}/${nm}`);
@@ -1917,7 +1917,7 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
           name: a.name || '', kind: a.kind || '', url: a.url || '', worker: r.worker || '',
           instance: r.instance || '', completed: at, size: Number(a.size) || 0,
           thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`${rel}.jpg`) : '',
-          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(a.filename || nm))) ? readVideoDuration(rel) : 0 });
+          duration: (isMedia && /\.(mp4|webm|mov|mkv|mp3|wav|flac|m4a|aac)$/i.test(String(a.filename || nm))) ? readVideoDuration(rel) : 0 });
       }
     }
   }
@@ -1958,7 +1958,7 @@ export async function listProducts({ dateFrom = '', dateTo = '', limit = 20, off
           instance: r.instance || '', completed: Number(r.finished_at) || 0,
           url: '/api/artifacts/legacy/' + encodeURI(rel),
           thumb: isMedia ? '/api/artifacts/thumbs/' + encodeURI(`legacy/${rel}.jpg`) : '',
-          duration: (isMedia && /\.(mp4|webm|mov|mkv)$/i.test(String(o.filename || ''))) ? readVideoDuration(`legacy/${rel}`) : 0 });
+          duration: (isMedia && /\.(mp4|webm|mov|mkv|mp3|wav|flac|m4a|aac)$/i.test(String(o.filename || ''))) ? readVideoDuration(`legacy/${rel}`) : 0 });
       }
     }
   }

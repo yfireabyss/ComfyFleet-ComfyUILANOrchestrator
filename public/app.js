@@ -2079,7 +2079,7 @@ function renderProducts() {
           : `<span data-video-dur="${esc(url)}" class="pointer-events-none absolute bottom-1.5 left-1.5 hidden rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white"></span>`}
       </button>`;
     }
-    if (url && isAud) return `<div ${pidAttr} class="relative"><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a>${taskNoBadge(it)}</div>`;
+    if (url && isAud) return `<div ${pidAttr} class="relative"><a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(fn)}" class="block rounded-xl bg-black/5 p-2"><audio src="${esc(url)}" controls preload="metadata" class="w-full"></audio></a>${taskNoBadge(it)}${Number(it.duration) > 0 ? `<span class="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">${esc(fmtVideoDur(it.duration))}</span>` : ''}</div>`;
     return `<div ${pidAttr}><a href="${url || '#'}" target="_blank" rel="noopener" title="${esc(fn)}" class="flex h-[120px] items-center justify-center overflow-hidden rounded-xl bg-black/5 p-2 text-[11px] text-ios-gray break-all">${esc(fn)}</a></div>`;
   }).join('');
   hydrateVideoDurations(grid);
