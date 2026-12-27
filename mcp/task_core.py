@@ -762,7 +762,7 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
             "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25"], "description": "TTS 引擎：qwen3=Qwen3-TTS-12Hz-1.7B-CustomVoice（默认，中文口播/解说首选）；kokoro=轻量快速试音；indextts25=情绪/对口型卡点，需额外传 reference_audio"},
-            "voice": {"type": "string", "description": "音色：qwen3 引擎传 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Vivian）；kokoro 引擎传 zf_001/zm_009/af_maple 等；indextts25 引擎由 reference_audio 决定"},
+            "voice": {"type": "string", "description": "音色：qwen3 引擎传 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Serena）；kokoro 引擎传 zf_001/zm_009/af_maple 等；indextts25 引擎由 reference_audio 决定"},
             "reference_audio": {"type": "string", "description": "indextts25 引擎必填：素材库中的参考音频文件名（音色克隆/情感参考）"},
             "local_model_path": {"type": "string", "description": "qwen3 引擎可选：本地模型目录路径（留空自动使用 E:/ComfyUI/models/Qwen3-TTS/Qwen3-TTS-12Hz-1.7B-CustomVoice）"},
             "speed": {"type": "number", "description": "语速，默认 1.0"},
@@ -1489,11 +1489,11 @@ def _call_tool(name, args):
             wf = {}
             if engine == "qwen3":
                 # Qwen3-TTS-12Hz-1.7B-CustomVoice（r9000p/4060，中文口播/解说首选）
-                speaker = str(args.get("voice") or "Vivian")
+                speaker = str(args.get("voice") or "Serena")
                 qwen_speakers = {"Vivian","Serena","Uncle_Fu","Dylan","Eric","Ryan","Aiden","Ono_Anna","Sohee"}
                 if speaker not in qwen_speakers:
                     # 兼容旧 Kokoro 音色名（zf_001/zm_009...）→ 映射到 Qwen3 预设
-                    speaker = "Serena" if speaker.startswith("zm_") else ("Ryan" if speaker.startswith("zm") else "Vivian")
+                    speaker = "Serena"
                 wf = {
                     "1": {"class_type": "Qwen3Loader", "inputs": {
                         "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
