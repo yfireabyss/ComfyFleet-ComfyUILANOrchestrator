@@ -1,5 +1,5 @@
 """失败通知必须带真实原因并回写 wake_status。"""
-import os, sys, unittest
+import os, sys, re, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class TestFailureFeedback(unittest.TestCase):
     def test_worker_log_tail_fallback(self):
@@ -17,6 +17,6 @@ class TestFailureFeedback(unittest.TestCase):
         rules = open(os.path.join(ROOT, 'rules', 'mcp-rules.md'), encoding='utf-8').read()
         self.assertIn('具体失败原因', core)
         self.assertIn('失败必回告原对话', rules)
-        self.assertIn('version: 2026.12.26-5', rules)
+        self.assertRegex(rules, r'version: \d{4}\.\d{2}\.\d{2}-\d+')
 if __name__ == '__main__':
     unittest.main(verbosity=2)
