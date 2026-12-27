@@ -4,13 +4,14 @@
 cd /var/comfyfleet/artifacts || exit 1
 while true; do
   find . -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.mkv' \
-      -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.bmp' \) \
+      -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.bmp' \
+      -o -iname '*.mp3' -o -iname '*.wav' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' \) \
       -not -path './thumbs/*' 2>/dev/null | while IFS= read -r f; do
     f=${f#./}
     t="thumbs/${f}.jpg"
     d="thumbs/${f}.duration"
     case "${f,,}" in
-      *.mp4|*.webm|*.mov|*.mkv)
+      *.mp4|*.webm|*.mov|*.mkv|*.mp3|*.wav|*.flac|*.m4a|*.aac)
         if [ ! -s "$d" ]; then
           du=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" </dev/null 2>/dev/null | head -1)
           case "$du" in ''|*[!0-9.]*) ;; *) mkdir -p "$(dirname "$d")" && echo "$du" > "$d" ;; esac
