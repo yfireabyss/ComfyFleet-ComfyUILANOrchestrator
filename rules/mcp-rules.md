@@ -1,6 +1,6 @@
 ---
-version: 2026.12.27-2
-updated_at: 2026-12-27T13:55:00+08:00
+version: 2026.12.27-3
+updated_at: 2026-12-27T15:15:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -121,7 +121,8 @@ updated_at: 2026-12-27T13:55:00+08:00
 ## 7 之二、TTS 三引擎（r9000p 4060，2026-12-27 定）
 - **`submit_tts(engine=...)` 支持三引擎**，全部派 `4060`：
   - `qwen3`（**默认**）：`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` + `DarioFT/ComfyUI-Qwen3-TTS`，中文口播/解说/长旁白首选；9 个预设音色，**默认 Serena**（温暖柔和中文年轻女声，中文口播首选；Vivian 明亮略带棱角；其余见官方音色表）。实测 18 秒出 5 秒音频。
-  - `indextts25`：`IndexTeam/IndexTTS-2.5` + `chenpipi0807/ComfyUI-Index-TTS`，情绪/对口型卡点/音色克隆，必传 `reference_audio`（素材库文件名）。实测 42.57 秒生成 4.06 秒音频、RTF 1.82。
+  - `indextts25`：`IndexTeam/IndexTTS-2.5` + `chenpipi0807/ComfyUI-Index-TTS`，情绪/对口型卡点/音色克隆。默认 `voice="xiayike"`（夏一可声线克隆，见下方配方），也可传 `reference_audio` 用自定义样声。实测 42.57 秒生成 4.06 秒音频、RTF 1.82。
+- **夏一可声线克隆配方（语义化参数，可直接复现）**：`submit_tts(text=..., engine="indextts25", voice="xiayike")` → 参考音频 `xiayike_B.wav` + `seed=121` + `lang=ZH` + `duration_factor=1.0` + `temperature=0.8` + `top_p=0.8` + `top_k=30` + `num_beams=3` + `do_sample_mode=on`。`xiayike_B.wav` 取自 B 站 `BV1Cx411Y7Tf`《炉石史册：古尔丹（上）》240~248 秒，经 80Hz 高通、8kHz 低通、1.5 倍增益、24kHz 单声道处理；该段基频中位 233.0Hz、ZCR 0.083，输出基频 233.0Hz、ZCR 0.091。也可用 `voice` 之外的 `reference_audio`/`seed`/`duration_factor`/`temperature` 等参数覆盖。
   - `kokoro`：`hexgrad/Kokoro-82M-v1.1-zh`，轻量快速试音（103 音色）。
 - **模型路径**：Qwen3-TTS 在 `E:\05-Models\Qwen3-TTS\Qwen3-TTS-12Hz-1.7B-CustomVoice`（`Qwen3Loader` 读 `folder_paths.models_dir`，不是 `ComfyUI/models`）；IndexTTS-2.5 及附属模型在 `E:\05-Models\IndexTTS-2.5\`（含 w2v-bert-2.0 / bigvgan / campplus / qwen0.6bemo4-merge）；Kokoro 在 `E:\05-Models\speech\kokoro-zh\`。
 - **权重完整性**：Range 并发下载曾导致同字节数但 SHA256 不符的损坏权重（Qwen3 NaN 使 4060 崩溃、IndexTTS checkpoint 报错）；换新权重必须按官方 LFS SHA256 逐文件核对。

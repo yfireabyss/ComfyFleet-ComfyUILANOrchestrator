@@ -763,7 +763,13 @@ TOOLS = [
             "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
             "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25"], "description": "TTS 引擎：qwen3=Qwen3-TTS-12Hz-1.7B-CustomVoice（默认，中文口播/解说首选）；kokoro=轻量快速试音；indextts25=情绪/对口型卡点，需额外传 reference_audio"},
             "voice": {"type": "string", "description": "音色：qwen3 引擎传 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Serena）；kokoro 引擎传 zf_001/zm_009/af_maple 等；indextts25 引擎由 reference_audio 决定"},
-            "reference_audio": {"type": "string", "description": "indextts25 引擎必填：素材库中的参考音频文件名（音色克隆/情感参考）"},
+            "reference_audio": {"type": "string", "description": "indextts25 引擎参考音频（素材库文件名）。voice='xiayike' 时默认 xiayike_B.wav；也可传自定义样声文件名"},
+            "voice": {"type": "string", "description": "indextts25 声线预设：xiayike=夏一可（xiayike_B.wav + seed=121，默认）；其它值需配合 reference_audio"},
+            "duration_factor": {"type": "number", "description": "indextts25 语速系数 0.5~2.0，默认 1.0"},
+            "temperature": {"type": "number", "description": "indextts25 采样温度 0.1~2.0，默认 0.8"},
+            "top_p": {"type": "number", "description": "indextts25 top_p，默认 0.8"},
+            "num_beams": {"type": "integer", "description": "indextts25 beam 数 1~10，默认 3"},
+            "do_sample_mode": {"type": "string", "enum": ["on", "off"], "description": "indextts25 采样模式，默认 on"},
             "local_model_path": {"type": "string", "description": "qwen3 引擎可选：本地模型目录路径（留空自动使用 E:/ComfyUI/models/Qwen3-TTS/Qwen3-TTS-12Hz-1.7B-CustomVoice）"},
             "speed": {"type": "number", "description": "语速，默认 1.0"},
             "filename_prefix": {"type": "string", "description": "输出文件名前缀，默认 audio/tts"},
@@ -1516,17 +1522,31 @@ def _call_tool(name, args):
                     }},
                 }
             elif engine == "indextts25":
-                ref_audio = str(args.get("reference_audio") or "").strip()
+                # 夏一可声线克隆配方（可复现参数，与队列流水号无关）：
+                # 参考音频 xiayike_B.wav = B 站 BV1Cx411Y7Tf《炉石史册：古尔丹（上）》240~248s，
+                # 80Hz 高通 + 8kHz 低通 + 1.5 倍增益，24kHz 单声道；F0 中位 233.0Hz，ZCR 0.083。
+                # seed=121 且其余参数取默认时，输出 F0 233.0Hz、ZCR 0.091，与参考基频重合。
+                voice = str(args.get("voice") or "xiayike").strip()
+                default_ref = "xiayike_B.wav" if voice == "xiayike" else ""
+                default_seed = 121 if voice == "xiayike" else 0
+                ref_audio = str(args.get("reference_audio") or default_ref).strip()
                 if not ref_audio:
-                    raise ValueError("indextts25 必须传 reference_audio（素材库中的参考音频文件名）")
+                    raise ValueError("indextts25 需要 reference_audio（素材库文件名），或传 voice='xiayike' 使用内置夏一可声线")
+                node_inputs = {
+                    "text": text, "reference_audio": ["1", 0],
+                    "lang": str(args.get("language") or "ZH"),
+                    "duration_factor": float(args.get("duration_factor") if args.get("duration_factor") is not None else 1.0),
+                    "seed": int(args.get("seed") if args.get("seed") is not None else default_seed),
+                }
+                for k, cast in (("temperature", float), ("top_p", float), ("top_k", int),
+                                ("num_beams", int), ("repetition_penalty", float),
+                                ("length_penalty", float), ("max_mel_tokens", int),
+                                ("interval_silence_ms", int), ("do_sample_mode", str)):
+                    if args.get(k) is not None:
+                        node_inputs[k] = cast(args[k])
                 wf = {
                     "1": {"class_type": "LoadAudio", "inputs": {"audio": ref_audio}},
-                    "2": {"class_type": "IndexTTS25BaseNode", "inputs": {
-                        "text": text, "reference_audio": ["1", 0],
-                        "lang": str(args.get("language") or "ZH"),
-                        "duration_factor": float(args.get("duration_factor") or 1.0),
-                        "seed": int(args.get("seed") or 0),
-                    }},
+                    "2": {"class_type": "IndexTTS25BaseNode", "inputs": node_inputs},
                     "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}},
                 }
             else:
