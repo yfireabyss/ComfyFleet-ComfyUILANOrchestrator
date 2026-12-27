@@ -1,6 +1,6 @@
 ---
-version: 2026.12.27-4
-updated_at: 2026-12-27T15:22:00+08:00
+version: 2026.12.27-5
+updated_at: 2026-12-27T22:55:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -137,6 +137,12 @@ updated_at: 2026-12-27T15:22:00+08:00
   - `kokoro`：`hexgrad/Kokoro-82M-v1.1-zh`，轻量快速试音（103 音色）。
 - **模型路径**：Qwen3-TTS 在 `E:\05-Models\Qwen3-TTS\Qwen3-TTS-12Hz-1.7B-CustomVoice`（`Qwen3Loader` 读 `folder_paths.models_dir`，不是 `ComfyUI/models`）；IndexTTS-2.5 及附属模型在 `E:\05-Models\IndexTTS-2.5\`（含 w2v-bert-2.0 / bigvgan / campplus / qwen0.6bemo4-merge）；Kokoro 在 `E:\05-Models\speech\kokoro-zh\`。
 - **权重完整性**：Range 并发下载曾导致同字节数但 SHA256 不符的损坏权重（Qwen3 NaN 使 4060 崩溃、IndexTTS checkpoint 报错）；换新权重必须按官方 LFS SHA256 逐文件核对。
+
+## 7 之三、H3 提示词结构预检（2026-12-27 定）
+- `submit_task` / `validate_workflow` 预检阶段会自动审核工作流里的 H3 提示词结构（依据 MiniMax H3 官方 `skills/h3-prompt-writing/references/ref-en.txt` / `base-en.txt`）；**Ref2VA 全参考模式必须严格六段式且顺序固定**：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music`。
+- 审核覆盖：六段字段名与顺序、`summary` 方括号任务类型前缀（白名单且不重复）、`retention_analysis` 固定英文标记、`detailed_description` 的 `[Shot 1]` 无时间戳 / 后续 `[Shot N] At MM:SS.mmm` 切点、标签 `<Subject N>/<Picture N>/<Video N>/<Audio N>` 六段一致且不引用未定义标签、台词只在 `<d>[Lang] ...</d>` 与 `(Sx)`、声音两段不重复台词、反向提醒（如 `no third person`）告警。
+- 不通过时返回 `h3_prompt_errors` + `h3_prompt_hints`（具体错误与完整更正模板）并**拒绝入队**；agent 应按提示一次性重写后再提交。确需放行时 `validate=false`（步数/LoRA 规则仍生效）。
+- 白模视频作动作/走位/相机/切点结构条件时，正确归类为 `<Video 1>` + `[reference generation]`（不是 `video editing`/`video continuation`）；角色身份图来源写进对应 `<Subject N>` 定义，不单列 `<Picture N>`；只有真正首帧/关键帧/构图锚点才单列 `<Picture N>`。
 
 ## 8. 任务执行反馈（含已完成/失败任务）
 - **失败必回告原对话**：任务重试耗尽转 `failed` 时，serv 主动向提交对话（`conversation_id`）推送失败通知，内容含任务号/任务ID、实例、尝试次数与**具体失败原因**；原因优先取 ComfyUI `execution_error` 的节点与异常文本，缺失时补读 `/internal/logs/raw` 尾部 error/OOM/CUDA 行，不会只给笼统的「ComfyUI 执行失败」。通知送达结果回写 `wake_status`/`wake_detail`，可核查。

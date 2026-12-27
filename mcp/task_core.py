@@ -17,6 +17,7 @@
 import hashlib
 import hmac
 import json
+import h3_prompt_check
 import os
 import re
 import shutil
@@ -1472,6 +1473,7 @@ def _call_tool(name, args):
             prompt = args.get("prompt")
             if not prompt:
                 raise ValueError("prompt is required")
+            _h3c = h3_prompt_check.check_h3_prompt_structure(prompt, strict=args.get("strict_h3_prompt", True) is not False)
             q = {}
             if args.get("instance"):
                 q["instance"] = args["instance"]
@@ -1483,6 +1485,15 @@ def _call_tool(name, args):
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace") or "{}"
                 return _tool_result(body, True)
+            if isinstance(out, dict):
+                out["h3_prompt_check"] = _h3c
+                if not _h3c["ok"]:
+                    out["ok"] = False
+                    _hd = ("H3 提示词结构预检未通过：\n- " + "\n- ".join(_h3c["errors"])
+                           + "\n\n更正方式：\n" + "\n".join(_h3c["hints"]))
+                    out["detail"] = ((out.get("detail") or "") + "\n" + _hd).strip()
+                    out["h3_prompt_errors"] = _h3c["errors"]
+                    out["h3_prompt_hints"] = _h3c["hints"]
             return _tool_result(json.dumps(out, ensure_ascii=False))
         if name == "submit_tts":
             text = str(args.get("text") or "").strip()
@@ -1596,6 +1607,15 @@ def _call_tool(name, args):
                 _check_h3_steps(prompt, bool(args.get("allow_high_steps")), bool(args.get("allow_no_turbo")))
             except ValueError as _he:
                 all_problems.append(str(_he))
+            _h3c = h3_prompt_check.check_h3_prompt_structure(
+                prompt, strict=bool(args.get("validate")) if args.get("validate") is not None else True)
+            if not _h3c["ok"]:
+                all_problems.append("H3 提示词结构预检未通过：\n- " + "\n- ".join(_h3c["errors"]))
+                _struct["h3_prompt_check"] = _h3c
+            elif _h3c["warnings"]:
+                _struct["h3_prompt_check"] = _h3c
+                for _w in _h3c["warnings"]:
+                    print("[job-mcp] H3 提示词警告: " + _w, flush=True)
             if args.get("validate") is not False:
                 try:
                     _vq = {}
@@ -1643,7 +1663,9 @@ def _call_tool(name, args):
             if all_problems:
                 return _tool_result(json.dumps({"ok": False, "error": "提交前预检未通过（已按当前规约与 object_info 检测，未入队）：\n- " + "\n- ".join(all_problems),
                     **_struct,
-                                                "hint": "请按以上问题一次性修正工作流后重新 submit_task；确需跳过预检传 validate=false（H3 规则仍生效，除非 allow_no_turbo/allow_high_steps）"}, ensure_ascii=False), True)
+                                                "hint": "请按以上问题与更正方式一次性修正工作流后重新 submit_task；"
+                                                        "H3 提示词结构按官方六段式重写（详见 h3_prompt_check.hints）；"
+                                                        "确需跳过预检传 validate=false（H3 步数/LoRA 规则仍生效，除非 allow_no_turbo/allow_high_steps）"}, ensure_ascii=False), True)
             conv = str(args.get("conversation_id") or "").strip()
             conv_title = str(args.get("conversation_title") or "").strip()
             if conv and not conv_title:
