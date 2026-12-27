@@ -1958,10 +1958,10 @@ function renderQueueTasks() {
     const hasBtns = !!(previewBtn || canRetry || live);
     return `<div class="overflow-hidden rounded-xl" style="background:rgba(120,120,128,0.08)">
       <div class="min-w-0 px-2 py-1.5" data-action="toggle-queue-card" data-card-key="${esc(cardKey)}" role="button">
-        <div class="flex items-center gap-1.5 text-[12px] leading-5">
-          <span class="shrink-0 font-mono text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}${idLabel}</span>
+        <div class="flex items-center text-[12px] leading-5">
+          <span class="mr-2 shrink-0 font-mono text-[11px] font-semibold" style="color:${c.bg}">${esc(c.label)}${idLabel}</span>
           <span class="min-w-0 flex-1 truncate font-medium">${esc(title || '（无标题）')}</span>
-          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)} ${expanded ? '▾' : '▸'}</span>
+          <span class="shrink-0 font-mono text-[10px] text-ios-gray">${esc(whenText)}${expanded ? '▾' : '▸'}</span>
         </div>
         <div class="mt-0.5 flex items-start gap-2">
           <div class="min-w-0 flex-1">
