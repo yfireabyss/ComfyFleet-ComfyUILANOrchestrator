@@ -864,7 +864,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径、dsh-docker 容器内的 /home/fireabyss/... 路径（自动映射到宿主挂载目录），或 http(s) URL"},
+                "path": {"type": "string", "description": "本机（job-mcp 所在 dev 主机）文件路径、DSH 容器内的 /home/fireabyss/... 或 /dsh-home/... 或 /workspace/... 路径（自动映射到 dsh-docker / dsh-news-studio 等宿主挂载目录），或 http(s) URL"},
                 "name": {"type": "string", "description": "保存到素材库的文件名（可选，默认取源文件名；工作流里就引用这个名字）"},
             },
             "required": ["path"],
@@ -2033,14 +2033,27 @@ def _call_tool(name, args):
                     raise ValueError(f"下载参考素材失败：{exc}")
                 fname = name_hint or os.path.basename(urllib.parse.urlparse(src).path) or "reference"
             else:
-                # 容器（dsh-docker）会话里的 /home/fireabyss/... 路径在宿主（job-mcp 所在机）
-                # 对应 /var/docker-files/dsh-docker/fireabyss/...；自动映射，避免「文件不存在」。
+                # 容器会话内的路径自动映射到宿主挂载目录（dsh-docker / dsh-news-studio 等）。
+                # 挂载关系：/home/fireabyss -> <root>/fireabyss，/dsh-home -> <root>/dsh-home，
+                # /workspace -> <root>/workspace；先按 web_wake 的容器列表逐个尝试，避免「文件不存在」。
                 real = src
-                if not os.path.isfile(real) and src.startswith('/home/fireabyss/'):
-                    mapped = os.path.join('/var/docker-files/dsh-docker/fireabyss',
-                                          src[len('/home/fireabyss/'):])
-                    if os.path.isfile(mapped):
-                        real = mapped
+                if not os.path.isfile(real) and src.startswith('/'):
+                    try:
+                        import web_wake
+                        roots = ['/var/docker-files/' + n for n in web_wake.CONTAINER_NAMES]
+                    except Exception:
+                        roots = ['/var/docker-files/dsh-docker', '/var/docker-files/dsh-news-studio']
+                    for root in roots:
+                        for cprefix, hprefix in (('/home/fireabyss/', 'fireabyss'),
+                                                 ('/dsh-home/', 'dsh-home'),
+                                                 ('/workspace/', 'workspace')):
+                            if src.startswith(cprefix):
+                                mapped = os.path.join(root, hprefix, src[len(cprefix):])
+                                if os.path.isfile(mapped):
+                                    real = mapped
+                                    break
+                        if real != src:
+                            break
                 if not os.path.isfile(real):
                     raise ValueError(f"文件不存在：{src}")
                 with open(real, "rb") as fh:
