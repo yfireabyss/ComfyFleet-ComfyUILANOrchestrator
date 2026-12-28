@@ -759,19 +759,30 @@ TOOLS = [
     },
     {
         "name": "submit_tts",
-        "description": "提交本地 TTS 语音合成任务（派 4060）。用户口播偏好：中文口播/解说/旁白一律用 engine='indextts25', voice='xiayike'（内置夏一可声纹预设 xiayike_B.wav + seed=121，不需传 reference_audio/seed）；qwen3=预设音色（默认 Serena）；kokoro=轻量快速试音。无需拼 ComfyUI workflow，经队列校验后唤醒原对话。",
+        "description": "提交本地 TTS 语音合成任务（派 4060）。用户口播偏好：中文口播/解说/旁白一律用 engine='indextts25', voice='xiayike'（内置夏一可声纹预设 xiayike_B.wav + seed=121，不需传 reference_audio/seed）。暴露全部高级节点：indextts25_emotion_text（情感文本描述）/ emotion_vector（8维情感向量）/ emotion_audio（情感参考音频）；qwen3_voicedesign（自然语言设计音色）/ qwen3_clone（3秒参考克隆）；以及 qwen3 预设音色（默认 Serena）、kokoro 轻量试音。支持发音标注 <字|XING2>（写在 text 中，indextts25 系原生支持）。无需拼 ComfyUI workflow，经队列校验后唤醒原对话。",
         "inputSchema": {"type": "object", "properties": {
             "text": {"type": "string", "description": "要合成的文本（中文可用，≤1000 字）"},
-            "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25"], "description": "TTS 引擎：qwen3=Qwen3-TTS-12Hz-1.7B-CustomVoice（默认，中文口播/解说首选）；kokoro=轻量快速试音；indextts25=情绪/对口型卡点，需额外传 reference_audio"},
-            "voice": {"type": "string", "description": "音色：qwen3 引擎传 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Serena）；kokoro 引擎传 zf_001/zm_009/af_maple 等；indextts25 引擎由 reference_audio 决定"},
-            "reference_audio": {"type": "string", "description": "indextts25 引擎参考音频（素材库文件名）。voice='xiayike' 时默认 xiayike_B.wav；也可传自定义样声文件名"},
-            "voice": {"type": "string", "description": "indextts25 声线预设：xiayike=夏一可（xiayike_B.wav + seed=121，默认）；其它值需配合 reference_audio"},
+            "engine": {"type": "string", "enum": ["qwen3", "kokoro", "indextts25", "indextts25_emotion_text", "indextts25_emotion_vector", "indextts25_emotion_audio", "qwen3_voicedesign", "qwen3_clone"], "description": "TTS 引擎/节点：indextts25=IndexTTS25BaseNode（默认口播偏好 xiayike）；indextts25_emotion_text=EmotionTextNode（情感描述）；indextts25_emotion_vector=EmotionVectorNode（8维情感）；indextts25_emotion_audio=EmotionAudioNode（情感参考音）；qwen3=CustomVoice 预设音色；qwen3_voicedesign=VoiceDesign 自然语言设计音色；qwen3_clone=VoiceClone 参考音频克隆；kokoro=轻量试音"},
+            "voice": {"type": "string", "description": "indextts25 声线预设：xiayike=夏一可（xiayike_B.wav + seed=121，默认）；qwen3 预设音色 Vivian/Serena/Uncle_Fu/Dylan/Eric/Ryan/Aiden/Ono_Anna/Sohee（默认 Serena）；kokoro 传 zf_001/zm_009/af_maple 等"},
+            "reference_audio": {"type": "string", "description": "indextts25 系参考音频（素材库文件名）。voice='xiayike' 时默认 xiayike_B.wav；也可传自定义样声。qwen3_clone 也可用此字段作 ref_audio"},
+            "instruct": {"type": "string", "description": "qwen3_voicedesign 必填：音色自然语言描述（如「沉稳的中年男声，新闻播音腔」）；qwen3 可选：风格指令"},
+            "emotion_description": {"type": "string", "description": "indextts25_emotion_text 情感描述（如「愤怒但克制」「温柔平静」）"},
+            "emotion_weight": {"type": "number", "description": "情感强度 0.0~1.0（emotion_text 默认 0.6，emotion_audio 默认 1.0）"},
+            "Happy": {"type": "number", "description": "indextts25_emotion_vector 情感维度 0.0~1.0（另有 Angry/Sad/Fear/Hate/Low/Surprise/Neutral，均可选）"},
+            "Angry": {"type": "number"}, "Sad": {"type": "number"}, "Fear": {"type": "number"},
+            "Hate": {"type": "number"}, "Low": {"type": "number"}, "Surprise": {"type": "number"}, "Neutral": {"type": "number"},
+            "use_random": {"type": "boolean", "description": "indextts25_emotion_vector 是否随机采样情感向量"},
+            "emo_ref_audio": {"type": "string", "description": "indextts25_emotion_audio 必填：情感参考音频（素材库文件名，音色与情感解耦）"},
+            "ref_text": {"type": "string", "description": "qwen3_clone 可选：ref_audio 对应文字"},
+            "ref_audio_max_seconds": {"type": "number", "description": "qwen3_clone 参考音频最大秒数，默认 30.0"},
+            "prompt": {"type": "string", "description": "qwen3_clone 可选：预计算的 QWEN3_PROMPT（有它可不传 ref_audio）"},
             "duration_factor": {"type": "number", "description": "indextts25 语速系数 0.5~2.0，默认 1.0"},
             "temperature": {"type": "number", "description": "indextts25 采样温度 0.1~2.0，默认 0.8"},
             "top_p": {"type": "number", "description": "indextts25 top_p，默认 0.8"},
+            "top_k": {"type": "integer", "description": "indextts25 top_k，默认 30"},
             "num_beams": {"type": "integer", "description": "indextts25 beam 数 1~10，默认 3"},
             "do_sample_mode": {"type": "string", "enum": ["on", "off"], "description": "indextts25 采样模式，默认 on"},
-            "local_model_path": {"type": "string", "description": "qwen3 引擎可选：本地模型目录路径（留空自动使用 E:/ComfyUI/models/Qwen3-TTS/Qwen3-TTS-12Hz-1.7B-CustomVoice）"},
+            "local_model_path": {"type": "string", "description": "qwen3 系可选：本地模型目录路径"},
             "speed": {"type": "number", "description": "语速，默认 1.0"},
             "filename_prefix": {"type": "string", "description": "输出文件名前缀，默认 audio/tts"},
             "title": {"type": "string", "description": "任务名称（可选，缺省自动取文本前 30 字）"},
@@ -1503,28 +1514,63 @@ def _call_tool(name, args):
                 raise ValueError("text 超过 1000 字")
             engine = str(args.get("engine") or "qwen3").strip().lower()
             prefix = str(args.get("filename_prefix") or "audio/tts")
+            _common_tts = {
+                "duration_factor": float, "temperature": float, "top_p": float, "top_k": int,
+                "num_beams": int, "repetition_penalty": float, "length_penalty": float,
+                "max_mel_tokens": int, "max_tokens_per_sentence": int, "interval_silence_ms": int,
+                "do_sample_mode": str, "text_normalization": bool,
+            }
             wf = {}
-            if engine == "qwen3":
+            if engine in ("qwen3", "qwen3_voicedesign", "qwen3_clone"):
                 # Qwen3-TTS-12Hz-1.7B-CustomVoice（r9000p/4060，中文口播/解说首选）
                 speaker = str(args.get("voice") or "Serena")
                 qwen_speakers = {"Vivian","Serena","Uncle_Fu","Dylan","Eric","Ryan","Aiden","Ono_Anna","Sohee"}
                 if speaker not in qwen_speakers:
                     # 兼容旧 Kokoro 音色名（zf_001/zm_009...）→ 映射到 Qwen3 预设
                     speaker = "Serena"
-                wf = {
-                    "1": {"class_type": "Qwen3Loader", "inputs": {
-                        "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-                        "source": "HuggingFace", "precision": "bf16", "attention": "auto",
-                        "local_model_path": str(args.get("local_model_path") or ""),
-                    }},
-                    "2": {"class_type": "Qwen3CustomVoice", "inputs": {
+                repo_map = {
+                    "qwen3": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                    "qwen3_voicedesign": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                    "qwen3_clone": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+                }
+                loader = {"1": {"class_type": "Qwen3Loader", "inputs": {
+                    "repo_id": str(args.get("repo_id") or repo_map[engine]),
+                    "source": "HuggingFace", "precision": "bf16", "attention": "auto",
+                    "local_model_path": str(args.get("local_model_path") or ""),
+                }}}
+                if engine == "qwen3_voicedesign":
+                    if not str(args.get("instruct") or "").strip():
+                        raise ValueError("qwen3_voicedesign 必须传 instruct（音色自然语言描述）")
+                    gen = {"2": {"class_type": "Qwen3VoiceDesign", "inputs": {
+                        "model": ["1", 0], "text": text,
+                        "instruct": str(args.get("instruct")).strip(),
+                        "language": str(args.get("language") or "Chinese"),
+                        "seed": int(args.get("seed") if args.get("seed") is not None else 42),
+                    }}}
+                elif engine == "qwen3_clone":
+                    ref = str(args.get("ref_audio") or args.get("reference_audio") or "").strip()
+                    prompt = str(args.get("prompt") or "").strip()
+                    if not ref and not prompt:
+                        raise ValueError("qwen3_clone 必须传 ref_audio（ComfyUI input 文件名）或 prompt（QWEN3_PROMPT）")
+                    gi = {"model": ["1", 0], "text": text,
+                          "language": str(args.get("language") or "Chinese"),
+                          "seed": int(args.get("seed") if args.get("seed") is not None else 42)}
+                    if prompt: gi["prompt"] = prompt
+                    else:
+                        gi["ref_audio"] = ref
+                        if args.get("ref_text"): gi["ref_text"] = str(args["ref_text"])
+                        if args.get("ref_audio_max_seconds") is not None:
+                            gi["ref_audio_max_seconds"] = float(args["ref_audio_max_seconds"])
+                    gen = {"2": {"class_type": "Qwen3VoiceClone", "inputs": gi}}
+                else:
+                    gen = {"2": {"class_type": "Qwen3CustomVoice", "inputs": {
                         "model": ["1", 0], "text": text,
                         "language": str(args.get("language") or "Chinese"),
-                        "speaker": speaker, "seed": int(args.get("seed") or 42),
+                        "speaker": speaker, "seed": int(args.get("seed") if args.get("seed") is not None else 42),
                         "instruct": str(args.get("instruct") or ""),
-                    }},
-                    "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}},
-                }
+                    }}}
+                wf = {**loader, **gen,
+                      "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}}}
             elif engine == "kokoro":
                 wf = {
                     "1": {"class_type": "SpeechKokoroTTS", "inputs": {
@@ -1532,7 +1578,7 @@ def _call_tool(name, args):
                         "speed": float(args.get("speed") or 1.0), "filename_prefix": prefix,
                     }},
                 }
-            elif engine == "indextts25":
+            elif engine.startswith("indextts25"):
                 # 夏一可声线克隆配方（可复现参数，与队列流水号无关）：
                 # 参考音频 xiayike_B.wav = B 站 BV1Cx411Y7Tf《炉石史册：古尔丹（上）》240~248s，
                 # 80Hz 高通 + 8kHz 低通 + 1.5 倍增益，24kHz 单声道；F0 中位 233.0Hz，ZCR 0.083。
@@ -1549,19 +1595,41 @@ def _call_tool(name, args):
                     "duration_factor": float(args.get("duration_factor") if args.get("duration_factor") is not None else 1.0),
                     "seed": int(args.get("seed") if args.get("seed") is not None else default_seed),
                 }
-                for k, cast in (("temperature", float), ("top_p", float), ("top_k", int),
-                                ("num_beams", int), ("repetition_penalty", float),
-                                ("length_penalty", float), ("max_mel_tokens", int),
-                                ("interval_silence_ms", int), ("do_sample_mode", str)):
+                for k, cast in _common_tts.items():
                     if args.get(k) is not None:
                         node_inputs[k] = cast(args[k])
+                node_map = {
+                    "indextts25": "IndexTTS25BaseNode",
+                    "indextts25_emotion_text": "IndexTTS25EmotionTextNode",
+                    "indextts25_emotion_vector": "IndexTTS25EmotionVectorNode",
+                    "indextts25_emotion_audio": "IndexTTS25EmotionAudioNode",
+                }
+                if engine not in node_map:
+                    raise ValueError(f"不支持的 TTS engine：{engine}")
+                if engine == "indextts25_emotion_text":
+                    node_inputs["emotion_description"] = str(args.get("emotion_description") or "")
+                    if args.get("emotion_weight") is not None:
+                        node_inputs["emotion_weight"] = float(args["emotion_weight"])
+                elif engine == "indextts25_emotion_vector":
+                    for k in ("Happy", "Angry", "Sad", "Fear", "Hate", "Low", "Surprise", "Neutral"):
+                        if args.get(k) is not None:
+                            node_inputs[k] = float(args[k])
+                    if args.get("use_random") is not None:
+                        node_inputs["use_random"] = bool(args["use_random"])
+                elif engine == "indextts25_emotion_audio":
+                    emo_ref = str(args.get("emo_ref_audio") or "").strip()
+                    if not emo_ref:
+                        raise ValueError("indextts25_emotion_audio 必须传 emo_ref_audio（情感参考音频）")
+                    node_inputs["emo_ref_audio"] = emo_ref
+                    if args.get("emotion_weight") is not None:
+                        node_inputs["emotion_weight"] = float(args["emotion_weight"])
                 wf = {
                     "1": {"class_type": "LoadAudio", "inputs": {"audio": ref_audio}},
-                    "2": {"class_type": "IndexTTS25BaseNode", "inputs": node_inputs},
+                    "2": {"class_type": node_map[engine], "inputs": node_inputs},
                     "3": {"class_type": "SaveAudio", "inputs": {"audio": ["2", 0], "filename_prefix": prefix}},
                 }
             else:
-                raise ValueError(f"不支持的 TTS engine：{engine}（可选 qwen3 / kokoro / indextts25）")
+                raise ValueError(f"不支持的 TTS engine：{engine}（可选 qwen3/qwen3_voicedesign/qwen3_clone/kokoro/indextts25*/）")
             a = {"prompt": wf, "task_kind": "tts", "target_instance": "4060",
                  "title": str(args.get("title") or (f"TTS({engine}) " + text[:30])),
                  "conversation_id": args.get("conversation_id") or "",

@@ -1,6 +1,6 @@
 ---
-version: 2026.12.28-1
-updated_at: 2026-12-28T10:15:00+08:00
+version: 2026.12.28-2
+updated_at: 2026-12-28T10:28:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -132,8 +132,14 @@ updated_at: 2026-12-28T10:15:00+08:00
 
 ### 其它引擎
 - `submit_tts(engine=...)` 支持三引擎，全部派 `4060`：
-  - `indextts25`：情绪/对口型卡点/任意音色克隆，默认 `voice="xiayike"`，也可传 `reference_audio` 用自定义样声；
-  - `qwen3`：`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` + `DarioFT/ComfyUI-Qwen3-TTS`，9 个预设音色默认 Serena（温暖柔和中文年轻女声；Vivian 明亮略带棱角），实测 18 秒出 5 秒音频；
+  - `indextts25` 系：**全部高级节点已暴露在 `submit_tts.engine`**，无需再手拼 `submit_task` 工作流：
+    · `indextts25` = `IndexTTS25BaseNode`（基础档，默认 `voice="xiayike"`）；
+    · `indextts25_emotion_text` = `IndexTTS25EmotionTextNode`（`emotion_description` + `emotion_weight`，情感文本描述）；
+    · `indextts25_emotion_vector` = `IndexTTS25EmotionVectorNode`（`Happy`/`Angry`/`Sad`/`Fear`/`Hate`/`Low`/`Surprise`/`Neutral` 八维情感向量 + `use_random`）；
+    · `indextts25_emotion_audio` = `IndexTTS25EmotionAudioNode`（`emo_ref_audio` + `emotion_weight`，音色与情感解耦）；
+    · 发音标注 `<字|拼音>`（如 `重<庆|CHONG2>`）直接写在 `text` 中，2.5 原生遵循；
+    · `duration_factor`/`temperature`/`top_p`/`top_k`/`num_beams`/`repetition_penalty`/`length_penalty`/`max_mel_tokens`/`interval_silence_ms`/`do_sample_mode` 全部透传。
+  - `qwen3` 系：`qwen3` = `Qwen3CustomVoice`（9 个预设音色默认 Serena，实测 18 秒出 5 秒音频）；`qwen3_voicedesign` = `Qwen3VoiceDesign`（必传 `instruct` 自然语言描述音色）；`qwen3_clone` = `Qwen3VoiceClone`（`ref_audio`/`ref_text` 或 `prompt`，3 秒参考克隆）。
   - `kokoro`：`hexgrad/Kokoro-82M-v1.1-zh`，轻量快速试音（103 音色）。
 - **模型路径**：Qwen3-TTS 在 `E:\05-Models\Qwen3-TTS\Qwen3-TTS-12Hz-1.7B-CustomVoice`（`Qwen3Loader` 读 `folder_paths.models_dir`，不是 `ComfyUI/models`）；IndexTTS-2.5 及附属模型在 `E:\05-Models\IndexTTS-2.5\`（含 w2v-bert-2.0 / bigvgan / campplus / qwen0.6bemo4-merge）；Kokoro 在 `E:\05-Models\speech\kokoro-zh\`。
 - **权重完整性**：Range 并发下载曾导致同字节数但 SHA256 不符的损坏权重（Qwen3 NaN 使 4060 崩溃、IndexTTS checkpoint 报错）；换新权重必须按官方 LFS SHA256 逐文件核对。
