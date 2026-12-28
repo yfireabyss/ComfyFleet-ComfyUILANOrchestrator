@@ -1,17 +1,18 @@
-"""DSH web（standard preset）会话通知/唤醒：从 web 日志取启动 token → 换 Cookie → POST /api/session/prompt。
+"""DSH web（standard preset）会话通知/唤醒：从各容器 web 日志取启动 token → 换 Cookie → POST /api/session/prompt。
 
 headless 的 `dsh --profile headless --session-id` 不能 compose standard preset 的 web 会话，
 所以 web 会话用这个模块兜底（不需要浏览器/人工操作）。
 
-2026-12-25：用户把 DSH 会话迁到 dsh-docker 容器（宿主 ~/.dsh 里找不到这些会话），
-唤醒走 13080（直通容器 3080，无 Basic Auth）。容器启动 token 每次重启都变，
-且 dsh-web.log 会累积历史 token；后台线程每 30 秒校验当前 token 能否换 cookie，
-换 token / 容器重启 / 日志滚动后自动修复，无需人工干预。
+支持多容器：按会话目录自动定位所属容器（dsh-docker / dsh-news-studio 等），
+动态 docker inspect 读该容器 bridge IP 直连 3080，从该容器 dsh-web.log 读当前 token 换 cookie。
+容器启动 token 每次重启都变，且日志会累积历史 token；后台线程每 30 秒校验并刷新，
+换 token / 容器重启 / 日志滚动 / 容器重建换 IP 后自动修复，无需人工干预。
 """
 import glob
 import json
 import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -20,35 +21,26 @@ import uuid
 LOG = os.environ.get('CF_DSH_WEB_LOG') or os.path.expanduser('~/.dsh-web-3080.log')
 BASE = (os.environ.get('CF_DSH_WEB_URL') or 'http://127.0.0.1:3080').rstrip('/')
 
-DOCKER_LOG = os.environ.get('CF_DSH_DOCKER_WEB_LOG') or '/var/docker-files/dsh-docker/dsh-home/dsh-web.log'
+# 容器 home 根目录（父目录名 = docker 容器名，如 dsh-docker / dsh-news-studio）。
+# 新增容器只需在此追加路径，无需改唤醒逻辑。
+_CONTAINER_ROOT = os.environ.get('CF_DSH_CONTAINER_ROOT') or '/var/docker-files'
+CONTAINER_NAMES = [
+    n.strip() for n in (os.environ.get('CF_DSH_CONTAINER_NAMES') or 'dsh-docker,dsh-news-studio').split(',')
+    if n.strip()
+]
+CONTAINER_HOMES = {
+    name: os.path.join(_CONTAINER_ROOT, name, 'dsh-home')
+    for name in CONTAINER_NAMES
+}
+# 兼容旧调用方：
+DOCKER_HOME = os.environ.get('CF_DSH_DOCKER_HOME') or CONTAINER_HOMES.get('dsh-docker', '')
+DOCKER_LOG = os.environ.get('CF_DSH_DOCKER_WEB_LOG') or os.path.join(DOCKER_HOME, 'dsh-web.log')
 DOCKER_FALLBACK_IP = '172.17.0.2'
 DOCKER_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_URL') or '').rstrip('/')
 DOCKER_FALLBACK_BASE = (os.environ.get('CF_DSH_DOCKER_WEB_FALLBACK') or 'http://127.0.0.1:13080').rstrip('/')
 
-
-def docker_base():
-    """动态读 dsh-docker 的 bridge IP，直连容器 3080（不经过宿主端口映射）。
-
-    容器重建换 IP 时自动跟随；读不到时回退 172.17.0.2，再不行用 13080 映射。
-    """
-    explicit = os.environ.get('CF_DSH_DOCKER_WEB_URL')
-    if explicit:
-        return explicit.rstrip('/')
-    try:
-        import subprocess
-        ip = subprocess.check_output(
-            ['docker', 'inspect', 'dsh-docker', '--format',
-             '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'],
-            text=True, timeout=5, stderr=subprocess.DEVNULL).strip()
-        if ip:
-            return f'http://{ip}:3080'
-    except Exception:
-        pass
-    return f'http://{DOCKER_FALLBACK_IP}:3080' if DOCKER_FALLBACK_IP else DOCKER_FALLBACK_BASE
-DOCKER_HOME = os.environ.get('CF_DSH_DOCKER_HOME') or '/var/docker-files/dsh-docker/dsh-home'
-
-# 已验证可用的当前 cookie 缓存（token → cookie），避免每次唤醒都重新握手
-_COOKIE_CACHE = {'token': '', 'cookie': '', 'at': 0}
+# 已验证可用的当前 cookie 缓存（key: container_name 或 'host'）
+_COOKIE_CACHE = {}
 _LAST_ERROR = ''
 _REPAIR_INTERVAL = float(os.environ.get('CF_DSH_WEB_REPAIR_INTERVAL', '30') or 30)
 
@@ -82,11 +74,47 @@ def _read_tail(path, size=300000):
         return b''
 
 
-def _docker_tokens(limit=12):
-    # dsh-web.log 最后一次打印的 token = 当前容器进程 token
-    toks = _tokens_from_text(_read_tail(DOCKER_LOG), limit)
+def container_ip(name):
+    """动态读容器 bridge IP；读不到时回退已知 IP（dsh-docker=172.17.0.2, news=172.17.0.4）。"""
     try:
-        saved = open(os.path.join(DOCKER_HOME, '.dsh-launch-token'), encoding='utf-8').read().strip()
+        ip = subprocess.check_output(
+            ['docker', 'inspect', name, '--format',
+             '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'],
+            text=True, timeout=5, stderr=subprocess.DEVNULL).strip()
+        if ip:
+            return ip
+    except Exception:
+        pass
+    return {'dsh-docker': '172.17.0.2', 'dsh-news-studio': '172.17.0.4'}.get(name, '')
+
+
+def container_base(name):
+    """容器直连 3080 地址（不经宿主端口映射）。"""
+    cname = str(name or 'dsh-docker')
+    if cname == 'dsh-docker' and os.environ.get('CF_DSH_DOCKER_WEB_URL'):
+        return os.environ['CF_DSH_DOCKER_WEB_URL'].rstrip('/')
+    if cname == 'dsh-docker' and not container_ip('dsh-docker'):
+        return DOCKER_FALLBACK_BASE
+    ip = container_ip(cname)
+    return f'http://{ip}:3080' if ip else ''
+
+
+def docker_base():
+    """兼容旧接口：dsh-docker 的直连 3080 地址。"""
+    return container_base('dsh-docker') or f'http://{DOCKER_FALLBACK_IP}:3080'
+
+
+def container_tokens(name):
+    """读指定容器 dsh-web.log 里最新的启动 token（最后一次打印 = 当前进程 token）。"""
+    home = CONTAINER_HOMES.get(name)
+    if not home and name == 'dsh-docker':
+        home = DOCKER_HOME
+    if not home:
+        return []
+    toks = _tokens_from_text(_read_tail(os.path.join(home, 'dsh-web.log')), 12)
+    try:
+        with open(os.path.join(home, '.dsh-launch-token'), encoding='utf-8') as fh:
+            saved = fh.read().strip()
         if saved and saved not in toks:
             toks.append(saved)
     except Exception:
@@ -94,16 +122,32 @@ def _docker_tokens(limit=12):
     return toks
 
 
+def _docker_tokens(limit=12):
+    """兼容旧接口：dsh-docker 的 token 列表。"""
+    return container_tokens('dsh-docker')[:limit]
+
+
 def _tokens(limit=12):
     return _tokens_from_text(_read_tail(LOG), limit)
 
 
-def session_in_docker(session_id):
-    """会话目录位于容器 DSH_HOME 下 → True（宿主 headless 找不到它）。"""
+def session_container(session_id):
+    """按会话目录定位所属容器名；宿主会话返回 ''。"""
     sid = str(session_id or '').strip()
     if not sid.startswith('session-'):
-        return False
-    return bool(glob.glob(os.path.join(DOCKER_HOME, 'sessions', '*', sid)))
+        return ''
+    for name, home in CONTAINER_HOMES.items():
+        if glob.glob(os.path.join(home, 'sessions', '*', sid)):
+            return name
+    if DOCKER_HOME and DOCKER_HOME != CONTAINER_HOMES.get('dsh-docker'):
+        if glob.glob(os.path.join(DOCKER_HOME, 'sessions', '*', sid)):
+            return 'dsh-docker'
+    return ''
+
+
+def session_in_docker(session_id):
+    """会话位于任意 DSH 容器内 → True。"""
+    return bool(session_container(session_id))
 
 
 def _get_cookie_for(base, tokens):
@@ -156,29 +200,46 @@ def _post_notify(base, cookie, session_id, text, timeout):
     return False, f"web 通知失败: {err.get('code', '')} {err.get('message', '')}".strip()
 
 
-def _repair_docker_link():
-    """自动修复 13080 链路：重新从 dsh-web.log 读最新 token 并验证换 cookie。
-
-    返回 (ok, message)。换 token、容器重启、日志滚动都会被这里自动纠正。
-    """
+def _repair_container(name):
+    """修复单个容器链路：重新读其 IP + token 并验证换 cookie。"""
     global _LAST_ERROR
-    toks = _docker_tokens()
-    for base in (docker_base(), DOCKER_FALLBACK_BASE):
-        cookie = _get_cookie_for(base, toks)
+    toks = container_tokens(name)
+    base = container_base(name)
+    cands = [base] if base else []
+    if name == 'dsh-docker' and DOCKER_FALLBACK_BASE not in cands:
+        cands.append(DOCKER_FALLBACK_BASE)
+    for b in cands:
+        cookie = _get_cookie_for(b, toks)
         if cookie:
-            _COOKIE_CACHE.update({'token': toks[0] if toks else '', 'cookie': cookie,
-                                  'base': base, 'at': time.time()})
-            _LAST_ERROR = ''
-            return True, f'docker 3080 链路正常（{base}，token {str(toks[0] if toks else "")[:8]}）'
-    _LAST_ERROR = f'docker 3080 认证失败（日志里没有可用 token，读取 {DOCKER_LOG}，找到 {len(toks)} 个候选）'
-    return False, _LAST_ERROR
+            _COOKIE_CACHE[name] = {'token': toks[0] if toks else '', 'cookie': cookie,
+                                   'base': b, 'at': time.time()}
+            return True, f'{name} 3080 链路正常（{b}，token {str(toks[0] if toks else "")[:8]}）'
+    msg = f'{name} 3080 认证失败（日志里没有可用 token，找到 {len(toks)} 个候选）'
+    _LAST_ERROR = msg
+    return False, msg
+
+
+def _repair_docker_link():
+    """兼容旧接口：修复 dsh-docker 链路。"""
+    return _repair_container('dsh-docker')
+
+
+def _repair_all_links():
+    """后台守护：刷新所有容器链路。"""
+    ok_all = True
+    msgs = []
+    for name in CONTAINER_HOMES:
+        ok, msg = _repair_container(name)
+        ok_all = ok_all and ok
+        msgs.append(msg)
+    return ok_all, '; '.join(msgs)
 
 
 def repair_loop():
-    """后台守护：每 30 秒校验并自动修复 13080 的 token/cookie 链路。"""
+    """后台守护：每 30 秒校验并自动修复所有容器的 IP/token/cookie 链路。"""
     while True:
         try:
-            ok, msg = _repair_docker_link()
+            ok, msg = _repair_all_links()
             if not ok:
                 print(f'[web-wake] 自动修复告警: {msg}', flush=True)
         except Exception as exc:
@@ -186,41 +247,54 @@ def repair_loop():
         time.sleep(_REPAIR_INTERVAL)
 
 
-def _valid_docker_cookie():
-    """返回当前有效的 (base, cookie)；缓存失效或过期时自动重读 token 修复。"""
+def _valid_container_cookie(name):
+    """返回指定容器当前有效的 (base, cookie)；缓存失效时即时重读 token 修复。"""
     now = time.time()
-    c = _COOKIE_CACHE
+    c = _COOKIE_CACHE.get(name) or {}
     if c.get('cookie') and now - c.get('at', 0) < _REPAIR_INTERVAL:
-        return c.get('base') or docker_base(), c['cookie']
-    ok, _msg = _repair_docker_link()
+        return c.get('base') or container_base(name), c['cookie']
+    ok, _msg = _repair_container(name)
     if ok:
-        return c.get('base') or docker_base(), c['cookie']
+        c = _COOKIE_CACHE.get(name) or {}
+        return c.get('base') or container_base(name), c.get('cookie', '')
     return '', ''
+
+
+def _valid_docker_cookie():
+    """兼容旧接口。"""
+    return _valid_container_cookie('dsh-docker')
 
 
 def notify(session_id, text, timeout=30):
     """给 web 会话追加一条用户消息（queue 模式）。返回 (ok, message)。
 
-    会话在 dsh-docker 容器内时优先走 13080（自动刷新 token），失败再试兜底网关。
+    按会话目录自动定位所属容器（dsh-docker / dsh-news-studio ...），
+    直连容器 3080 并自动刷新 IP/token/cookie；未命中任何容器再试宿主 3080 与全部容器兜底。
     """
     sid = str(session_id or '').strip()
     if not sid:
         return False, 'no conversation_id'
     endpoints = []
-    if session_in_docker(sid):
-        # 先走自动修复的 13080 链路，失败则实时重读 token 再试全部候选
-        base, cookie = _valid_docker_cookie()
+    cname = session_container(sid)
+    if cname:
+        base, cookie = _valid_container_cookie(cname)
         if base and cookie:
             endpoints.append((base, [cookie]))
-        toks = _docker_tokens()
-        endpoints.append((docker_base(), toks))
-        endpoints.append((DOCKER_FALLBACK_BASE, toks))
+        toks = container_tokens(cname)
+        b = container_base(cname)
+        if b:
+            endpoints.append((b, toks))
+        if cname == 'dsh-docker' and DOCKER_FALLBACK_BASE:
+            endpoints.append((DOCKER_FALLBACK_BASE, toks))
     else:
         endpoints.append((BASE, _tokens()))
-        endpoints.append((docker_base(), _docker_tokens()))
+        # 兜底：宿主找不到会话目录时（projcache 尚未落盘）逐个试所有容器
+        for name in CONTAINER_HOMES:
+            b = container_base(name)
+            if b:
+                endpoints.append((b, container_tokens(name)))
     last = ''
     for base, tokens in endpoints:
-        # tokens 里若是已换好的 dsh-auth-* cookie 直接复用
         if tokens and str(tokens[0]).startswith('dsh-auth-'):
             cookie = tokens[0]
         else:

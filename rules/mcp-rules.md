@@ -1,6 +1,6 @@
 ---
-version: 2026.12.27-5
-updated_at: 2026-12-27T22:55:00+08:00
+version: 2026.12.28-1
+updated_at: 2026-12-28T10:15:00+08:00
 ---
 
 > **版本号读法**：`YYYY.MM.DD-N`
@@ -144,6 +144,7 @@ updated_at: 2026-12-27T22:55:00+08:00
 - 不通过时返回 `h3_prompt_errors` + `h3_prompt_hints`（具体错误与完整更正模板）并**拒绝入队**；agent 应按提示一次性重写后再提交。确需放行时 `validate=false`（步数/LoRA 规则仍生效）。
 - 白模视频作动作/走位/相机/切点结构条件时，正确归类为 `<Video 1>` + `[reference generation]`（不是 `video editing`/`video continuation`）；角色身份图来源写进对应 `<Subject N>` 定义，不单列 `<Picture N>`；只有真正首帧/关键帧/构图锚点才单列 `<Picture N>`。
 
+- **多容器会话唤醒**：`web_wake` 按 `conversation_id` 的会话目录自动定位所属容器（当前 `dsh-docker` / `dsh-news-studio`，由 `CF_DSH_CONTAINER_NAMES` 配置），动态 `docker inspect` 读该容器 bridge IP 直连 3080，从该容器 `dsh-web.log` 读当前 token 换 cookie；后台每 30 秒自动刷新 IP/token/cookie。新增 DSH 容器只需在 `/var/docker-files/<容器名>/dsh-home` 落盘并加进 `CF_DSH_CONTAINER_NAMES`，无需改唤醒逻辑，也不动生产 `dsh-web-3080`。
 ## 8. 任务执行反馈（含已完成/失败任务）
 - **失败必回告原对话**：任务重试耗尽转 `failed` 时，serv 主动向提交对话（`conversation_id`）推送失败通知，内容含任务号/任务ID、实例、尝试次数与**具体失败原因**；原因优先取 ComfyUI `execution_error` 的节点与异常文本，缺失时补读 `/internal/logs/raw` 尾部 error/OOM/CUDA 行，不会只给笼统的「ComfyUI 执行失败」。通知送达结果回写 `wake_status`/`wake_detail`，可核查。
 - 查某台主机/实例有哪些节点与模型：MCP 工具 `search_capabilities(query, kind?, instance?)`（按主机分组返回 + 主机间差异）、`get_object_info(instance, class_type)`（某节点的完整输入 schema 与可选模型枚举）。**不要手动 ssh 去翻模型目录**。节点/模型清单由 worker 在 ComfyUI 启动或重连后上报 serv（serv 存表并保留每次上报的历史），serv 更新后主动推送给 MCP；上报历史用 `get_object_info_history(worker?, instance?)` 查。
