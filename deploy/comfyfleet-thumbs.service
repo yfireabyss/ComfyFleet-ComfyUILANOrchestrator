@@ -1,14 +1,11 @@
 [Unit]
-Description=ComfyFleet thumbnail generator (t430 host ffmpeg)
+Description=ComfyFleet thumbnail backfill (one-shot, t430 host ffmpeg)
 After=network.target
 
 [Service]
-Type=simple
+Type=oneshot
 User=fireabyss
 WorkingDirectory=/home/fireabyss/comfyfleet-dev
 ExecStart=/bin/bash /home/fireabyss/comfyfleet-dev/scripts/thumbs-scan.sh
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
+Nice=19
+IOSchedulingClass=idle

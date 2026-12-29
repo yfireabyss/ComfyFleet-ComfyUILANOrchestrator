@@ -1,0 +1,10 @@
+[Unit]
+Description=ComfyFleet thumbnail backfill timer (every 5 minutes)
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=comfyfleet-thumbs.service
+
+[Install]
+WantedBy=timers.target
